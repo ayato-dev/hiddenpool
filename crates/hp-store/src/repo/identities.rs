@@ -342,14 +342,14 @@ impl IdentitiesRepo {
     }
 
     /// Changes the place a profile tells of.
-    pub async fn fit(&self, profile: ProfileId, geo: Geo) -> Result<Identity, StoreError> {
+    pub async fn fit(&self, profile: ProfileId, geo: Geo) -> Result<(), StoreError> {
         let (now, keys) = (self.store.now_ms(), self.store.keys().clone());
         self.store
             .write(move |conn| {
                 let mut identity = read(conn, &keys, profile)?;
                 identity.geo = Some(geo);
                 replace(conn, &keys, profile, &identity, ReplaceReason::Fit, now)?;
-                Ok(identity)
+                Ok(())
             })
             .await
     }

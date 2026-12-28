@@ -1,8 +1,8 @@
-//! The whole machine for `AliasMode`: what a page, its workers and the headers tell of a device
-//! that is not this computer. The engine takes from this computer whatever is missing here, so
-//! everything that differs between devices has to be said.
+//! The whole machine for `AliasMode`: what a page, its workers and the headers tell of a device. The
+//! engine takes from this computer whatever is missing here, so everything that differs between
+//! devices has to be said, and of this computer all that would give the person away.
 
-use hp_domain::identity::{Device, DeviceKind, Gpu, Identity, Machine, OsFamily, user_agent};
+use hp_domain::identity::{Device, DeviceKind, Gpu, Identity, Machine, Os, OsFamily, user_agent};
 use hp_domain::profile::EngineId;
 use serde_json::{Map, Value, json};
 
@@ -85,16 +85,22 @@ const FEATURES: [&str; 14] = [
     "texture-formats-tier1",
     "texture-formats-tier2",
 ];
+/// What besides every computer can do that was looked at, whoever made its card. Nobody has looked at
+/// phones and at Macs with a processor of Intel.
+const ON_COMPUTERS: [&str; 2] = ["primitive-index", "timestamp-query"];
+/// The drivers of NVIDIA for Linux do not have it.
+const NO_FEATURE_OF_VULKAN: &str = "shader-f16";
 /// What it can do with threads that go side by side; the first without the second where nobody can
 /// choose how many.
 const SUBGROUPS: [&str; 2] = ["subgroups", "subgroup-size-control"];
 /// Pictures packed for computers, and for phones and the chips of Apple.
 const PACKED: [&str; 2] = ["texture-compression-bc", "texture-compression-bc-sliced-3d"];
 const PACKED_FOR_PHONES: [&str; 2] = ["texture-compression-astc", "texture-compression-etc2"];
+const PACKED_BY_APPLE: [&str; 1] = ["texture-compression-astc-sliced-3d"];
 
-/// What `WebGL` can do on a computer with Windows or Linux, and the numbers in which a Mac
-/// differs from it. Without `WEBGL_debug_shaders`, here and for phones: it would show the shaders
-/// of a page in the language of the system here.
+/// What `WebGL` can do on a computer with Windows, and the numbers in which a Mac differs from it. They
+/// stand for Linux with Mesa as well: nobody has looked at that. Without `WEBGL_debug_shaders`, here
+/// and for phones: it would show the shaders of a page in the language of the system here.
 const COMPUTER_EXTENSIONS: [&str; 47] = [
     "ANGLE_instanced_arrays",
     "EXT_blend_minmax",
@@ -160,6 +166,48 @@ const COMPUTER_LIMITS: [(&str, u32); 12] = [
     ("UNIFORM_BUFFER_OFFSET_ALIGNMENT", 256),
 ];
 
+/// Chrome for Linux draws with a card of NVIDIA through Vulkan. This it cannot do then, and in these
+/// numbers it differs from Windows or a Mac.
+const NOT_WITH_VULKAN: [&str; 3] = [
+    "KHR_parallel_shader_compile",
+    "WEBGL_clip_cull_distance",
+    "WEBGL_provoking_vertex",
+];
+const VULKAN_LIMITS: [(&str, u32); 30] = [
+    ("ALIASED_LINE_WIDTH_RANGE_MAX", 64),
+    ("ALIASED_LINE_WIDTH_RANGE_MIN", 1),
+    ("ALIASED_POINT_SIZE_RANGE_MIN", 1),
+    ("MAX_3D_TEXTURE_SIZE", 16_384),
+    ("MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS", 2_147_483_647),
+    ("MAX_COMBINED_TEXTURE_IMAGE_UNITS", 64),
+    ("MAX_COMBINED_UNIFORM_BLOCKS", 60),
+    ("MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS", 2_147_483_647),
+    ("MAX_CUBE_MAP_TEXTURE_SIZE", 32_768),
+    ("MAX_ELEMENT_INDEX", 1_073_741_823),
+    ("MAX_FRAGMENT_INPUT_COMPONENTS", 128),
+    ("MAX_FRAGMENT_UNIFORM_BLOCKS", 16),
+    ("MAX_FRAGMENT_UNIFORM_COMPONENTS", 16_384),
+    ("MAX_FRAGMENT_UNIFORM_VECTORS", 4096),
+    ("MAX_RENDERBUFFER_SIZE", 32_768),
+    ("MAX_SAMPLES", 8),
+    ("MAX_TEXTURE_IMAGE_UNITS", 32),
+    ("MAX_TEXTURE_LOD_BIAS", 15),
+    ("MAX_TEXTURE_SIZE", 32_768),
+    ("MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS", 128),
+    ("MAX_UNIFORM_BLOCK_SIZE", 65_536),
+    ("MAX_UNIFORM_BUFFER_BINDINGS", 72),
+    ("MAX_VERTEX_OUTPUT_COMPONENTS", 124),
+    ("MAX_VERTEX_TEXTURE_IMAGE_UNITS", 32),
+    ("MAX_VERTEX_UNIFORM_BLOCKS", 16),
+    ("MAX_VERTEX_UNIFORM_COMPONENTS", 16_384),
+    ("MAX_VERTEX_UNIFORM_VECTORS", 4096),
+    ("MAX_VIEWPORT_DIMS_HEIGHT", 32_768),
+    ("MAX_VIEWPORT_DIMS_WIDTH", 32_768),
+    ("UNIFORM_BUFFER_OFFSET_ALIGNMENT", 64),
+];
+/// The only one of them that is not whole.
+const LARGEST_POINT_OF_VULKAN: (&str, f64) = ("ALIASED_POINT_SIZE_RANGE_MAX", 2047.9375);
+
 /// What only a computer with Windows can do, and what only a Mac has of the numbers. It counts for
 /// Macs with a processor of Intel: those are what such a computer passes for.
 const NOT_ON_MACS: [&str; 1] = ["OVR_multiview2"];
@@ -176,15 +224,18 @@ const MAC_LIMITS: [(&str, u32); 9] = [
 ];
 
 /// The same on a phone; the engine only takes away from what this computer can do.
-const PHONE_EXTENSIONS: [&str; 23] = [
+const PHONE_EXTENSIONS: [&str; 26] = [
     "ANGLE_instanced_arrays",
     "EXT_blend_minmax",
+    "EXT_color_buffer_float",
     "EXT_color_buffer_half_float",
     "EXT_disjoint_timer_query",
+    "EXT_disjoint_timer_query_webgl2",
     "EXT_float_blend",
     "EXT_sRGB",
     "EXT_texture_filter_anisotropic",
     "KHR_parallel_shader_compile",
+    "OES_draw_buffers_indexed",
     "OES_element_index_uint",
     "OES_fbo_render_mipmap",
     "OES_standard_derivatives",
@@ -201,11 +252,6 @@ const PHONE_EXTENSIONS: [&str; 23] = [
     "WEBGL_lose_context",
     "WEBGL_multi_draw",
 ];
-
-/// Whether the engine has to be told the whole machine instead of drawing it from the seed.
-pub fn is_needed(identity: &Identity) -> bool {
-    identity.device.is_some() || identity.user_agent.is_some()
-}
 
 pub fn describe(launch: &Launch<'_>) -> Value {
     let identity = launch.identity;
@@ -232,7 +278,7 @@ pub fn describe(launch: &Launch<'_>) -> Value {
             tell("memory", json!({ "total_bytes": bytes }));
         }
         if !fonts.is_empty() {
-            let generic = generic_fonts(identity.kind());
+            let generic = generic_fonts(kind_of(identity));
             tell(
                 "fonts",
                 json!({ "enumeration_allowlist": fonts, "generic_family_map": generic }),
@@ -249,17 +295,28 @@ pub fn describe(launch: &Launch<'_>) -> Value {
     if let Some(screen) = screen(launch) {
         tell("screen", screen);
     }
-    if let Some(device) = &identity.device {
-        for (key, value) in of_device(device, identity) {
-            tell(key, value);
-        }
+    for (key, value) in around(launch) {
+        tell(key, value);
+    }
+    for (key, value) in card(identity, OsFamily::HERE) {
+        tell(key, value);
     }
     Value::Object(machine)
 }
 
+/// What this computer is by its system.
+fn kind_of(identity: &Identity) -> DeviceKind {
+    match (identity.kind(), identity.os.family) {
+        (DeviceKind::This, OsFamily::Macos) => DeviceKind::Mac,
+        (DeviceKind::This, _) => DeviceKind::Windows,
+        (kind, _) => kind,
+    }
+}
+
+/// `None`: the monitor itself. The window may stand on any of those here, and its size, its scale, its
+/// colours and its bars have to be those of the same one.
 fn screen(launch: &Launch<'_>) -> Option<Value> {
-    let identity = launch.identity;
-    let size = identity.screen?;
+    let size = launch.other_screen()?;
     let (top, below) = launch.bars();
     let mut screen = json!({
         "width": size.width,
@@ -268,58 +325,65 @@ fn screen(launch: &Launch<'_>) -> Option<Value> {
         "avail_height": size.height.saturating_sub(top + below),
         "avail_left": 0,
         "avail_top": top,
-    });
-    if let Some(device) = &identity.device {
-        let is_mac = device.kind == DeviceKind::Mac;
-        let is_wide = is_mac || device.kind == DeviceKind::Iphone;
-        screen["device_pixel_ratio"] = json!(f64::from(device.density) / 10_000.);
-        screen["color_depth"] = json!(if is_mac { 30 } else { 24 });
-        screen["color_gamut"] = json!(if is_wide { "p3" } else { "srgb" });
-        screen["hdr"] = json!(false);
         // Whatever stands beside the monitor here.
-        screen["is_extended"] = json!(false);
+        "is_extended": false,
+    });
+    if let Some(device) = &launch.identity.device {
+        // Beside a Mac there may stand a monitor like any other, and only those have the scale 1.
+        let is_of_apple = device.kind == DeviceKind::Mac && device.density > 10_000;
+        let is_wide = is_of_apple || device.kind == DeviceKind::Iphone;
+        screen["device_pixel_ratio"] = json!(f64::from(device.density) / 10_000.);
+        screen["color_depth"] = json!(if is_of_apple { 30 } else { 24 });
+        screen["color_gamut"] = json!(if is_wide { "p3" } else { "srgb" });
+        // The screens of the MacBook Pro since 2021.
+        let is_bright = ["pro-14-", "pro-16-"]
+            .iter()
+            .any(|name| device.model.starts_with(name));
+        screen["hdr"] = json!(is_of_apple && is_bright && has_chip_of_apple(&device.gpu));
     }
     Some(screen)
 }
 
-fn of_device(device: &Device, identity: &Identity) -> Vec<(&'static str, Value)> {
-    let family = identity.os.family;
-    let version = identity.os.version.as_str();
-    let (pointer, hover) = if device.kind.is_phone() {
+/// The system and what is plugged in. Around this computer there are only the usual things: all
+/// profiles of a person would have the real ones in common, and the charge of one battery.
+fn around(launch: &Launch<'_>) -> [(&'static str, Value); 9] {
+    let identity = launch.identity;
+    let kind = kind_of(identity);
+    let battery = identity.device.as_ref().and_then(|device| device.battery);
+    let (pointer, hover) = if kind.is_phone() {
         ("coarse", false)
     } else {
         ("fine", true)
     };
-    // Only a phone tells sites its model, and every iPhone the same one.
-    let model = match device.kind {
-        DeviceKind::Android => &*device.model,
-        DeviceKind::Iphone => "iPhone",
-        _ => "",
-    };
-    let mut told = vec![
-        ("platform", platform(device, family, version, model)),
-        ("battery", battery(device.battery)),
-        ("media", inputs(device)),
-        ("speech", json!({ "voices": voices(device.kind) })),
+    [
+        ("platform", platform(identity)),
+        ("battery", self::battery(battery)),
+        ("media", inputs(launch)),
+        ("network", network(launch)),
+        ("speech", json!({ "voices": voices(kind) })),
         (
             "audio",
-            json!({ "hardware_buffer_frames": sound_buffer(device.kind) }),
+            json!({ "hardware_buffer_frames": sound_buffer(kind) }),
         ),
-        ("keyboard", json!({ "layout_map": keyboard(device.kind) })),
+        ("keyboard", json!({ "layout_map": keyboard(kind) })),
         ("input", json!({ "pointer_type": pointer, "hover": hover })),
-        (
-            "network",
-            json!({
-                "effective_type": "4g",
-                "http_rtt_ms": 50,
-                "downlink_mbps": 10,
-                "save_data": false,
-            }),
-        ),
         ("theme", json!({ "prefers_dark": false })),
-    ];
-    told.extend(card(identity, OsFamily::HERE));
-    told
+    ]
+}
+
+/// What Chrome has learned of the way by the pages it has loaded. Pages take the time themselves, so it
+/// has to go with that of the way. Whether that is `4g` follows from it.
+fn network(launch: &Launch<'_>) -> Value {
+    // Nobody has taken the time: that of a line at home.
+    let latency = launch.network.latency.unwrap_or(100);
+    // Most computers tell from 1.4 to 2.9 megabits, whatever their line can do.
+    let downlink = 28 + u8::try_from(launch.drawn("downlink", 31)).unwrap_or_default();
+    json!({
+        // The other half was the way to and fro that opens a connection.
+        "http_rtt_ms": (latency / 2).min(3000),
+        "downlink_mbps": f64::from(downlink) / 20.,
+        "save_data": false,
+    })
 }
 
 /// How much sound goes to the system at once, in frames: a page hears it as the delay. Computers
@@ -341,18 +405,23 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
         return Vec::new();
     };
     let kind = identity.kind();
-    let packed: &[&[&str]] = match kind {
+    let own: &[&[&str]] = match kind {
         DeviceKind::Android | DeviceKind::Iphone => &[&PACKED_FOR_PHONES],
-        DeviceKind::Mac if has_chip_of_apple(&gpu) => &[&PACKED, &PACKED_FOR_PHONES],
-        DeviceKind::Mac | DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => &[&PACKED],
+        DeviceKind::Mac if has_chip_of_apple(&gpu) => {
+            &[&ON_COMPUTERS, &PACKED, &PACKED_FOR_PHONES, &PACKED_BY_APPLE]
+        }
+        DeviceKind::Mac => &[&PACKED],
+        DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => &[&ON_COMPUTERS, &PACKED],
     };
     let (vendor, architecture) = family(&gpu);
+    let is_vulkan = kind == DeviceKind::Linux && vendor == "nvidia";
     let (least, most, can) = subgroups(&gpu, vendor, architecture, kind);
     let features: Vec<&str> = FEATURES
         .iter()
         .chain(can)
-        .chain(packed.iter().copied().flatten())
+        .chain(own.iter().copied().flatten())
         .copied()
+        .filter(|name| !is_vulkan || *name != NO_FEATURE_OF_VULKAN)
         .collect();
     let info = json!({
         "vendor": vendor,
@@ -369,65 +438,97 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
         ("webgpu", json!({ "info": info, "features": features })),
     ];
     let is_on_mac = here == OsFamily::Macos;
-    let extensions: Vec<&str> = match kind {
-        DeviceKind::Android | DeviceKind::Iphone => PHONE_EXTENSIONS.to_vec(),
-        DeviceKind::Linux => COMPUTER_EXTENSIONS.to_vec(),
-        DeviceKind::Windows if is_on_mac => COMPUTER_EXTENSIONS.to_vec(),
-        DeviceKind::Mac if !is_on_mac => {
-            let mut some = COMPUTER_EXTENSIONS.to_vec();
-            some.retain(|name| !NOT_ON_MACS.contains(name));
-            some
+    let (missing, limits): (&[&str], &[(&str, u32)]) = match kind {
+        DeviceKind::Android | DeviceKind::Iphone => {
+            told.push(("gl_extensions", json!(PHONE_EXTENSIONS)));
+            if gpu.name().starts_with("Mali") {
+                told.push(("gl_limits", json!({ "MAX_TEXTURE_SIZE": 8192 })));
+            }
+            return told;
         }
-        _ => return told,
+        DeviceKind::Linux if is_vulkan => (&NOT_WITH_VULKAN, &VULKAN_LIMITS),
+        DeviceKind::Linux => (&[], &COMPUTER_LIMITS),
+        DeviceKind::Windows if is_on_mac => (&[], &COMPUTER_LIMITS),
+        DeviceKind::Mac if !is_on_mac => (&NOT_ON_MACS, &MAC_LIMITS),
+        DeviceKind::This | DeviceKind::Windows | DeviceKind::Mac => return told,
     };
+    let mut extensions = COMPUTER_EXTENSIONS.to_vec();
+    extensions.retain(|name| !missing.contains(name));
     told.push(("gl_extensions", json!(extensions)));
-    if !kind.is_phone() {
-        let limits: &[(&str, u32)] = if kind == DeviceKind::Mac {
-            &MAC_LIMITS
-        } else {
-            &COMPUTER_LIMITS
-        };
-        let limits: Map<_, _> = limits
-            .iter()
-            .map(|(name, limit)| ((*name).to_owned(), json!(limit)))
-            .collect();
-        told.push(("gl_limits", Value::Object(limits)));
-    } else if gpu.name().starts_with("Mali") {
-        told.push(("gl_limits", json!({ "MAX_TEXTURE_SIZE": 8192 })));
+    let whole = limits.iter();
+    let whole = whole.map(|(name, limit)| ((*name).to_owned(), json!(limit)));
+    let mut limits: Map<_, _> = whole.collect();
+    if is_vulkan {
+        let (name, limit) = LARGEST_POINT_OF_VULKAN;
+        limits.insert(name.to_owned(), json!(limit));
+        told.push(("gl_precisions", precisions_of_vulkan()));
     }
+    told.push(("gl_limits", Value::Object(limits)));
     told
 }
 
-/// What the headers `Sec-CH-UA-*` tell too.
-fn platform(device: &Device, family: OsFamily, version: &str, model: &str) -> Value {
-    let (name, architecture, bitness, version) = match family {
-        // The number Windows gives itself inside.
-        OsFamily::Windows if version == "10" => ("Windows", "x86", "64", "10.0.0".to_owned()),
-        OsFamily::Windows => ("Windows", "x86", "64", "19.0.0".to_owned()),
-        OsFamily::Macos => {
-            let processor = if has_chip_of_apple(&device.gpu) {
-                "arm"
-            } else {
-                "x86"
-            };
-            ("macOS", processor, "64", format!("{version}.0"))
+/// There the smaller numbers of a shader are really smaller. Elsewhere all are as the largest.
+fn precisions_of_vulkan() -> Value {
+    let mut told = Map::new();
+    for shader in ["VERTEX_SHADER", "FRAGMENT_SHADER"] {
+        for size in ["LOW", "MEDIUM"] {
+            for (kind, most, precision) in [("FLOAT", 15, 10), ("INT", 14, 0)] {
+                told.insert(
+                    format!("{shader}.{size}_{kind}"),
+                    json!({ "rangeMin": 15, "rangeMax": most, "precision": precision }),
+                );
+            }
         }
-        OsFamily::Linux => ("Linux", "x86", "64", String::new()),
-        OsFamily::Android => ("Android", "", "", format!("{version}.0.0")),
-        OsFamily::Ios => ("iOS", "", "", format!("{version}.0")),
+    }
+    Value::Object(told)
+}
+
+/// What the headers `Sec-CH-UA-*` tell too.
+fn platform(identity: &Identity) -> Value {
+    let Os { family, version } = &identity.os;
+    let name = match family {
+        OsFamily::Windows => "Windows",
+        OsFamily::Macos => "macOS",
+        OsFamily::Linux => "Linux",
+        OsFamily::Android => "Android",
+        OsFamily::Ios => "iOS",
     };
-    let is_phone = device.kind.is_phone();
-    json!({
+    let is_phone = identity.kind().is_phone();
+    let mut platform = json!({
         "name": name,
         "navigator_platform": family.platform(),
-        "version": version,
-        "architecture": architecture,
-        "bitness": bitness,
-        "model": model,
+        "model": "",
         "mobile": is_phone,
         "form_factors": [if is_phone { "Mobile" } else { "Desktop" }],
         "wow64": false,
-    })
+    });
+    // Three numbers, however many people say.
+    let whole = || {
+        let parts = version.split('.').chain(["0"; 2]).take(3);
+        parts.collect::<Vec<_>>().join(".")
+    };
+    // Those of this computer the browser finds out by itself.
+    if let Some(device) = &identity.device {
+        let (architecture, bitness, version) = match family {
+            // The number Windows gives itself inside.
+            OsFamily::Windows if version == "10" => ("x86", "64", "10.0.0".to_owned()),
+            OsFamily::Windows => ("x86", "64", "19.0.0".to_owned()),
+            OsFamily::Macos if has_chip_of_apple(&device.gpu) => ("arm", "64", whole()),
+            OsFamily::Macos => ("x86", "64", whole()),
+            OsFamily::Linux => ("x86", "64", String::new()),
+            OsFamily::Android | OsFamily::Ios => ("", "", whole()),
+        };
+        platform["architecture"] = json!(architecture);
+        platform["bitness"] = json!(bitness);
+        platform["version"] = json!(version);
+        // Only a phone tells sites its model, and every iPhone the same one.
+        match device.kind {
+            DeviceKind::Android => platform["model"] = json!(device.model),
+            DeviceKind::Iphone => platform["model"] = json!("iPhone"),
+            _ => {}
+        }
+    }
+    platform
 }
 
 /// The cards of one maker whose numbers begin with the same digits are one family.
@@ -599,23 +700,38 @@ fn battery(charge: Option<u8>) -> Value {
     }
 }
 
+/// The cameras in laptops with Windows or Linux. Chrome puts their numbers on the bus behind the names.
+const LAPTOP_CAMERAS: [&str; 4] = [
+    "Integrated Camera (04f2:b6d9)",
+    "HP TrueVision HD Camera (0408:5365)",
+    "USB2.0 HD UVC WebCam (13d3:56a2)",
+    "Chicony USB2.0 Camera (04f2:b6ea)",
+];
+/// Those on a monitor. The microphones in them have the same names.
+const WEBCAMS: [(&str, &str); 2] = [
+    ("HD Pro Webcam C920", "046d:082d"),
+    ("Logitech BRIO", "046d:085e"),
+];
+
 /// Pages learn the names only from a person who lets them listen.
-fn inputs(device: &Device) -> Value {
-    let (microphone, speaker) = match device.kind {
-        DeviceKind::Mac if device.model.starts_with("air") => (
+fn inputs(launch: &Launch<'_>) -> Value {
+    let kind = kind_of(launch.identity);
+    let device = launch.identity.device.as_ref();
+    let model = device.map_or("", |device| device.model.as_str());
+    let is = |names: &[&str]| names.iter().any(|name| model.starts_with(name));
+    let (cameras, microphones) =
+        device.map_or((1, 1), |device| (device.cameras, device.microphones));
+    let (microphone, speaker) = match kind {
+        DeviceKind::Mac if is(&["air"]) => (
             "MacBook Air Microphone (Built-in)",
             "MacBook Air Speakers (Built-in)",
         ),
-        DeviceKind::Mac if device.model.starts_with("imac") => {
+        DeviceKind::Mac if is(&["imac"]) => {
             ("iMac Microphone (Built-in)", "iMac Speakers (Built-in)")
         }
         // What stands beside it is plugged in.
-        DeviceKind::Mac if device.model.starts_with("mini") => {
-            ("USB Microphone", "Mac mini Speakers (Built-in)")
-        }
-        DeviceKind::Mac if device.model.starts_with("studio") => {
-            ("USB Microphone", "Mac Studio Speakers (Built-in)")
-        }
+        DeviceKind::Mac if is(&["mini"]) => ("USB Microphone", "Mac mini Speakers (Built-in)"),
+        DeviceKind::Mac if is(&["studio"]) => ("USB Microphone", "Mac Studio Speakers (Built-in)"),
         DeviceKind::Mac => (
             "MacBook Pro Microphone (Built-in)",
             "MacBook Pro Speakers (Built-in)",
@@ -631,13 +747,38 @@ fn inputs(device: &Device) -> Value {
             "Speakers (Realtek(R) Audio)",
         ),
     };
+    let drawn = launch.drawn("camera", LAPTOP_CAMERAS.len());
+    // Only a laptop has a battery, and a camera of its own.
+    let has_battery = device.is_some_and(|device| device.battery.is_some());
+    let built_in = match kind {
+        DeviceKind::Android | DeviceKind::Iphone => cameras,
+        DeviceKind::Mac => u8::from(!is(&["mini", "studio"])),
+        DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => u8::from(has_battery),
+    };
+    let built_in = built_in.min(cameras);
+    let webcams = WEBCAMS.iter().cycle().skip(drawn);
+    let webcams: Vec<_> = webcams.take((cameras - built_in).into()).collect();
+    // The last of the microphones are in them.
+    let own = usize::from(microphones).saturating_sub(webcams.len());
+    let own = own.max(usize::from(built_in.min(microphones)));
+
     let mut devices = Vec::new();
-    for count in 0..device.microphones {
-        let group = format!("sound-{count}");
-        devices.push(json!({ "kind": "audioinput", "label": microphone, "group": group }));
+    for count in 0..usize::from(microphones) {
+        let (label, group) = match webcams.get(count.wrapping_sub(own)) {
+            Some((name, _)) => (
+                match kind {
+                    DeviceKind::Mac => (*name).to_owned(),
+                    DeviceKind::Linux => format!("{name} Analog Stereo"),
+                    _ => format!("Microphone ({name})"),
+                },
+                format!("webcam-{}", count - own),
+            ),
+            None => (microphone.to_owned(), format!("sound-{count}")),
+        };
+        devices.push(json!({ "kind": "audioinput", "label": label, "group": group }));
     }
-    for count in 0..device.cameras {
-        let (label, facing) = match (device.kind, count) {
+    for count in 0..built_in {
+        let (label, facing) = match (kind, count) {
             (DeviceKind::Iphone, 0) => ("Front Camera".to_owned(), "user"),
             (DeviceKind::Iphone, _) => ("Back Camera".to_owned(), "environment"),
             (DeviceKind::Android, 0) => ("camera 1, facing front".to_owned(), "user"),
@@ -646,17 +787,21 @@ fn inputs(device: &Device) -> Value {
                 "environment",
             ),
             (DeviceKind::Mac, _) => ("FaceTime HD Camera".to_owned(), "user"),
-            _ => ("Integrated Camera".to_owned(), "user"),
+            _ => (LAPTOP_CAMERAS[drawn].to_owned(), "user"),
         };
         let group = format!("camera-{count}");
         devices.push(
             json!({ "kind": "videoinput", "label": label, "group": group, "facing": facing }),
         );
     }
+    for (count, (name, number)) in webcams.iter().enumerate() {
+        let (label, group) = (format!("{name} ({number})"), format!("webcam-{count}"));
+        devices.push(json!({ "kind": "videoinput", "label": label, "group": group }));
+    }
     devices.push(json!({ "kind": "audiooutput", "label": speaker, "group": "sound-0" }));
     json!({
-        "audioinput_count": device.microphones,
-        "videoinput_count": device.cameras,
+        "audioinput_count": microphones,
+        "videoinput_count": cameras,
         "audiooutput_count": 1,
         "devices": devices,
     })
@@ -739,11 +884,12 @@ fn keyboard(kind: DeviceKind) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use base64::Engine as _;
-    use hp_domain::identity::{Os, ScreenSize};
+    use hp_domain::identity::ScreenSize;
     use hp_domain::profile::LaunchOptions;
 
     use super::*;
-    use crate::launch::tests::{identity, launch};
+    use crate::launch::Network;
+    use crate::launch::tests::{NETWORK, identity, launch, monitor};
 
     fn device(kind: DeviceKind, model: &str, renderer: &str) -> Identity {
         let mut identity = identity(Machine::AliasMode {
@@ -779,7 +925,7 @@ mod tests {
         let identity = device(DeviceKind::Android, "Pixel 8", "Mali-G715");
         let options = LaunchOptions::default();
         let machine = describe(&launch(&identity, &options));
-        assert!(is_needed(&identity));
+        assert!(!identity.is_drawn());
         let agent = machine["browser"]["user_agent"].as_str().unwrap();
         assert!(agent.contains("Android 10; K") && agent.contains("Chrome/159.0.0.0 Mobile"));
         let platform = &machine["platform"];
@@ -827,18 +973,27 @@ mod tests {
         assert!(!has(&mac["webgpu"]["features"], "texture-compression-astc"));
         assert_eq!(mac["webgpu"]["info"]["architecture"], "rdna-1");
         let processor = |renderer| {
-            let identity = device(DeviceKind::Mac, "pro-16-2019", renderer);
-            let told = platform(
-                identity.device.as_ref().unwrap(),
-                OsFamily::Macos,
-                "26.2",
-                "",
-            );
+            let told = platform(&device(DeviceKind::Mac, "pro-16-2019", renderer));
             (told["architecture"].clone(), told["model"].clone())
         };
         assert_eq!(processor(amd), (json!("x86"), json!("")));
         let apple = "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)";
         assert_eq!(processor(apple).0, "arm");
+
+        // A card of NVIDIA has other numbers with Linux than with Windows, wherever the browser runs.
+        let vulkan =
+            "ANGLE (NVIDIA, Vulkan 1.4.312 (NVIDIA NVIDIA GeForce RTX 3060 (0x00002504)), NVIDIA)";
+        for here in [OsFamily::Windows, OsFamily::Macos] {
+            let linux = on(here, DeviceKind::Linux, vulkan);
+            let limits = &linux["gl_limits"];
+            assert_eq!(limits["MAX_VERTEX_UNIFORM_VECTORS"], 4096);
+            assert_eq!(limits["ALIASED_POINT_SIZE_RANGE_MAX"], 2047.9375);
+            let medium = &linux["gl_precisions"]["FRAGMENT_SHADER.MEDIUM_FLOAT"];
+            assert_eq!(medium["precision"], 10);
+            let extensions = &linux["gl_extensions"];
+            assert!(!has(extensions, "KHR_parallel_shader_compile"));
+            assert!(has(extensions, "WEBGL_polygon_mode"));
+        }
 
         let phone = on(OsFamily::Macos, DeviceKind::Android, "Mali-G715");
         let renderer = "ANGLE (ARM, Mali-G715, OpenGL ES 3.2)";
@@ -885,6 +1040,58 @@ mod tests {
                 assert!(!extensions.contains(&json!("WEBGL_debug_shaders")));
                 assert!(extensions.contains(&json!("WEBGL_debug_renderer_info")));
             }
+        }
+    }
+
+    /// Out of the captures of real computers in `corpus/anchors` of the engine.
+    #[test]
+    fn a_card_can_do_what_one_like_it_was_seen_to_do() {
+        const EVERYTHING: [&str; 23] = [
+            "bgra8unorm-storage",
+            "clip-distances",
+            "core-features-and-limits",
+            "depth-clip-control",
+            "depth32float-stencil8",
+            "dual-source-blending",
+            "float32-blendable",
+            "float32-filterable",
+            "indirect-first-instance",
+            "primitive-index",
+            "rg11b10ufloat-renderable",
+            "shader-f16",
+            "subgroup-size-control",
+            "subgroups",
+            "texture-component-swizzle",
+            "texture-compression-astc",
+            "texture-compression-astc-sliced-3d",
+            "texture-compression-bc",
+            "texture-compression-bc-sliced-3d",
+            "texture-compression-etc2",
+            "texture-formats-tier1",
+            "texture-formats-tier2",
+            "timestamp-query",
+        ];
+        let nvidia =
+            "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0, D3D11)";
+        let intel =
+            "ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E92) Direct3D11 vs_5_0, D3D11)";
+        let vulkan = "ANGLE (NVIDIA, Vulkan 1.4.312 (NVIDIA NVIDIA GeForce RTX 4070 (0x00002786)), \
+                      NVIDIA)";
+        let apple = "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Max, Unspecified Version)";
+        for (kind, renderer, missing) in [
+            (DeviceKind::Windows, nvidia, &["astc", "etc2"][..]),
+            (DeviceKind::Windows, intel, &["astc", "etc2", "subgroup"]),
+            (DeviceKind::Linux, vulkan, &["astc", "etc2", "shader-f16"]),
+            (DeviceKind::Mac, apple, &[]),
+        ] {
+            let told = card(&device(kind, "", renderer), OsFamily::HERE);
+            let (_, webgpu) = told.iter().find(|(key, _)| *key == "webgpu").unwrap();
+            let features = webgpu["features"].as_array().unwrap();
+            let mut features: Vec<&str> = features.iter().filter_map(Value::as_str).collect();
+            features.sort_unstable();
+            let is_there = |name: &&str| !missing.iter().any(|missing| name.contains(missing));
+            let wanted: Vec<&str> = EVERYTHING.into_iter().filter(is_there).collect();
+            assert_eq!(features, wanted, "{renderer}");
         }
     }
 
@@ -974,6 +1181,111 @@ mod tests {
     }
 
     #[test]
+    fn a_camera_is_in_a_laptop_or_on_a_monitor() {
+        let options = LaunchOptions::default();
+        let labels = |identity: &Identity| -> Vec<String> {
+            let told = inputs(&launch(identity, &options));
+            let told = told["devices"].as_array().unwrap().iter();
+            let told = told.map(|device| format!("{} {}", device["group"], device["label"]));
+            told.map(|told| told.replace('"', "")).collect()
+        };
+        let mut laptop = device(DeviceKind::Windows, "", "x");
+        let own = laptop.device.as_mut().unwrap();
+        (own.cameras, own.microphones) = (1, 1);
+        let mut tower = laptop.clone();
+        assert_eq!(
+            labels(&laptop)[..2],
+            [
+                "sound-0 Microphone (Realtek(R) Audio)",
+                "camera-0 Chicony USB2.0 Camera (04f2:b6ea)"
+            ]
+        );
+        tower.device.as_mut().unwrap().battery = None;
+        assert_eq!(
+            labels(&tower)[..2],
+            [
+                "webcam-0 Microphone (Logitech BRIO)",
+                "webcam-0 Logitech BRIO (046d:085e)"
+            ]
+        );
+        let own = tower.device.as_mut().unwrap();
+        (own.kind, own.cameras, own.microphones) = (DeviceKind::Linux, 2, 3);
+        assert_eq!(
+            labels(&tower)[..5],
+            [
+                "sound-0 Built-in Audio Analog Stereo",
+                "webcam-0 Logitech BRIO Analog Stereo",
+                "webcam-1 HD Pro Webcam C920 Analog Stereo",
+                "webcam-0 Logitech BRIO (046d:085e)",
+                "webcam-1 HD Pro Webcam C920 (046d:082d)"
+            ]
+        );
+        tower.device.as_mut().unwrap().microphones = 0;
+        assert_eq!(labels(&tower).len(), 3);
+        let mut mac = device(DeviceKind::Mac, "imac-24-m4", "x");
+        assert!(labels(&mac).contains(&"camera-0 FaceTime HD Camera".to_owned()));
+        mac.device.as_mut().unwrap().model = "mini-m4".to_owned();
+        assert!(!labels(&mac).iter().any(|label| label.contains("FaceTime")));
+        let phone = device(DeviceKind::Android, "Pixel 8", "Mali-G715");
+        assert_eq!(labels(&phone)[1], "camera-0 camera 1, facing front");
+    }
+
+    #[test]
+    fn a_system_has_the_three_numbers_of_its_version() {
+        let mut mac = device(DeviceKind::Mac, "", "x");
+        for (version, wanted) in [("26.2", "26.2.0"), ("15.8.5", "15.8.5"), ("27", "27.0.0")] {
+            version.clone_into(&mut mac.os.version);
+            assert_eq!(platform(&mac)["version"], wanted);
+        }
+    }
+
+    /// Colours of ten bits and brightness beyond white go together there.
+    #[test]
+    fn only_the_macbook_pro_of_today_is_brighter_than_white() {
+        let options = LaunchOptions::default();
+        let apple = "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)";
+        let amd = "ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 5300M, Unspecified Version)";
+        for (model, renderer, wanted) in [
+            ("pro-16-m4-max", apple, true),
+            ("pro-13-m2", apple, false),
+            ("mini-m4", apple, false),
+            ("pro-16-2019", amd, false),
+        ] {
+            let mac = device(DeviceKind::Mac, model, renderer);
+            let screen = screen(&launch(&mac, &options)).unwrap();
+            assert_eq!(screen["hdr"], wanted, "{model}");
+        }
+        let mut beside = device(DeviceKind::Mac, "pro-16-m4-max", apple);
+        beside.device.as_mut().unwrap().density = 10_000;
+        let screen = screen(&launch(&beside, &options)).unwrap();
+        let told = (
+            &screen["hdr"],
+            &screen["color_depth"],
+            &screen["color_gamut"],
+        );
+        assert_eq!(told, (&json!(false), &json!(24), &json!("srgb")));
+    }
+
+    #[test]
+    fn the_network_is_as_slow_as_the_way() {
+        let identity = device(DeviceKind::Windows, "", "x");
+        let options = LaunchOptions::default();
+        for (latency, wanted) in [(None, 50), (Some(480), 240), (Some(90_000), 3000)] {
+            let way = Network {
+                latency,
+                ..NETWORK.clone()
+            };
+            let launch = Launch {
+                network: &way,
+                ..launch(&identity, &options)
+            };
+            let told = network(&launch);
+            assert_eq!(told["http_rtt_ms"], wanted);
+            assert_eq!(told["downlink_mbps"], 2.1);
+        }
+    }
+
+    #[test]
     fn a_full_battery_is_on_the_mains() {
         let charging = json!({ "present": true, "charging": true, "level": 1.0 });
         assert_eq!(battery(Some(Device::FULL)), charging);
@@ -1050,17 +1362,76 @@ mod tests {
         }
     }
 
+    /// The two versions of `WebGL` have names of their own for the same.
     #[test]
-    fn this_computer_with_other_words_keeps_its_own_things() {
-        let mut identity = identity(Machine::ALIASMODE);
-        assert!(!is_needed(&identity));
-        identity.user_agent = Some("Mozilla/5.0 (Windows NT 10.0) Chrome/1.0.0.0".into());
-        let options = LaunchOptions::default();
-        let machine = describe(&launch(&identity, &options));
-        let agent = "Mozilla/5.0 (Windows NT 10.0) Chrome/159.0.0.0";
-        assert_eq!(machine["browser"]["user_agent"], agent);
-        for missing in ["gpu", "platform", "battery", "cpu"] {
-            assert!(machine.get(missing).is_none(), "{missing}");
+    fn a_phone_can_do_the_same_in_both_versions_of_webgl() {
+        for (first, second) in [
+            ("WEBGL_color_buffer_float", "EXT_color_buffer_float"),
+            (
+                "EXT_disjoint_timer_query",
+                "EXT_disjoint_timer_query_webgl2",
+            ),
+        ] {
+            let has = |name| PHONE_EXTENSIONS.contains(&name);
+            assert_eq!((has(first), has(second)), (true, true), "{first}");
         }
+    }
+
+    /// Whatever all profiles of a person would have in common besides the graphics card.
+    #[test]
+    fn this_computer_shows_itself_and_nothing_of_the_person() {
+        let machine = |fonts: &[&str]| Machine::AliasMode {
+            cores: None,
+            memory: None,
+            fonts: fonts.iter().copied().map(str::to_owned).collect(),
+        };
+        let mut this = identity(machine(&["Arial"]));
+        let options = LaunchOptions::default();
+        for agent in [None, Some("Mozilla/5.0 (Windows NT 10.0) Chrome/1.0.0.0")] {
+            this.user_agent = agent.map(str::to_owned);
+            assert!(!this.is_drawn());
+            let told = describe(&launch(&this, &options));
+            let named = told["browser"]["user_agent"].as_str().unwrap();
+            assert!(named.contains("Chrome/159.0.0.0"), "{named}");
+            assert_eq!(told["battery"], json!({ "present": false }));
+            assert_eq!(told["media"]["videoinput_count"], 1);
+            assert_eq!(told["fonts"]["enumeration_allowlist"], json!(["Arial"]));
+            for usual in ["speech", "audio", "keyboard", "network", "theme"] {
+                assert!(told[usual].is_object(), "{usual}");
+            }
+            // The browser and its headers know them better.
+            for real in [
+                "screen",
+                "gpu",
+                "webgpu",
+                "gl_limits",
+                "gl_extensions",
+                "cpu",
+                "memory",
+            ] {
+                assert!(told.get(real).is_none(), "{real}");
+            }
+            for (part, real) in [("platform", "version"), ("platform", "architecture")] {
+                assert!(told[part].get(real).is_none(), "{part}.{real}");
+            }
+        }
+        this.os.family = OsFamily::Macos;
+        let told = describe(&launch(&this, &options));
+        assert_eq!(told["platform"]["name"], "macOS");
+        assert_eq!(told["keyboard"]["layout_map"]["IntlBackslash"], "§");
+        assert_eq!(told["audio"]["hardware_buffer_frames"], 256);
+        // Beside another screen the monitor and its bars do not show.
+        let real = this.screen.map(monitor);
+        this.screen = Some(ScreenSize {
+            width: 1440,
+            height: 900,
+        });
+        let smaller = Launch {
+            monitor: real,
+            ..launch(&this, &options)
+        };
+        let told = describe(&smaller);
+        assert_eq!(told["screen"]["width"], 1440);
+        assert!(told["screen"]["avail_height"].as_u64().unwrap() < 900);
     }
 }

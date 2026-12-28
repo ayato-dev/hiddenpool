@@ -28,17 +28,17 @@ use hp_domain::profile::EngineId;
 
 pub use devices::models;
 pub use draw::Draw;
-pub use edit::{built, edited, grown_into, outgrown};
+pub use edit::{built, covered, edited, grown_into, outgrown};
 pub use fonts::stock_fonts;
 pub use geo::{GeoBase, GeoError};
 pub use languages::languages;
 pub use offer::choices;
-pub use place::{agreed, around, fitted, main_language, may_be_at, question};
+pub use place::{agreed, around, fitted, is_same_zone, may_be_at, question};
 pub use read::{read, taken_over};
-pub use selfcheck::{compare, probe};
+pub use selfcheck::{Stand, compare, probe};
 
 /// Changes when the same seed begins to give another identity.
-pub const DATA_VERSION: &str = "base-3";
+pub const DATA_VERSION: &str = "base-4";
 
 /// Numbers of cores that ordinary computers have (04 §7.2, R8).
 const COMMON_CORES: [u16; 8] = [4, 6, 8, 12, 16, 20, 24, 32];
@@ -106,12 +106,18 @@ fn of_this_computer(
     seed: IdentitySeed,
     now_ms: i64,
 ) -> Identity {
+    let fonts = stock_fonts(&computer.os, &computer.fonts);
     let machine = if *engine == EngineId::ALIASMODE {
-        Machine::ALIASMODE
+        // It names the graphics card, and what else is in the computer has to go with that.
+        Machine::AliasMode {
+            cores: None,
+            memory: None,
+            fonts,
+        }
     } else {
         Machine::Camoucat {
             cores: cores(&seed, computer.cores),
-            fonts: stock_fonts(&computer.os, &computer.fonts),
+            fonts,
         }
     };
     let geo = computer
@@ -119,7 +125,7 @@ fn of_this_computer(
         .as_deref()
         .zip(computer.time_zone.clone())
         .map(|(language, time_zone)| Geo {
-            languages: languages(language, &seed),
+            languages: languages(language, engine),
             time_zone,
             geolocation: Geolocation::default(),
         });

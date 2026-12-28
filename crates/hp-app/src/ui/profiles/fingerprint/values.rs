@@ -76,15 +76,12 @@ impl Values<'_> {
     }
 
     fn fonts(&self) -> FormRow {
-        let is_chrome = matches!(self.parts.identity.machine, Machine::AliasMode { .. });
         let (Machine::Camoucat { fonts, .. } | Machine::AliasMode { fonts, .. }) =
             &self.parts.identity.machine;
-        let shown = if !fonts.is_empty() {
-            fonts.len().to_string().into()
-        } else if is_chrome {
+        let shown = if fonts.is_empty() {
             self.parts.drawn()
         } else {
-            text("as_computer", self.parts.cx)
+            fonts.len().to_string().into()
         };
         self.parts.told("fonts", shown)
     }

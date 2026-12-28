@@ -496,10 +496,14 @@ impl Tab {
     }
 
     /// Opens an empty page with the address of a real site. The site does not exist: the
-    /// browser is answered from here, and nothing goes to the network.
-    pub async fn go_nowhere(&self) -> Result<(), DriveError> {
+    /// browser is answered from here, and nothing goes to the network. Tells the headers it has asked
+    /// with. The second time it tells there what the page wanted to know the first time.
+    pub async fn go_nowhere(&self) -> Result<Value, DriveError> {
         self.link.intercept().await?;
-        self.go(EMPTY, Stage::Loaded, ANSWERS_IN).await
+        for _ in 0..2 {
+            self.go(EMPTY, Stage::Loaded, ANSWERS_IN).await?;
+        }
+        Ok(self.link.asked())
     }
 
     /// The script is an expression; a promise is waited for.

@@ -25,10 +25,10 @@ pub struct DeviceParts {
     /// Not of this computer: it shows its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<Gpu>,
-    /// Logical ones. 0: as the browser decides.
+    /// Logical ones. 0: as many as this computer has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cores: Option<u16>,
-    /// In gigabytes. 0: as the browser decides.
+    /// In gigabytes. 0: as much as this computer has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<u16>,
     /// As pages see it: 1920 by 1080 at 125 % is 1536 by 864.

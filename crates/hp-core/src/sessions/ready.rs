@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::extension::Family;
-use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason, ScreenSize};
+use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind, Startup};
-use hp_domain::route::{Bare, CheckReport, Exit, Place, Way};
+use hp_domain::route::{Bare, CheckReport, Exit, Place, Point, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
@@ -42,7 +42,7 @@ pub struct Ready {
     program: Program,
     extensions: Vec<Installed>,
     pub surroundings: Surroundings,
-    monitor: Option<ScreenSize>,
+    pub monitor: Option<Monitor>,
     /// Its data are from a moment ago, even if it leaves nothing behind otherwise.
     goes_on: bool,
     /// The way is not that of the profile, and the next start goes the own one again.
@@ -78,6 +78,11 @@ impl Surroundings {
     pub fn told_to_calls(&self) -> Option<IpAddr> {
         self.exit.filter(|_| self.stays == Stays::Long)
     }
+
+    /// Where the exit is.
+    pub fn point(&self) -> Option<Point> {
+        self.place.as_ref()?.point
+    }
 }
 
 /// What sites will see of the way.
@@ -93,6 +98,8 @@ pub struct Surroundings {
     pub datagrams: bool,
     /// Its IPv6 comes out in another country.
     pub has_two_places: bool,
+    /// How long an answer took, in milliseconds.
+    pub latency: Option<u32>,
 }
 
 /// For what nobody has foreseen: the log knows more.
@@ -293,7 +300,7 @@ impl Parts {
         &self,
         card: &ProfileCard,
         wishes: &Wishes,
-    ) -> Result<(Identity, Option<ScreenSize>), LaunchProblem> {
+    ) -> Result<(Identity, Option<Monitor>), LaunchProblem> {
         let id = card.id;
         let is_new_each_time = card.has_new_fingerprint_each_time();
         if is_new_each_time && wishes.purpose.is_seen() && !wishes.goes_on {
@@ -302,18 +309,19 @@ impl Parts {
             renewed.map_err(internal(id))?;
         }
         let identities = self.store.identities();
-        let (identity, _) = identities.get(id).await.map_err(internal(id))?;
+        let (stored, _) = identities.get(id).await.map_err(internal(id))?;
         let computer = self.profiles.read_computer().await.map_err(internal(id))?;
-        let monitor = computer.monitor.map(Monitor::css_size);
-        let changes = hp_fingerprint::outgrown(&identity, &computer);
-        if changes.is_empty() {
-            return Ok((identity, monitor));
-        }
         // Sites have not seen a new profile yet, so it has nothing to lose.
         let is_new = card.last_launch_at.is_none();
+        let identity = hp_fingerprint::covered(stored.clone(), &computer, is_new);
+        let changes = hp_fingerprint::outgrown(&identity, &computer);
+        let is_other = is_new && identity != stored;
+        if changes.is_empty() && !is_other {
+            return Ok((identity, computer.monitor));
+        }
         if !is_new && wishes.on_computer_change != OnMismatch::Fit {
             if !wishes.purpose.is_seen() {
-                return Ok((identity, monitor));
+                return Ok((identity, computer.monitor));
             }
             return Err(LaunchProblem::Computer { changes });
         }
@@ -322,7 +330,7 @@ impl Parts {
             let replaced = identities.replace(id, fitted.clone(), ReplaceReason::Computer);
             replaced.await.map_err(internal(id))?;
         }
-        Ok((fitted, monitor))
+        Ok((fitted, computer.monitor))
     }
 
     /// Where the profile goes online from, and whether its fingerprint agrees with it.
@@ -374,6 +382,7 @@ impl Parts {
                     place: Some(place),
                     datagrams,
                     has_two_places: report.ipv6_country.is_some(),
+                    latency: report.latency_ms,
                 };
                 (surroundings, verdict)
             }
@@ -414,16 +423,16 @@ impl Parts {
         let id = ready.card.id;
         match verdict {
             Verdict::Agrees => {}
-            // The next start goes its own way again, with what the profile had.
-            Verdict::Fit(geo) if !wishes.purpose.is_seen() || ready.is_astray => {
+            Verdict::Fit(geo) => {
+                // Astray, the next start goes its own way again, with what the profile had.
+                if wishes.purpose.is_seen() && !ready.is_astray {
+                    let fitted = self.store.identities().fit(id, geo.clone()).await;
+                    fitted.map_err(internal(id))?;
+                }
                 ready.identity.geo = Some(geo);
             }
             // An agent answers for this start only: the person has not seen the question.
             Verdict::Accept(_) if !wishes.purpose.is_seen() || !wishes.is_of_person => {}
-            Verdict::Fit(geo) => {
-                let fitted = self.store.identities().fit(id, geo).await;
-                ready.identity = fitted.map_err(internal(id))?;
-            }
             Verdict::Accept(place) => {
                 let place = serde_json::to_string(&place).map_err(internal(id))?;
                 let noted = self.store.profiles().accept_place(id, place).await;
@@ -479,8 +488,7 @@ impl Parts {
         if ready.card.kind == ProfileKind::Disposable && !ready.goes_on {
             self.begin_anew(id, &folder).await?;
         }
-        let place = ready.surroundings.place.as_ref();
-        let point = place.and_then(|place| place.point);
+        let point = ready.surroundings.point();
         let network = Network {
             port: entrance.record.port,
             datagrams: entrance.record.datagrams,
@@ -488,6 +496,7 @@ impl Parts {
             closed_ports: self.network.ports(),
             onion: ready.onion,
             point: point.map(|point| hp_fingerprint::around(point, &ready.identity.seed)),
+            latency: ready.surroundings.latency,
         };
         let are_unseen = self.are_unseen;
         let prepared = tokio::task::spawn_blocking(move || {

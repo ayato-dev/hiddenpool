@@ -9,6 +9,7 @@ use hp_domain::profile::EngineId;
 
 use crate::catalogue::{Form, Ready, Shown};
 use crate::edit::{TIME_ZONES, cores_of};
+use crate::languages::speaks;
 use crate::{COMMON_CORES, devices, fits};
 
 /// What Chromium tells of the memory, in gigabytes. More is told as the last one.
@@ -251,9 +252,14 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
         other_gpus: offer.other_gpus,
         densities: offer.densities,
         screens,
+        monitor: computer.monitor.map(Monitor::css_size),
         cores,
         memory,
-        languages: LANGUAGES.map(str::to_owned).to_vec(),
+        languages: LANGUAGES
+            .into_iter()
+            .filter(|tag| speaks(&engine, tag.split('-').next().unwrap_or_default()))
+            .map(str::to_owned)
+            .collect(),
         time_zones: TIME_ZONES.clone(),
         geolocation: identity.can_name_places(computer.os.family),
     }

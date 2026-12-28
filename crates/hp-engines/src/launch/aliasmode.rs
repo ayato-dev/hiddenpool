@@ -1,5 +1,4 @@
-//! `AliasMode` (02 §6): the fingerprint goes into the arguments. This computer is drawn by the
-//! engine from the seed; another device is told whole, see [`machine`].
+//! `AliasMode` (02 §6): the fingerprint goes into the arguments, see [`machine`].
 
 mod machine;
 
@@ -29,8 +28,6 @@ const ALLOWED_PLACES: [&str; 2] = [
 ];
 /// Single sites that see the address of this computer in a call.
 const SHOWN_TO: [&str; 2] = ["webrtc.ip_handling_url", "webrtc.local_ips_allowed_urls"];
-/// How exact a phone or a laptop without satellites is, in metres.
-const ABOUT: u32 = 1200;
 const LABEL_LENGTH: usize = 64;
 /// The screen here may answer to fingers, and that of another computer does not. A pointer as fine
 /// as that of a mouse is a 4.
@@ -45,7 +42,7 @@ const PHONE: [&str; 3] = [
     "--blink-settings=maxTouchPoints=5",
     "--enable-features=OrientationEvent,ContactsManager",
 ];
-const NOT_OF_PHONE: [&str; 2] = ["EyeDropperAPI", "WebHID"];
+const NOT_OF_PHONE: [&str; 2] = ["EyeDropper", "WebHID"];
 /// Sites bind sign-ins with these to a key that never leaves the computer, and in another one the
 /// profile would be signed out. Without them it gets ordinary cookies. The first is the older way of
 /// Google: sign-ins that are bound already go on without it.
@@ -148,10 +145,7 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     let mut add = |arg: String| args.push(arg.into());
     add("--no-first-run".to_owned());
     add("--no-default-browser-check".to_owned());
-    if machine::is_needed(identity) {
-        let machine = STANDARD.encode(machine::describe(launch).to_string());
-        add(format!("--apostate-profile={machine}"));
-    } else {
+    if identity.is_drawn() {
         add(format!("--fingerprint={}", identity.seed.to_hex()));
         let platform = match identity.os.family {
             OsFamily::Windows | OsFamily::Android | OsFamily::Ios => "windows",
@@ -165,6 +159,11 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
             add(format!("--fingerprint-screen-width={}", screen.width));
             add(format!("--fingerprint-screen-height={}", screen.height));
         }
+        // The engine draws one for the page, and its headers go on telling the real one.
+        if let Some(monitor) = launch.monitor {
+            let scale = f64::from(monitor.scale_percent) / 100.;
+            add(format!("--force-device-scale-factor={scale}"));
+        }
         if let Some(cores) = cores {
             add(format!("--fingerprint-hardware-concurrency={cores}"));
         }
@@ -175,6 +174,9 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
             add(format!("--fingerprint-locale={}", geo.languages.join(",")));
             add(format!("--fingerprint-timezone={}", geo.time_zone));
         }
+    } else {
+        let machine = STANDARD.encode(machine::describe(launch).to_string());
+        add(format!("--apostate-profile={machine}"));
     }
     if identity.noise {
         // Being there is enough: any value would switch it on as well.
@@ -203,7 +205,8 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     if let Some(point) = launch.point().or(exit) {
         let (latitude, longitude) = point.degrees();
         add(format!(
-            "--fingerprint-geolocation={latitude:.6},{longitude:.6},{ABOUT}"
+            "--fingerprint-geolocation={latitude:.6},{longitude:.6},{}",
+            launch.accuracy()
         ));
     }
     let network = launch.network;
@@ -264,6 +267,15 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     }
     if launch.is_unseen {
         add(UNSEEN.to_owned());
+        // Without a window it does not look for the monitor and makes one up.
+        #[cfg(target_os = "macos")]
+        if let Some(monitor) = launch.monitor {
+            let scale = f64::from(monitor.scale_percent) / 100.;
+            let (width, height) = (monitor.width, monitor.height);
+            add(format!(
+                "--screen-info={{{width}x{height} devicePixelRatio={scale}}}"
+            ));
+        }
     }
     if launch.options.startup == Startup::RestoreLast {
         add("--restore-last-session".to_owned());
@@ -320,7 +332,7 @@ mod tests {
     use super::*;
     use crate::launch::Network;
     use crate::launch::tests::{identity, launch};
-    use hp_domain::identity::{Device, Geolocation, Gpu, Identity, Machine, ScreenSize, WebRtc};
+    use hp_domain::identity::{Device, Geolocation, Gpu, Identity, Machine, Monitor, WebRtc};
     use hp_domain::profile::{LaunchOptions, StartPage, WindowSize};
     use hp_domain::route::Point;
 
@@ -352,9 +364,10 @@ mod tests {
         let options = LaunchOptions::default();
         let launch = Launch {
             network: &network,
-            monitor: Some(ScreenSize {
-                width: 2560,
-                height: 1440,
+            monitor: Some(Monitor {
+                width: 3200,
+                height: 1800,
+                scale_percent: 125,
             }),
             ..launch(&identity, &options)
         };
@@ -362,15 +375,16 @@ mod tests {
         for wanted in [
             "--fingerprint-hardware-concurrency=8",
             "--fingerprint-device-memory=4",
+            "--force-device-scale-factor=1.25",
             #[cfg(not(target_os = "macos"))]
-            "--fingerprint-geolocation=52.520000,-13.400000,1200",
+            "--fingerprint-geolocation=52.520000,-13.400000,141",
             // The proxy carries datagrams, but the person does not want them.
             "--fingerprint-webrtc-udp=block",
             // The screen is not the monitor: the window has to fit it.
             #[cfg(not(target_os = "macos"))]
             "--window-size=1920,1032",
             #[cfg(target_os = "macos")]
-            "--window-size=1920,1055",
+            "--window-size=1920,977",
         ] {
             assert!(
                 args.iter().any(|arg| arg == wanted),
@@ -504,6 +518,7 @@ mod tests {
                 "--fingerprint-gpu-host",
                 "--fingerprint-screen-width=1920",
                 "--fingerprint-screen-height=1080",
+                "--force-device-scale-factor=1",
                 "--fingerprint-locale=de-DE,de",
                 "--fingerprint-timezone=Europe/Berlin",
                 "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions",
@@ -557,7 +572,7 @@ mod tests {
         identity.device = Some(device(DeviceKind::Android));
         assert_eq!(
             without(&identity),
-            "EnableBoundSessionCredentials,EyeDropperAPI,WebHID"
+            "EnableBoundSessionCredentials,EyeDropper,WebHID"
         );
     }
 
@@ -571,6 +586,7 @@ mod tests {
             closed_ports: vec![5, 6],
             onion: false,
             point: None,
+            latency: None,
         };
         let launch = Launch {
             network: &network,

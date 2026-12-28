@@ -3,9 +3,10 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
+use std::path::Path;
 
 use hp_domain::identity::{Device, DeviceKind, Identity, OsFamily, WebRtc, user_agent};
-use hp_domain::profile::{EngineId, Startup};
+use hp_domain::profile::{EngineId, Startup, WindowSize};
 use hp_platform::files::replace;
 use hp_platform::process::{SpawnSpec, environment_without};
 use serde_json::{Map, Value, json};
@@ -18,8 +19,11 @@ const PIECE: usize = 2047;
 const BLOCK: u8 = 2;
 /// The browser asks the person.
 const ASK: u8 = 0;
-/// How exact a laptop without satellites is, in metres.
-const ABOUT: f64 = 1200.;
+/// Where the browser stores the place of its window.
+const WINDOW: &str = "chrome://browser/content/browser.xhtml";
+/// What a window is wider and higher than the browser is told: on Windows it has borders nobody sees,
+/// and pages count them.
+const BORDERS: (u32, u32) = if cfg!(windows) { (16, 8) } else { (0, 0) };
 /// The processor a page finds when it looks at how the browser counts.
 const INTEL: u8 = 1;
 const ARM: u8 = 3;
@@ -48,13 +52,16 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
     let mut args = vec![
         OsString::from("-no-remote"),
         "-profile".into(),
-        data.into(),
+        data.clone().into(),
         // Otherwise the process we start only starts another one and ends.
         "-wait-for-browser".into(),
     ];
     if let Some(window) = launch.window() {
-        args.extend(["-width".into(), window.width.to_string().into()]);
-        args.extend(["-height".into(), window.height.to_string().into()]);
+        let width = window.width.saturating_sub(BORDERS.0);
+        let height = window.height.saturating_sub(BORDERS.1);
+        args.extend(["-width".into(), width.to_string().into()]);
+        args.extend(["-height".into(), height.to_string().into()]);
+        place(launch, window, &data.join("xulstore.json"))?;
     }
     if launch.hands.has_channel() {
         args.push("-juggler-pipe".into());
@@ -67,7 +74,8 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
         args.push(UNSEEN.into());
         // Without a window it does not look for the monitor and makes one up.
         if let Some(monitor) = launch.monitor {
-            let size = [("WIDTH", monitor.width), ("HEIGHT", monitor.height)];
+            let screen = monitor.css_size();
+            let size = [("WIDTH", screen.width), ("HEIGHT", screen.height)];
             env.extend(size.map(|(side, dots)| {
                 (
                     format!("MOZ_HEADLESS_{side}").into(),
@@ -86,6 +94,28 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
     })
 }
 
+/// There is no argument for the place of a window, only the file the browser stores it in. Where the
+/// person has left it, it stays, unless that is above the free part of the screen.
+fn place(launch: &Launch<'_>, window: WindowSize, file: &Path) -> io::Result<()> {
+    // On Windows it is told in points of the monitor.
+    let real = launch.monitor.filter(|_| cfg!(windows));
+    let scale = real.map_or(1., |monitor| f64::from(monitor.scale_percent) / 100.);
+    let [x, y] = [window.x, window.y].map(|side| (f64::from(side) * scale).round());
+    files::change_json(file, |stored| {
+        let left_at = stored.get(WINDOW).and_then(|window| {
+            let top = window["main-window"]["screenY"].as_str()?;
+            top.parse::<f64>().ok()
+        });
+        if launch.options.window.is_none() && left_at.is_some_and(|top| top >= y) {
+            return;
+        }
+        for (side, place) in [("screenX", x), ("screenY", y)] {
+            let place = json!(place.to_string());
+            files::set(stored, &[WINDOW, "main-window", side], place);
+        }
+    })
+}
+
 /// What pages are told. The graphics card and the voices are those of the computer, so they
 /// are not named, and neither is the screen as long as it is the monitor.
 fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Value> {
@@ -98,13 +128,8 @@ fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Valu
         set("fonts", json!(fonts));
     }
     if let Some(screen) = launch.other_screen() {
-        let (top, below) = launch.bars();
         set("screen.width", json!(screen.width));
         set("screen.height", json!(screen.height));
-        set("screen.availWidth", json!(screen.width));
-        set("screen.availTop", json!(top));
-        let free = screen.height.saturating_sub(top + below);
-        set("screen.availHeight", json!(free));
     }
     if let Some(device) = &launch.identity.device {
         for (key, value) in of_device(device) {
@@ -120,7 +145,7 @@ fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Valu
         let (latitude, longitude) = point.degrees();
         set("geolocation:latitude", json!(latitude));
         set("geolocation:longitude", json!(longitude));
-        set("geolocation:accuracy", json!(ABOUT));
+        set("geolocation:accuracy", json!(f64::from(launch.accuracy())));
     }
     if let Some(geo) = &launch.identity.geo {
         let main = geo.languages.first().map_or("", String::as_str);
@@ -408,7 +433,7 @@ fn ascii(json: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::{Geolocation, Gpu, Identity, Machine};
+    use hp_domain::identity::{Geolocation, Gpu, Identity, Machine, Monitor, ScreenSize};
     use hp_domain::profile::{LaunchOptions, StartPage};
     use hp_domain::route::Point;
 
@@ -482,14 +507,8 @@ mod tests {
         };
         let config = Value::Object(config(&launch, 8, &[]));
         assert_eq!(config["screen.width"], 1920);
-        // Without the bar of Windows or that of macOS.
-        let free = if cfg!(target_os = "macos") {
-            1055
-        } else {
-            1032
-        };
-        assert_eq!(config["screen.availHeight"], free);
         assert_eq!(config["geolocation:latitude"], 52.52);
+        assert_eq!(config["geolocation:accuracy"], 141.);
         assert_eq!(
             prefs(&identity, launch.point().is_some())["permissions.default.geo"],
             ASK
@@ -588,6 +607,44 @@ mod tests {
             serde_json::from_str::<Value>(&text).unwrap(),
             json!({ "a": "é😀" })
         );
+    }
+
+    /// The window of a Mac begins below the menu bar.
+    #[test]
+    fn a_window_opens_where_the_screen_of_the_device_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut identity = identity(machine());
+        identity.os.family = OsFamily::Macos;
+        identity.screen = Some(ScreenSize {
+            width: 1440,
+            height: 900,
+        });
+        let options = LaunchOptions::default();
+        let launch = Launch {
+            folder: dir.path(),
+            monitor: Some(Monitor {
+                width: 2400,
+                height: 1350,
+                scale_percent: 125,
+            }),
+            ..launch(&identity, &options)
+        };
+        let file = dir.path().join("browser").join("xulstore.json");
+        std::fs::create_dir_all(dir.path().join("browser")).unwrap();
+        let opens_at = |left_at: Value| {
+            let before = json!({ WINDOW: { "main-window": left_at } });
+            std::fs::write(&file, before.to_string()).unwrap();
+            launch.prepare().unwrap();
+            let stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            stored[WINDOW]["main-window"].clone()
+        };
+        let top = if cfg!(windows) { "31" } else { "25" };
+        let free = json!({ "screenX": "0", "screenY": top, "width": "1280" });
+        assert_eq!(opens_at(json!({ "width": "1280" })), free);
+        let above = json!({ "screenX": "700", "screenY": "4", "width": "1280" });
+        assert_eq!(opens_at(above), free);
+        let below = json!({ "screenX": "700", "screenY": "90", "width": "1280" });
+        assert_eq!(opens_at(below.clone()), below);
     }
 
     #[test]

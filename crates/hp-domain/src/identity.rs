@@ -117,9 +117,10 @@ pub struct ScreenSize {
 #[serde(rename_all = "lowercase")]
 pub enum Geolocation {
     /// Sites are refused without a question.
-    #[default]
     Blocked,
-    /// The browser asks the person, and tells the place the profile goes online from.
+    /// The browser asks the person, and tells the place the profile goes online from. So does every
+    /// browser that nobody has set up otherwise.
+    #[default]
     Exit,
     /// The browser asks the person, and tells this very place.
     At(Point),
@@ -186,21 +187,22 @@ pub enum Machine {
         /// The only font families pages can find. Empty for a system whose fonts are not known.
         fonts: Vec<String>,
     },
-    /// The engine derives its machine from the seed by itself, except for what is told here.
     AliasMode {
+        /// `None`: as many as this computer has.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cores: Option<u16>,
-        /// In gigabytes.
+        /// In gigabytes. `None`: as much as this computer has.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         memory: Option<u16>,
-        /// The only font families pages can find. Empty: as the engine draws them.
+        /// The only font families pages can find. Empty for a profile of this computer from version
+        /// 0.2.2 or older: the engine draws all of it from the seed but for what is told here.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fonts: Vec<String>,
     },
 }
 
 impl Machine {
-    /// Everything as the engine draws it.
+    /// Everything as the engine draws it from the seed.
     pub const ALIASMODE: Self = Self::AliasMode {
         cores: None,
         memory: None,
@@ -260,6 +262,14 @@ impl Identity {
         self.device
             .as_ref()
             .map_or(DeviceKind::This, |device| device.kind)
+    }
+
+    /// Whether `AliasMode` draws the machine around the graphics card of this computer from the seed. It
+    /// did so up to version 0.2.2, and sites that know such a profile go on seeing the same one.
+    #[must_use]
+    pub fn is_drawn(&self) -> bool {
+        let is_told = self.device.is_some() || self.user_agent.is_some();
+        !is_told && matches!(&self.machine, Machine::AliasMode { fonts, .. } if fonts.is_empty())
     }
 
     /// The graphics card sites see on a computer with the system `here`. `None`: the real one.
@@ -359,6 +369,9 @@ pub struct Choices {
     pub other_gpus: Vec<Gpu>,
     pub densities: Vec<u16>,
     pub screens: Vec<ScreenSize>,
+    /// The real one, in CSS pixels. A window that fills it is larger than a smaller screen, and sites
+    /// see both.
+    pub monitor: Option<ScreenSize>,
     pub cores: Vec<u16>,
     /// Empty for a browser that does not tell it.
     pub memory: Vec<u16>,
@@ -491,6 +504,13 @@ pub enum Aspect {
     Gpu,
     /// Whether it answers to fingers as a phone does.
     Touch,
+    /// What the bars of the system leave of the screen.
+    Available,
+    /// The points of the screen in one CSS pixel.
+    Density,
+    Battery,
+    /// The headers of a page tell the same scale as the page itself.
+    Headers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

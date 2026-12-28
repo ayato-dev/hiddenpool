@@ -1,7 +1,6 @@
 //! A fingerprint checks itself (04 §11): a browser of its own with an empty folder, on the same
 //! way, tells what a page sees. The data of the profile and its open browser are not touched.
 
-use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +11,7 @@ use hp_domain::command::fingerprints::Checking;
 use hp_domain::identity::{Identity, SelfCheck};
 use hp_domain::session::LaunchProblem;
 use hp_domain::{ProfileId, RouteId};
+use hp_fingerprint::Stand;
 use hp_platform::files::{patiently, remove_folder};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -75,14 +75,10 @@ impl SessionsService {
         let stun = if shows_computer { OWN_STUN } else { STUN };
         let looks = move |driver| look(driver, stun);
         let (stranger, seen) = self.in_a_strange_browser(id, looks).await?;
-        let Stranger {
-            identity,
-            version,
-            exit,
-        } = stranger;
+        let Stranger { identity, stand } = stranger;
         let check = SelfCheck {
             checked_at: parts.clock.now_ms(),
-            findings: hp_fingerprint::compare(&identity, &version, exit, &seen),
+            findings: hp_fingerprint::compare(&identity, &stand, &seen),
         };
         let noted = parts.store.identities().note_check(id, own, check).await;
         noted.map_err(internal)
@@ -106,8 +102,12 @@ impl SessionsService {
         let ready = parts.make_ready(id, &wishes, Arc::new(|_, _| true)).await?;
         let stranger = Stranger {
             identity: ready.identity.clone(),
-            version: ready.browser_version().to_owned(),
-            exit: ready.surroundings.exit,
+            stand: Stand {
+                browser: ready.browser_version().to_owned(),
+                exit: ready.surroundings.exit,
+                has_place: ready.surroundings.point().is_some(),
+                monitor: ready.monitor,
+            },
         };
         let entrance = parts.entrance(&ready).await?;
         let folder = Folder(parts.folders.temporary());
@@ -120,15 +120,17 @@ impl SessionsService {
 /// The browser of a check.
 pub struct Stranger {
     pub identity: Identity,
-    pub version: String,
-    pub exit: Option<IpAddr>,
+    pub stand: Stand,
 }
 
 async fn look(driver: Driver, stun: &str) -> Result<Value, DriveError> {
     let page = driver.open().await?;
-    page.go_nowhere().await?;
+    let asked = page.go_nowhere().await?;
     let script = hp_fingerprint::probe(stun);
-    let seen = page.evaluate(&script, ANSWERS_IN).await?;
+    let mut seen = page.evaluate(&script, ANSWERS_IN).await?;
+    if seen.is_object() {
+        seen["asked"] = asked;
+    }
     // It is ended anyway; closing only spares it the trouble.
     let _ = driver.close().await;
     Ok(seen)

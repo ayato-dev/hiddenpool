@@ -9,7 +9,7 @@ use hp_domain::identity::{
 };
 use hp_domain::profile::EngineId;
 use hp_fingerprint::{
-    Draw, built, choices, edited, generate, grown_into, languages, outgrown, stock_fonts,
+    Draw, built, choices, covered, edited, generate, grown_into, languages, outgrown, stock_fonts,
     taken_over,
 };
 
@@ -171,11 +171,62 @@ fn an_identity_tells_the_truth_about_the_system_and_the_screen() {
             height: 1152
         })
     );
-    assert_eq!(identity.machine, Machine::ALIASMODE);
+    // The processor and the memory go with the real graphics card, the fonts tell nothing of the person.
+    let machine = Machine::AliasMode {
+        cores: None,
+        memory: None,
+        fonts: stock_fonts(&windows("11"), &computer().fonts),
+    };
+    assert_eq!(identity.machine, machine);
+    assert!(!identity.is_drawn());
     let geo = identity.geo.unwrap();
     assert_eq!(geo.time_zone, "Europe/Berlin");
     assert_eq!(geo.languages[0], "de-DE");
     assert_eq!(identity.created_at, 5);
+}
+
+/// Sites know such a profile from version 0.2.2 or older by the machine the engine drew.
+#[test]
+fn a_profile_the_engine_has_drawn_stays_as_it_is() {
+    let old = Identity {
+        machine: Machine::ALIASMODE,
+        ..generate(
+            &EngineId::ALIASMODE,
+            DeviceKind::This,
+            &computer(),
+            seed(1),
+            5,
+        )
+    };
+    assert!(old.is_drawn());
+    assert_eq!(outgrown(&old, &computer()), []);
+    assert_eq!(covered(old.clone(), &computer(), false), old);
+    let edit = |edit: &str| {
+        let edit: IdentityEdit = serde_json::from_str(edit).unwrap();
+        edited(&old, &edit, &computer()).unwrap()
+    };
+    assert!(edit(r#"{ "cores": 8 }"#).is_drawn());
+    let fonts = |identity: &Identity| match &identity.machine {
+        Machine::AliasMode { fonts, .. } | Machine::Camoucat { fonts, .. } => fonts.clone(),
+    };
+    // With words of its own the browser is told everything, and the fonts of the person are not to show.
+    let agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0.0.0 Safari/537.36";
+    let own = edit(&format!(r#"{{ "user_agent": "{agent}" }}"#));
+    let stock = stock_fonts(&computer().os, &computer().fonts);
+    assert_eq!((own.is_drawn(), fonts(&own)), (false, stock.clone()));
+    // So is one that no site has seen.
+    let unseen = covered(old.clone(), &computer(), true);
+    assert_eq!((unseen.is_drawn(), fonts(&unseen)), (false, stock.clone()));
+    let from_before = Identity {
+        user_agent: own.user_agent.clone(),
+        ..old.clone()
+    };
+    assert_eq!(covered(from_before, &computer(), false), own);
+    // The person agrees to a change after the computer has got another Windows.
+    let mut updated = old;
+    updated.os = windows("10");
+    let fitted = grown_into(&updated, &computer());
+    assert_eq!((fitted.is_drawn(), fonts(&fitted)), (false, stock));
 }
 
 #[test]
@@ -403,18 +454,30 @@ fn a_drawn_battery_is_on_the_mains() {
 
 #[test]
 fn languages_are_those_of_an_ordinary_browser() {
-    let lists: BTreeSet<Vec<String>> = (0..40).map(|n| languages("de-DE", &seed(n))).collect();
-    let short = vec!["de-DE".to_owned(), "de".to_owned()];
-    let mut long = short.clone();
-    long.extend(["en-US".to_owned(), "en".to_owned()]);
-    assert_eq!(lists, BTreeSet::from([short, long]));
-
-    assert_eq!(languages("en-US", &seed(1)), ["en-US", "en"]);
-    assert_eq!(languages("en-GB", &seed(1)), ["en-GB", "en"]);
-    // The script is not told, and a region may be missing or a number.
-    assert_eq!(languages("sr-Latn-RS", &seed(1))[..2], ["sr-RS", "sr"]);
-    assert_eq!(languages("es-419", &seed(1))[..2], ["es-419", "es"]);
-    assert_eq!(languages("ru", &seed(1))[0], "ru");
+    for (main, chrome, fox) in [
+        ("de-DE", "de-DE,de,en-US,en", "de,en-US,en"),
+        ("de-AT", "de-AT,de,en-US,en", "de-AT,de,en-US,en"),
+        ("en-US", "en-US,en", "en-US,en"),
+        ("en-GB", "en-GB,en-US,en", "en-GB,en"),
+        ("en-AU", "en-AU,en", "en-AU,en"),
+        ("es-ES", "es-ES,es", "es-ES,es,en-US,en"),
+        ("ja-JP", "ja,en-US,en", "ja,en-US,en"),
+        ("ru-RU", "ru-RU,ru,en-US,en", "ru-RU,ru,en-US,en"),
+        ("zh-CN", "zh-CN,zh", "zh-CN,zh,zh-TW,zh-HK,en-US,en"),
+        ("zh-TW", "zh-TW,zh,en-US,en", "zh-TW,zh,en-US,en"),
+        // The script is not told, and a region may be a number.
+        ("sr-Latn-RS", "sr-RS,sr,en-US,en", "sr-RS,sr,en-US,en"),
+        ("es-419", "es-419,es", "es-419,es,en-US,en"),
+    ] {
+        assert_eq!(languages(main, &EngineId::ALIASMODE).join(","), chrome);
+        assert_eq!(languages(main, &EngineId::CAMOUCAT).join(","), fox);
+        // The first of a list stands for all of it when the profile gets another browser.
+        let of_fox = languages(main, &EngineId::CAMOUCAT);
+        assert_eq!(
+            languages(&of_fox[0], &EngineId::ALIASMODE).join(","),
+            chrome
+        );
+    }
 }
 
 fn drawn(engine: &EngineId, kind: DeviceKind, number: u8) -> Identity {
@@ -585,6 +648,60 @@ fn every_model_agrees_with_itself() {
             }
         }
     }
+}
+
+/// The headers of a page tell the scale of the real monitor, and a window can grow to its size.
+#[test]
+fn a_drawn_computer_has_the_screen_of_the_monitor_here() {
+    let with = |own: Computer, (width, height, scale_percent)| Computer {
+        monitor: Some(Monitor {
+            width,
+            height,
+            scale_percent,
+        }),
+        ..own
+    };
+    let (chrome, fox) = (EngineId::ALIASMODE, EngineId::CAMOUCAT);
+    let (windows, linux, a_mac) = (DeviceKind::Windows, DeviceKind::Linux, DeviceKind::Mac);
+    for (own, monitor, kinds) in [
+        (computer(), (1920, 1080, 100), &[windows, linux, a_mac][..]),
+        (computer(), (1920, 1080, 125), &[windows, linux]),
+        (computer(), (2560, 1440, 100), &[windows, linux, a_mac]),
+        (computer(), (2560, 1600, 150), &[windows, linux]),
+        (computer(), (3840, 2160, 150), &[windows, linux]),
+        (mac(), (3024, 1964, 200), &[a_mac]),
+        (mac(), (3840, 2160, 200), &[a_mac, windows]),
+    ] {
+        let computer = with(own, monitor);
+        let real = computer.monitor.unwrap();
+        for (kind, number) in kinds
+            .iter()
+            .flat_map(|kind| (0..20).map(move |n| (*kind, n)))
+        {
+            let identity = generate(&chrome, kind, &computer, seed(number), 0);
+            assert_eq!(
+                identity.screen,
+                Some(real.css_size()),
+                "{kind:?} on {real:?}"
+            );
+            let density = u32::from(identity.device.unwrap().density);
+            assert_eq!(density, real.scale_percent * 100, "{kind:?} on {real:?}");
+        }
+    }
+    // A monitor of 1920 by 1200 is as good for Firefox, whatever its scale.
+    let computer = with(computer(), (2880, 1800, 150));
+    for kind in [windows, linux, a_mac] {
+        let identity = generate(&fox, kind, &computer, seed(3), 0);
+        let real = computer.monitor.map(Monitor::css_size);
+        assert_eq!(identity.screen, real, "{kind:?}");
+    }
+    // A laptop is looked at with one of the scales it has.
+    let computer = with(computer, (1920, 1080, 100));
+    let this = generate(&chrome, DeviceKind::This, &computer, seed(3), 0);
+    let laptop = edited(&this, &of_kind(windows), &computer).unwrap();
+    let laptop = edited(&laptop, &of_model("thinkpad-t480"), &computer).unwrap();
+    let screen = (laptop.screen.unwrap().width, laptop.device.unwrap().density);
+    assert_eq!(screen, (1920, 10_000));
 }
 
 /// Laptops come with a scale that needs a larger monitor than that of a `MacBook`.

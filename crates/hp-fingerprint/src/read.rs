@@ -696,7 +696,7 @@ mod tests {
             };
             assert_eq!(hardware, (Some(12), Some(8)));
             let geo = identity.geo.unwrap();
-            assert_eq!(geo.languages[0], "ja-JP");
+            assert_eq!(geo.languages, ["ja", "en-US", "en"]);
             assert_eq!(geo.time_zone, "Asia/Tokyo");
             let point = Point::from_degrees(35.68, 139.69);
             assert_eq!(geo.geolocation, Geolocation::At(point));

@@ -241,6 +241,8 @@ impl ProfilesService {
         let (identity, history) = self.store.identities().get(id).await?;
         let computer = self.read_computer().await?;
         let card = self.store.profiles().get(id).await?;
+        let is_new = card.last_launch_at.is_none();
+        let identity = hp_fingerprint::covered(identity, &computer, is_new);
         let own = identity.user_agent.as_deref();
         let version = card.engine_version.as_ref().map_or("", VersionId::as_str);
         Ok(FingerprintOutput {
@@ -429,7 +431,7 @@ fn keep_choices(new: &mut Identity, old: &Identity) {
         && let Some(main) = geo.languages.first()
     {
         new.geo = Some(Geo {
-            languages: hp_fingerprint::languages(main, &new.seed),
+            languages: hp_fingerprint::languages(main, &new.engine()),
             ..geo.clone()
         });
     }

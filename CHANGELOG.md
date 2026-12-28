@@ -19,6 +19,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - "Restore previous" shows the device of each fingerprint beside its time.
 - When a local client such as Happ or Clash is switched off and lets traffic through directly, HiddenPool asks before it opens a profile behind it. If it cannot tell for sure, it says that the proxy may be switched off, and asks once.
 - The window of a proxy shows its IPv6 address and warns when it comes out in another country. A WireGuard profile goes without IPv6 then.
+- "Check fingerprint" also compares the scale, also the one in request headers, the available height of the screen, the version of the system, the battery and the language the browser itself uses.
+- The fingerprint window warns you not to maximize a profile whose resolution is smaller than your monitor: sites would see that the window is larger than the screen.
 
 ### Changed
 
@@ -54,6 +56,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - The window of an agent and the guide say what its permissions do not cover: an agent that runs commands on your computer can use the command line.
 - In the command line, the file for `cookie_export` and `cookie_import` needs its full path.
 - In the command line an error is told in words. Before, it showed the internal name of a text.
+- A new "Real" profile in Chrome shows your computer as it is: graphics card, processor, memory, screen, scale and version of the system. Fonts, voices, cameras, microphones and the battery are the usual ones, not yours. Profiles you have already opened stay the same device.
+- New Windows, Mac and Linux profiles get the resolution and the scale of your monitor if such a device can have them.
+- In a new profile sites ask for the location as in every browser, and with your permission they get the place of the proxy. Before, they were refused without a question.
+- The language list is the one Chrome or Firefox itself comes with in that language.
+- Macs, iPhones and Pixels in the list have the systems of December 2026. Existing profiles keep theirs until you change it.
 
 ### Fixed
 
@@ -111,6 +118,15 @@ Fingerprints:
 - Voices in Firefox had other addresses than in an ordinary Firefox.
 - A profile from a newer HiddenPool was opened in an older browser. The program asks you to update now.
 - The result of a fingerprint check stayed after the version of the browser had changed.
+- A "Real" profile in Chrome told pages a scale that was not the one of the monitor.
+- After changing only the User-Agent of a "Real" profile in Chrome, sites could see your own fonts, voices, devices and battery.
+- When a proxy changed only its time zone, the profile got another language as well. In some countries it got a language its browser does not have.
+- Europe/Kyiv and Europe/Kiev, and other renamed time zones, counted as different.
+- The window of a Firefox profile was higher than the free screen its pages saw, and that of a Mac profile opened under its menu bar.
+- Mac profiles in Chrome have the menu bar of their system, a Dock, and the bright screen of a MacBook Pro.
+- Graphics details of Linux profiles with an NVIDIA card, of phones, and of WebGPU in Chrome agree with such devices.
+- Phone profiles in Chrome had a colour picker for pages, which no phone has.
+- The speed of the network, the accuracy of the location and the names of cameras were the same in every Chrome profile with another device.
 
 Network:
 

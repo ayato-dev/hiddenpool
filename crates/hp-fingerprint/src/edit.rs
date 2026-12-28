@@ -13,7 +13,7 @@ use icu_locale::LanguageIdentifier;
 use tzf_rs::DefaultFinder;
 
 use crate::offer::{choices, fitting_memory, known_phone, limits};
-use crate::place::current_name;
+use crate::place::is_same_zone;
 use crate::settle::settle;
 use crate::{Draw, devices, fonts, languages, stock_fonts};
 
@@ -31,8 +31,7 @@ pub(crate) static TIME_ZONES: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 
 pub(crate) fn is_time_zone(name: &str) -> bool {
-    let name = current_name(name);
-    TIME_ZONES.iter().any(|zone| current_name(zone) == name)
+    TIME_ZONES.iter().any(|zone| is_same_zone(zone, name))
 }
 
 /// `None`: the browser decides.
@@ -68,7 +67,7 @@ pub fn edited(
     edit: &IdentityEdit,
     computer: &Computer,
 ) -> Result<Identity, EditProblem> {
-    let mut new = identity.clone();
+    let mut new = covered(identity.clone(), computer, false);
     let engine = identity.engine();
     let parts = &edit.parts;
     if let Some(kind) = parts.device {
@@ -166,7 +165,22 @@ pub fn edited(
     {
         device.model.clear();
     }
-    Ok(new)
+    Ok(covered(new, computer, false))
+}
+
+/// A profile of this computer from version 0.2.2 or older with the whole of it told to the browser, if
+/// sites do not know the machine the engine draws around it instead: it `is_new`, or has words of the
+/// person. With those the engine drew nothing, and pages found all fonts that are installed.
+#[must_use]
+pub fn covered(mut identity: Identity, computer: &Computer, is_new: bool) -> Identity {
+    let is_told = identity.device.is_none() && (is_new || identity.user_agent.is_some());
+    if let Machine::AliasMode { fonts, .. } = &mut identity.machine
+        && is_told
+        && fonts.is_empty()
+    {
+        *fonts = stock_fonts(&computer.os, &computer.fonts);
+    }
+    identity
 }
 
 /// Another version of the system.
@@ -277,7 +291,10 @@ fn edit_place(
     let mut geo = match new.geo.take() {
         Some(geo) => geo,
         None => Geo {
-            languages: languages(computer.language.as_deref().unwrap_or("en-US"), &new.seed),
+            languages: languages(
+                computer.language.as_deref().unwrap_or("en-US"),
+                &new.engine(),
+            ),
             time_zone: computer
                 .time_zone
                 .clone()
@@ -291,7 +308,7 @@ fn edit_place(
         if language.len() > 20 || known.map_or(true, |id| id.language.is_unknown()) {
             return Err(EditProblem::Language);
         }
-        geo.languages = languages(language, &new.seed);
+        geo.languages = languages(language, &new.engine());
     }
     if let Some(zone) = &edit.time_zone {
         if !is_time_zone(zone) {
@@ -384,9 +401,9 @@ pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
             ComputerChange::Screen { .. } => parts.screen = offered.screens.last().copied(),
             ComputerChange::System { real, .. } => {
                 // Another version of Windows comes with other fonts.
-                if let Machine::Camoucat { fonts, .. } = &mut new.machine {
-                    *fonts = stock_fonts(&real, &computer.fonts);
-                }
+                let (Machine::Camoucat { fonts, .. } | Machine::AliasMode { fonts, .. }) =
+                    &mut new.machine;
+                *fonts = stock_fonts(&real, &computer.fonts);
                 new.os = real;
                 continue;
             }
@@ -452,7 +469,7 @@ mod tests {
         let machine = Machine::AliasMode {
             cores: Some(8),
             memory: Some(4),
-            fonts: Vec::new(),
+            fonts: stock_fonts(&computer.os, &computer.fonts),
         };
         assert_eq!((new.machine, new.screen), (machine, parts.screen));
         assert_eq!((new.seed, new.geo), (alias.seed, alias.geo.clone()));
@@ -533,7 +550,7 @@ mod tests {
         let geo = own.geo.as_ref().unwrap();
         assert_eq!(
             (geo.languages[0].as_str(), geo.time_zone.as_str()),
-            ("fr-FR", "Europe/Berlin")
+            ("fr", "Europe/Berlin")
         );
         assert_eq!(geo.geolocation, Geolocation::Exit);
         assert!(own.has_own_place);

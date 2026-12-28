@@ -12,6 +12,8 @@
       memory: navigator.deviceMemory ?? null,
       languages: [...navigator.languages],
       zone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+      // The language the browser itself writes in.
+      locale: new Intl.DateTimeFormat().resolvedOptions().locale,
       offset: new Date(2026, 0, 1).getTimezoneOffset(),
     };
   };
@@ -41,6 +43,12 @@
   }));
   const location = within(2000, (async () =>
     (await navigator.permissions.query({ name: 'geolocation' })).state)());
+  // The version of the system, for the browsers that tell it.
+  const version = within(2000, (async () => {
+    const told = await navigator.userAgentData?.getHighEntropyValues(['platformVersion']);
+    return told?.platformVersion ?? null;
+  })());
+  const battery = within(2000, (async () => (await navigator.getBattery?.())?.level ?? null)());
   const gpu = within(3000, (async () => {
     const context = document.createElement('canvas').getContext('webgl');
     const words = context.getExtension('WEBGL_debug_renderer_info');
@@ -51,6 +59,8 @@
     touch: {
       points: navigator.maxTouchPoints,
       events: 'ontouchstart' in window,
+      // No Chrome on a phone knows them.
+      desk: 'EyeDropper' in window || 'hid' in navigator,
       // The page itself is wider on a phone unless it says that it is made for one.
       width: outerWidth,
       upright: matchMedia('(orientation: portrait)').matches,
@@ -59,6 +69,11 @@
     frame: facts(frame.contentWindow),
     worker: await worker,
     screen: [screen.width, screen.height],
+    // What the bars of the system leave of it.
+    free: screen.availHeight,
+    density: devicePixelRatio,
+    version: await version,
+    battery: await battery,
     driven: navigator.webdriver ?? false,
     calls: await calls,
     location: await location,

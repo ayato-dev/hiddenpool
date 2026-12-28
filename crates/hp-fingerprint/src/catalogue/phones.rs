@@ -2,8 +2,9 @@
 
 use super::{Form, Graphics, Ready, Shown};
 
-pub const ANDROID_VERSIONS: [&str; 3] = ["16", "15", "14"];
-pub const IPHONE_VERSIONS: [&str; 3] = ["26.2", "26.1", "26.0"];
+/// Of December 2026.
+pub const ANDROID_VERSIONS: [&str; 4] = ["17", "16", "15", "14"];
+pub const IPHONE_VERSIONS: [&str; 3] = ["27.3.1", "27.3", "27.2"];
 
 const ARM: &str = "ARM";
 const QUALCOMM: &str = "Qualcomm";
@@ -69,14 +70,14 @@ const fn iphone(code: &'static str, name: &'static str, shown: Shown) -> Ready {
 /// side first of all, so here are only those with one card behind one code.
 #[rustfmt::skip] // One device a line.
 pub const ANDROID: [Ready; 98] = [
-    android("Pixel 9a", "Google", "Pixel 9a", (ARM, "Mali-G715"), &[8], X262_924, &["16", "15"]),
-    android("Pixel 9", "Google", "Pixel 9", (ARM, "Mali-G715"), &[8], X262_924, &["16", "15"]),
-    nine_cores(android("Pixel 8", "Google", "Pixel 8", (ARM, "Mali-G715"), &[8], X262_915, &["16", "15", "14"])),
-    nine_cores(android("Pixel 8a", "Google", "Pixel 8a", (ARM, "Mali-G715"), &[8], X262_915, &["16", "15", "14"])),
-    android("Pixel 7", "Google", "Pixel 7", (ARM, "Mali-G710"), &[8], X262_915, &["16", "15", "14"]),
-    android("Pixel 7a", "Google", "Pixel 7a", (ARM, "Mali-G710"), &[8], X262_915, &["16", "15", "14"]),
-    android("Pixel 6", "Google", "Pixel 6", (ARM, "Mali-G78"), &[8], X262_915, &["16", "15", "14"]),
-    android("Pixel 6a", "Google", "Pixel 6a", (ARM, "Mali-G78"), &[4], X262_915, &["16", "15", "14"]),
+    android("Pixel 9a", "Google", "Pixel 9a", (ARM, "Mali-G715"), &[8], X262_924, &["17", "16"]),
+    android("Pixel 9", "Google", "Pixel 9", (ARM, "Mali-G715"), &[8], X262_924, &["17", "16"]),
+    nine_cores(android("Pixel 8", "Google", "Pixel 8", (ARM, "Mali-G715"), &[8], X262_915, &["17", "16"])),
+    nine_cores(android("Pixel 8a", "Google", "Pixel 8a", (ARM, "Mali-G715"), &[8], X262_915, &["17", "16"])),
+    android("Pixel 7", "Google", "Pixel 7", (ARM, "Mali-G710"), &[8], X262_915, &["17", "16"]),
+    android("Pixel 7a", "Google", "Pixel 7a", (ARM, "Mali-G710"), &[8], X262_915, &["17", "16"]),
+    android("Pixel 6", "Google", "Pixel 6", (ARM, "Mali-G78"), &[8], X262_915, &["17", "16"]),
+    android("Pixel 6a", "Google", "Pixel 6a", (ARM, "Mali-G78"), &[4], X262_915, &["17", "16"]),
     android("Pixel 5", "Google", "Pixel 5", (QUALCOMM, "Adreno (TM) 620"), &[8], X275_851, &["14"]),
     android("Pixel 4a", "Google", "Pixel 4a", (QUALCOMM, "Adreno (TM) 618"), &[4], X275_851, &["13"]),
 
@@ -175,7 +176,7 @@ pub const ANDROID: [Ready; 98] = [
     android("NTH-NX9", "Honor", "50", (QUALCOMM, "Adreno (TM) 642L"), &[4, 8], X3_780, &["13", "12"]),
 ];
 
-/// Those iOS 26 still runs on.
+/// Those iOS 27 still runs on.
 #[rustfmt::skip] // One device a line.
 pub const IPHONES: [Ready; 28] = [
     iphone("iphone-17-pro-max", "17 Pro Max", Shown::new(440, 956, 30_000)),

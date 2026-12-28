@@ -366,7 +366,11 @@ impl Worker {
             entrance,
             holder: None,
             waiting_since: Instant::now(),
-            told: News::default(),
+            // It knows what it has asked for.
+            told: News {
+                datagrams: wanted.datagrams,
+                ..News::default()
+            },
         };
         lock(&self.doors).insert(wanted.listener_id, door);
         to_value(&ListenerOpened { port })

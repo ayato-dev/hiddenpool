@@ -85,6 +85,10 @@ fn name(aspect: Aspect, cx: &App) -> SharedString {
         Aspect::Driven => "driven",
         Aspect::Gpu => "gpu",
         Aspect::Touch => "touch",
+        Aspect::Available => "available",
+        Aspect::Density => "density",
+        Aspect::Battery => "battery",
+        Aspect::Headers => "headers",
     };
     i18n::text(&key(&format!("name.{name}")), cx)
 }

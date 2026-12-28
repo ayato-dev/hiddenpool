@@ -2,63 +2,106 @@
 //! (04 §8). Only the languages and the time zone follow the place; the machine stays.
 
 use hp_domain::identity::{Geo, Identity, IdentitySeed};
+use hp_domain::profile::EngineId;
 use hp_domain::route::{Place, Point};
 use hp_domain::session::{Difference, GeoQuestion};
 use icu_locale::{LanguageIdentifier, LocaleExpander};
 
+use crate::languages::speaks;
 use crate::{Draw, languages};
 
 /// Languages besides the main one that are at home in a country: official ones, and those a
-/// large part of the people speaks at home.
-const ALSO_SPOKEN: [(&str, &str); 48] = [
+/// large part of the people speaks at home. Where a browser does not speak the main one, it is set up
+/// in the first of these it does.
+const ALSO_SPOKEN: [(&str, &str); 88] = [
     ("AE", "en"),
     ("AF", "ps"),
+    ("AL", "en"),
     ("AM", "ru"),
+    ("AS", "en"),
     ("AZ", "ru"),
     ("BA", "hr sr"),
     ("BE", "fr de"),
+    ("BI", "fr"),
+    ("BQ", "nl"),
+    ("BT", "en"),
+    ("BV", "nb"),
     ("BY", "ru"),
     ("CA", "fr"),
+    ("CF", "fr"),
     ("CH", "fr it"),
     ("CM", "en"),
+    ("CW", "nl"),
     ("CY", "tr"),
     ("DZ", "fr"),
     ("EE", "ru"),
+    ("ER", "en ar"),
     ("ES", "ca eu gl"),
+    ("ET", "en"),
     ("FI", "sv"),
+    ("FO", "da"),
     ("GE", "ru"),
+    ("GH", "en"),
+    ("GL", "da"),
     ("HK", "en"),
+    ("HT", "fr"),
     ("IE", "ga"),
     ("IL", "ar ru"),
     ("IN", "en bn gu kn ml mr pa ta te"),
     ("IQ", "ku"),
+    ("IS", "en"),
     ("KE", "en"),
     ("KG", "ru"),
+    ("KH", "en"),
     ("KZ", "ru kk"),
+    ("LA", "en"),
     ("LB", "fr"),
+    ("LK", "en ta"),
+    ("LS", "en"),
     ("LT", "ru"),
     ("LU", "de"),
     ("LV", "ru"),
     ("MA", "fr"),
     ("MD", "ru"),
     ("ME", "sr"),
-    ("MK", "sq"),
+    ("MG", "fr"),
+    ("MK", "sq en"),
+    ("ML", "fr"),
+    ("MM", "en"),
+    ("MN", "en"),
     ("MT", "en"),
+    ("MV", "en"),
     ("MY", "en zh"),
+    ("NE", "fr"),
     ("NG", "en"),
+    ("NP", "en"),
     ("NZ", "mi"),
+    ("PG", "en"),
     ("PH", "en"),
     ("PK", "en"),
-    ("PY", "gn"),
+    ("PW", "en"),
+    ("PY", "es gn"),
     ("RS", "hu"),
+    ("RW", "en fr"),
     ("SG", "zh ms ta"),
+    ("SN", "fr"),
+    ("SO", "ar en"),
     ("TJ", "ru"),
+    ("TK", "en"),
     ("TM", "ru"),
     ("TN", "fr"),
+    ("TO", "en"),
+    ("TV", "en"),
+    ("TZ", "en"),
     ("UA", "ru"),
+    ("UG", "en"),
     ("US", "es"),
     ("UZ", "ru"),
+    ("VU", "en fr"),
+    ("WS", "en"),
+    ("XK", "en sr"),
     ("ZA", "en af"),
+    ("ZW", "en"),
 ];
 
 /// Names of one time zone. Systems and browsers use both the old and the new one.
@@ -79,28 +122,41 @@ const RENAMED: [(&str, &str); 14] = [
     ("Pacific/Truk", "Pacific/Chuuk"),
 ];
 
-pub fn current_name(time_zone: &str) -> &str {
-    let renamed = RENAMED.iter().find(|(old, _)| *old == time_zone);
-    renamed.map_or(time_zone, |(_, new)| new)
+/// Whether it is one time zone, whichever of its names somebody uses.
+#[must_use]
+pub fn is_same_zone(one: &str, other: &str) -> bool {
+    let current = |zone| {
+        let renamed = RENAMED.iter().find(|(old, _)| *old == zone);
+        renamed.map_or(zone, |(_, new)| *new)
+    };
+    current(one) == current(other)
 }
 
-/// The main language of a country with the country: `de-DE`. English when nothing is known.
-#[must_use]
-pub fn main_language(country: &str) -> String {
-    let known = format!("und-{country}").parse::<LanguageIdentifier>().ok();
-    let language = known.and_then(|mut id| {
-        LocaleExpander::new_extended().maximize(&mut id);
-        (!id.language.is_unknown()).then(|| id.language.to_string())
-    });
-    format!("{}-{country}", language.as_deref().unwrap_or("en"))
+fn also_spoken(country: &str) -> impl Iterator<Item = &'static str> {
+    let also = ALSO_SPOKEN.iter().find(|(code, _)| *code == country);
+    also.into_iter().flat_map(|(_, list)| list.split(' '))
+}
+
+/// What most people of a country speak. `None`: nobody knows.
+fn likely_language(country: &str) -> Option<String> {
+    let mut id: LanguageIdentifier = format!("und-{country}").parse().ok()?;
+    LocaleExpander::new_extended().maximize(&mut id);
+    (!id.language.is_unknown()).then(|| id.language.to_string())
+}
+
+/// The language a browser is set up in there, with the country: `de-DE`. English when nothing is
+/// known.
+fn main_language(country: &str, engine: &EngineId) -> String {
+    let likely = likely_language(country).filter(|likely| speaks(engine, likely));
+    let also = || also_spoken(country).find(|also| speaks(engine, also));
+    let language = likely.as_deref().or_else(also).unwrap_or("en");
+    format!("{language}-{country}")
 }
 
 fn is_spoken(language: &str, country: &str) -> bool {
     let language = language.split('-').next().unwrap_or(language);
-    let main = main_language(country);
-    let also = ALSO_SPOKEN.iter().find(|(code, _)| *code == country);
-    main.split('-').next() == Some(language)
-        || also.is_some_and(|(_, list)| list.split(' ').any(|spoken| spoken == language))
+    likely_language(country).map_or(language == "en", |likely| likely == language)
+        || also_spoken(country).any(|spoken| spoken == language)
 }
 
 /// Whether a computer with these settings may stand in this place: it tells the time of there, or
@@ -108,8 +164,8 @@ fn is_spoken(language: &str, country: &str) -> bool {
 #[must_use]
 pub fn may_be_at(place: &Place, language: &str, time_zone: &str) -> bool {
     let region = language.rsplit_once('-').map(|(_, region)| region);
-    let zone = place.time_zone.as_deref().map(current_name);
-    region == Some(&place.country) || zone == Some(current_name(time_zone))
+    let is_there = |zone: &str| is_same_zone(zone, time_zone);
+    region == Some(&place.country) || place.time_zone.as_deref().is_some_and(is_there)
 }
 
 /// A place in the same city: people do not all live in the middle of it. The same profile is
@@ -129,18 +185,22 @@ pub fn around(point: Point, seed: &IdentitySeed) -> Point {
 /// What a site would find odd. `None`: everything agrees, or the place is not known well
 /// enough to tell.
 #[must_use]
-pub fn question(geo: Option<&Geo>, place: &Place) -> Option<GeoQuestion> {
+pub fn question(identity: &Identity, place: &Place) -> Option<GeoQuestion> {
     let wanted = place.time_zone.as_deref()?;
-    let language = main_language(&place.country);
+    let geo = identity.geo.as_ref();
     let own_zone = geo.map(|geo| geo.time_zone.as_str());
     let own_language = geo
         .and_then(|geo| geo.languages.first())
         .map(String::as_str);
-    let time_zone = (own_zone.map(current_name) != Some(current_name(wanted)))
+    let time_zone = own_zone
+        .is_none_or(|own| !is_same_zone(own, wanted))
         .then(|| difference(own_zone, wanted));
     let language = own_language
         .is_none_or(|own| !is_spoken(own, &place.country))
-        .then(|| difference(own_language, &language));
+        .then(|| {
+            let wanted = main_language(&place.country, &identity.engine());
+            difference(own_language, &wanted)
+        });
     (time_zone.is_some() || language.is_some()).then(|| GeoQuestion {
         place: Some(place.clone()),
         time_zone,
@@ -161,14 +221,11 @@ pub fn agreed(told: Vec<Place>, ours: Option<Place>) -> Option<Place> {
     let told = told.into_iter().filter(is_known);
     let mut all: Vec<Place> = told.chain(ours).collect();
     let same = |one: &Place, other: &Place| {
-        let zone = |place: &Place| {
-            place
-                .time_zone
-                .as_deref()
-                .map(current_name)
-                .map(str::to_owned)
-        };
-        one.country == other.country && zone(one) == zone(other)
+        let zones = one.time_zone.as_deref().zip(other.time_zone.as_deref());
+        let has_same_zone = zones.map_or(one.time_zone == other.time_zone, |(one, other)| {
+            is_same_zone(one, other)
+        });
+        one.country == other.country && has_same_zone
     };
     let votes = |place: &Place| all.iter().filter(|other| same(place, other)).count();
     // The first of the best ones: `max_by_key` would give the last.
@@ -185,12 +242,21 @@ fn difference(own: Option<&str>, wanted: &str) -> Difference {
     }
 }
 
-/// The languages and the time zone of an ordinary computer in this place. The same profile in
-/// the same country gets the same ones.
+/// The languages and the time zone of an ordinary computer in this place. The languages sites `know`
+/// of the profile stay where they are spoken: [`question`] does not name them then.
 #[must_use]
-pub fn fitted(identity: &Identity, place: &Place) -> Option<Geo> {
+pub fn fitted(identity: &Identity, place: &Place, known: Option<&Geo>) -> Option<Geo> {
+    let fits = |own: &&Vec<String>| {
+        let main = own.first();
+        main.is_some_and(|main| is_spoken(main, &place.country))
+    };
+    let known = known.map(|geo| &geo.languages).filter(fits);
+    let usual = || {
+        let engine = identity.engine();
+        languages(&main_language(&place.country, &engine), &engine)
+    };
     Some(Geo {
-        languages: languages(&main_language(&place.country), &identity.seed),
+        languages: known.cloned().unwrap_or_else(usual),
         time_zone: place.time_zone.clone()?,
         geolocation: identity.geo.as_ref().map_or_default(|geo| geo.geolocation),
     })
@@ -198,9 +264,30 @@ pub fn fitted(identity: &Identity, place: &Place) -> Option<Geo> {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::Geolocation;
+    use hp_domain::identity::{Computer, DeviceKind, Geolocation, Os, OsFamily};
 
     use super::*;
+
+    fn identity(geo: Option<Geo>) -> Identity {
+        let computer = Computer {
+            os: Os {
+                family: OsFamily::Windows,
+                version: "11".to_owned(),
+            },
+            cores: 8,
+            memory_gb: None,
+            monitor: None,
+            fonts: [].into(),
+            language: None,
+            time_zone: None,
+        };
+        let seed = IdentitySeed::from_bytes([7; 16]);
+        let engine = EngineId::ALIASMODE;
+        Identity {
+            geo,
+            ..crate::generate(&engine, DeviceKind::This, &computer, seed, 0)
+        }
+    }
 
     fn geo(language: &str, time_zone: &str) -> Geo {
         Geo {
@@ -254,9 +341,43 @@ mod tests {
             ("IT", "it"),
             ("RO", "ro"),
         ] {
-            assert_eq!(main_language(country), format!("{language}-{country}"));
+            for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+                let wanted = format!("{language}-{country}");
+                assert_eq!(main_language(country, &engine), wanted);
+            }
         }
-        assert_eq!(main_language("ZZ"), "en-ZZ");
+        for (country, chrome, fox) in [
+            ("GH", "en", "en"),
+            ("SN", "fr", "fr"),
+            ("PY", "es", "es"),
+            ("GL", "da", "da"),
+            ("AZ", "ru", "az"),
+            ("IS", "en", "is"),
+            ("ET", "am", "en"),
+            ("ZZ", "en", "en"),
+        ] {
+            let of = |engine| main_language(country, &engine);
+            assert_eq!(of(EngineId::ALIASMODE), format!("{chrome}-{country}"));
+            assert_eq!(of(EngineId::CAMOUCAT), format!("{fox}-{country}"));
+        }
+    }
+
+    #[test]
+    fn a_browser_speaks_the_language_it_gets_and_nobody_finds_it_odd() {
+        let letters = || ('A'..='Z').map(String::from);
+        let countries =
+            letters().flat_map(|first| letters().map(move |other| first.clone() + &other));
+        let mut odd = Vec::new();
+        for country in countries {
+            for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+                let main = main_language(&country, &engine);
+                let (language, _) = main.split_once('-').unwrap();
+                if !speaks(&engine, language) || !is_spoken(language, &country) {
+                    odd.push(main);
+                }
+            }
+        }
+        assert_eq!(odd, Vec::<String>::new());
     }
 
     #[test]
@@ -265,18 +386,24 @@ mod tests {
             (geo("de-DE", "Europe/Berlin"), place("DE", "Europe/Berlin")),
             (geo("ru-UA", "Europe/Kiev"), place("UA", "Europe/Kyiv")),
             (geo("fr-CH", "Europe/Zurich"), place("CH", "Europe/Zurich")),
+            (geo("en-GH", "Africa/Accra"), place("GH", "Africa/Accra")),
+            (geo("ak-GH", "Africa/Accra"), place("GH", "Africa/Accra")),
+            (
+                geo("es-PY", "America/Asuncion"),
+                place("PY", "America/Asuncion"),
+            ),
             (
                 geo("es-US", "America/New_York"),
                 place("US", "America/New_York"),
             ),
         ] {
-            assert_eq!(question(Some(&own), &place), None, "{place:?}");
+            assert_eq!(question(&identity(Some(own)), &place), None, "{place:?}");
         }
         let nowhere = Place {
             time_zone: None,
             ..place("DE", "")
         };
-        assert_eq!(question(None, &nowhere), None);
+        assert_eq!(question(&identity(None), &nowhere), None);
     }
 
     #[test]
@@ -330,18 +457,18 @@ mod tests {
 
     #[test]
     fn a_question_names_only_what_differs() {
-        let own = geo("en-US", "America/New_York");
-        let asked = question(Some(&own), &place("US", "America/Chicago")).unwrap();
+        let own = identity(Some(geo("en-US", "America/New_York")));
+        let asked = question(&own, &place("US", "America/Chicago")).unwrap();
         assert_eq!(asked.language, None);
         assert_eq!(asked.time_zone.unwrap().wanted, "America/Chicago");
-        let asked = question(Some(&own), &place("DE", "Europe/Berlin")).unwrap();
+        let asked = question(&own, &place("DE", "Europe/Berlin")).unwrap();
         let language = asked.language.unwrap();
         assert_eq!(
             (language.own.as_deref(), language.wanted.as_str()),
             (Some("en-US"), "de-DE")
         );
         assert_eq!(
-            question(None, &place("DE", "Europe/Berlin"))
+            question(&identity(None), &place("DE", "Europe/Berlin"))
                 .unwrap()
                 .time_zone
                 .unwrap()

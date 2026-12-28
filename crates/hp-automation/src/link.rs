@@ -135,6 +135,14 @@ impl Link {
         either!(self, page => page.intercept())
     }
 
+    /// The headers of the last request for it. Nothing from Firefox: no page can ask it for more.
+    pub fn asked(&self) -> Value {
+        match self {
+            Self::Cdp(page) => page.asked(),
+            Self::Juggler(_) => Value::Null,
+        }
+    }
+
     pub async fn mouse(&self, mouse: Mouse) -> Result<(), DriveError> {
         either!(self, page => page.mouse(mouse))
     }

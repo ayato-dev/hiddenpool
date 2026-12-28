@@ -1064,7 +1064,7 @@ async fn a_fingerprint_of_another_browser_opens_nothing() {
     let (shop, there) = (Shop::new().await, computer().await);
     let direct = json!({ "profile_id": shop.id, "patch": { "route_id": RouteId::DIRECT } });
     ask(&shop.core, "profile_update", direct).await;
-    let other = r#""machine":{"engine":"camoucat","cores":8,"fonts":[]"#;
+    let other = r#""machine":{"engine":"camoucat","cores":8"#;
     changed_by_a_stranger(&shop, r#""machine":{"engine":"aliasmode""#, other).await;
     shop.import(&there, "").await.unwrap();
     let launch = json!({ "profile_ids": [shop.id], "allow_direct": true, "wait_s": 30 });

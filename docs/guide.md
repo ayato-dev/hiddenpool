@@ -82,7 +82,7 @@ A fingerprint is created together with the profile, and its language and time zo
 
 | Device | What sites see | Keep in mind |
 |---|---|---|
-| Real | The graphics card and screen of your computer | Raises the fewest questions, but such profiles look alike. To tell them apart, set **Canvas and audio** to **Noise, unique to each profile** |
+| Real | Your computer: its graphics card, processor, memory, screen and version of the system. Fonts, cameras and microphones are the usual ones, not yours | Raises the fewest questions, but such profiles look alike. To tell them apart, set **Canvas and audio** to **Noise, unique to each profile** |
 | Windows | Another computer, different for every profile | |
 | Mac | Another Mac: an Intel one if your computer has an Intel or AMD processor, an Apple silicon one on a Mac with Apple silicon | Sites can recognize a processor by how it computes, so you can't choose the other kind |
 | Linux | Another computer running Linux | Few visitors use it |
@@ -106,6 +106,8 @@ Open the profile and click the **Fingerprint** row. There you can:
 **Check fingerprint** runs the browser in the background and compares the settings with what sites really see.
 
 Don't change the fingerprint of a profile that is already signed in somewhere. To the site it looks like a new device.
+
+New Windows, Mac and Linux profiles get the resolution and the scale of your monitor if such a device can have them. If the resolution of a profile is smaller than your monitor, or the profile is a Mac on a Windows computer, don't maximize its window: sites would see that it doesn't fit the screen.
 
 ### Custom configurations and presets
 

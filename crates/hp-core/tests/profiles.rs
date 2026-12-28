@@ -283,7 +283,8 @@ async fn a_fingerprint_is_this_computer_seen_through_a_seed() {
     );
     assert_eq!(identity["screen"], json!({ "width": 2048, "height": 1152 }));
     assert_eq!(identity["geo"]["time_zone"], "Europe/Berlin");
-    assert_eq!(identity["geo"]["geolocation"], "blocked");
+    // Sites are asked about like in every browser, and hear only of the place of the proxy.
+    assert_eq!(identity["geo"]["geolocation"], "exit");
     assert_eq!(identity["machine"]["engine"], "camoucat");
     assert_eq!(identity["machine"]["fonts"], json!(["Arial", "Segoe UI"]));
     assert_eq!(identity["seed"].as_str().unwrap().len(), 32);

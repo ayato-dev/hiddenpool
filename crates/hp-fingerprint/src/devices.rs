@@ -51,12 +51,48 @@ fn scales(ready: &Ready, kind: DeviceKind) -> Vec<Shown> {
     }
 }
 
-/// The screen of a ready device as this computer can show it: at its usual scale, or at a larger one
-/// when the monitor is small.
+/// The screen of a ready device on this computer: of all it may have the one most like the monitor.
 fn shown_here(ready: &Ready, kind: DeviceKind, computer: &Computer) -> Option<Shown> {
-    let fits = |shown: &Shown| kind.is_phone() || is_within(shown.size(), computer);
-    let usual = Some(ready.shown).filter(fits);
-    usual.or_else(|| scales(ready, kind).into_iter().find(fits))
+    // The usual one is the first among equals.
+    let mut screens = vec![ready.shown];
+    if ready.form == Form::Desktop {
+        screens.extend(beside(kind));
+    } else {
+        screens.extend(scales(ready, kind));
+    }
+    screens.retain(|shown| kind.is_phone() || is_within(shown.size(), computer));
+    keep_nearest(&mut screens, |shown| Some(*shown), computer);
+    screens.first().copied()
+}
+
+/// The monitors that may stand beside a computer of the `kind`.
+fn beside(kind: DeviceKind) -> impl Iterator<Item = Shown> {
+    let is_likely =
+        move |shown: &Shown| kind != DeviceKind::Mac || MAC_SCALES.contains(&shown.density);
+    fits::screens(false).filter(is_likely)
+}
+
+fn is_as_dense(shown: Shown, monitor: Monitor) -> bool {
+    u32::from(shown.density) == monitor.scale_percent * 100
+}
+
+/// Keeps the `items` whose screens are most like the monitor here. The headers of a page go on telling
+/// the scale of that one, and a window that fills it has to fit the screen as well.
+fn keep_nearest<T>(items: &mut Vec<T>, shown: impl Fn(&T) -> Option<Shown>, computer: &Computer) {
+    let Some(monitor) = computer.monitor else {
+        return;
+    };
+    let real = monitor.css_size();
+    let distance = |item: &T| {
+        shown(item).map(|shown| {
+            let size = shown.width.abs_diff(real.width) + shown.height.abs_diff(real.height);
+            (!is_as_dense(shown, monitor), size)
+        })
+    };
+    let Some(least) = items.iter().filter_map(distance).min() else {
+        return;
+    };
+    items.retain(|item| distance(item) == Some(least));
 }
 
 /// The ready device that is called `code`.
@@ -329,10 +365,9 @@ fn all_screens(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Vec<
     let mut screens: Vec<ScreenSize> = match kind {
         DeviceKind::Android | DeviceKind::Iphone => of_ready(kind).collect(),
         DeviceKind::This if is_macbook => of_ready(DeviceKind::Mac).collect(),
-        DeviceKind::Mac if has_own_scale => {
-            let beside = fits::screens(false).filter(|shown| MAC_SCALES.contains(&shown.density));
-            of_ready(kind).chain(beside.map(Shown::size)).collect()
-        }
+        DeviceKind::Mac if has_own_scale => of_ready(kind)
+            .chain(beside(kind).map(Shown::size))
+            .collect(),
         DeviceKind::Windows | DeviceKind::Linux if has_own_scale => {
             let all = fits::screens(true).chain(fits::screens(false));
             all.map(Shown::size).collect()
@@ -368,26 +403,23 @@ fn largest(kind: DeviceKind, engine: &EngineId, computer: &Computer) -> Option<S
 }
 
 /// Firefox shows how dense the real screen is, so whatever the device is, this is a monitor beside
-/// it: a large one, if the computer has one.
+/// it, and the one most like that of this computer.
 fn monitor_beside(
     kind: DeviceKind,
     engine: &EngineId,
     computer: &Computer,
     draw: &mut Draw,
 ) -> Option<Shown> {
-    let fitting = screens(kind, engine, computer);
-    let large = fitting
-        .iter()
-        .copied()
-        .filter(|screen| screen.width >= 1600);
-    let large: Vec<ScreenSize> = large.collect();
-    let from = if large.is_empty() { &fitting } else { &large };
-    let screen = one(from, draw)?;
     let percent = computer
         .monitor
         .map_or(100, |monitor| monitor.scale_percent);
     let density = u16::try_from(percent * 100).unwrap_or(10_000);
-    Some(Shown::new(screen.width, screen.height, density))
+    let fitting = screens(kind, engine, computer).into_iter();
+    let mut fitting: Vec<Shown> = fitting
+        .map(|screen| Shown::new(screen.width, screen.height, density))
+        .collect();
+    keep_nearest(&mut fitting, |shown| Some(*shown), computer);
+    one(&fitting, draw)
 }
 
 /// The device of the `kind` that is called `code`.
@@ -461,12 +493,33 @@ pub fn draw(
         DeviceKind::This => None,
         DeviceKind::Windows | DeviceKind::Linux => put_together(kind, engine, computer, draw),
         DeviceKind::Mac | DeviceKind::Android | DeviceKind::Iphone => {
-            let fitting = fitting_ready(kind, engine, computer);
+            let mut fitting = fitting_ready(kind, engine, computer);
+            let shown = |ready: &&Ready| shown_here(ready, kind, computer);
+            let is_as_dense = |ready: &&Ready| {
+                let both = shown(ready).zip(computer.monitor);
+                both.is_some_and(|(shown, monitor)| is_as_dense(shown, monitor))
+            };
+            // Where no Mac has the scale of the monitor, one is as good as another. In Firefox a
+            // monitor of this computer stands beside each.
+            if *engine == EngineId::ALIASMODE && fitting.iter().any(is_as_dense) {
+                keep_nearest(&mut fitting, shown, computer);
+            }
             let smallest = || catalogue::all(kind, computer).min_by_key(|ready| ready.cores);
             let ready = one(&fitting, draw).or_else(smallest)?;
             whole(ready, kind, engine, computer, draw)
         }
     }
+}
+
+/// The screens a computer with this `card` may have here: those most like the monitor.
+fn screens_with(card: &Card, computer: &Computer) -> Vec<Shown> {
+    // Few people have a small monitor on the desk.
+    let is_likely = |shown: &Shown| card.is_in_laptops || shown.width >= 1600;
+    let some = fits::screens(card.is_in_laptops);
+    let some = some.filter(|shown| is_likely(shown) && is_within(shown.size(), computer));
+    let mut some: Vec<Shown> = some.collect();
+    keep_nearest(&mut some, |shown| Some(*shown), computer);
+    some
 }
 
 /// A computer somebody has built, or a laptop nobody here knows the name of.
@@ -480,7 +533,11 @@ fn put_together(
     let named_as = if is_chrome { kind } else { DeviceKind::Windows };
     let cards: Vec<(_, Gpu)> = fits::cards(named_as).collect();
     let can_be = cards.iter().filter(|(card, _)| card.fits(computer.cores));
-    let can_be: Vec<_> = can_be.collect();
+    let mut can_be: Vec<_> = can_be.collect();
+    if is_chrome {
+        let shown = |card: &Card| screens_with(card, computer).first().copied();
+        keep_nearest(&mut can_be, |(card, _)| shown(card), computer);
+    }
     let (card, gpu) = one(&can_be, draw)?;
     let gpu = fitting_gpu(gpu, kind, engine, computer)?;
     let versions = versions(kind, None, Some(card), engine, computer);
@@ -499,12 +556,7 @@ fn put_together(
         .collect();
     let memory = one(&enough, draw).or(memory.last().copied())?;
     let shown = if is_chrome {
-        // Few people have a small monitor on the desk.
-        let is_likely = |shown: &Shown| card.is_in_laptops || shown.width >= 1600;
-        let some = fits::screens(card.is_in_laptops);
-        let some = some.filter(|shown| is_likely(shown) && is_within(shown.size(), computer));
-        let some: Vec<Shown> = some.collect();
-        let screen = one(&some, draw);
+        let screen = one(&screens_with(card, computer), draw);
         let any = || largest(kind, engine, computer);
         screen.or_else(|| any().map(|size| Shown::new(size.width, size.height, 10_000)))?
     } else {

@@ -20,7 +20,7 @@ use hp_domain::command::fingerprints::{
 };
 use hp_domain::command::profiles::{Changed as Count, ProfilePatch};
 use hp_domain::command::{Command, Request};
-use hp_domain::identity::{Choices, Device, DeviceKind, IdentitySeed, Model};
+use hp_domain::identity::{Choices, Device, DeviceKind, Identity, IdentitySeed, Model};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
 use hp_domain::session::SessionState;
 use hp_ui::Icon;
@@ -298,6 +298,14 @@ fn in_words(device: Option<&Device>, models: &[Model], cx: &App) -> SharedString
     format!("{}, {name}", device::name(device.kind, cx)).into()
 }
 
+/// Whether a window can become larger than the screen sites see. That of a phone never fills a
+/// monitor.
+fn is_smaller(identity: &Identity, choices: &Choices) -> bool {
+    let both = identity.screen.zip(choices.monitor);
+    let both = both.filter(|_| !identity.kind().is_phone());
+    both.is_some_and(|(own, real)| own.width < real.width || own.height < real.height)
+}
+
 fn tell(key: &str, window: &mut Window, cx: &mut App) {
     let text = i18n::text(key, cx);
     toast::show(ToastKind::Info, text, None, window, cx);
@@ -362,6 +370,9 @@ impl Render for Fingerprint {
         let output = &shown.output;
         let save = self.save(cx);
         let mut parts = Self::devices(&card, &save, is_open, cx);
+        if is_smaller(&output.identity, &shown.choices) {
+            parts.push(card::hint(text("small_screen", cx), cx).into_any_element());
+        }
         // Before the values: a result below the edge of the window would go unnoticed.
         parts.extend(checkup::findings(output, cx));
         // A disposable profile has a new one each time anyway.

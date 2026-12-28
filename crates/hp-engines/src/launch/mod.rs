@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::identity::{
-    DeviceKind, Geolocation, Gpu, Identity, Machine, OsFamily, PhoneView, ScreenSize, WebRtc,
-    user_agent,
+    DeviceKind, Geolocation, Gpu, Identity, Machine, Monitor, OsFamily, PhoneView, ScreenSize,
+    WebRtc, user_agent,
 };
 use hp_domain::profile::{EngineId, LaunchOptions, Startup, WindowSize};
 use hp_domain::route::Point;
+use hp_fingerprint::Draw;
 use hp_platform::process::SpawnSpec;
 
 /// The way out of a browser: a port of this computer and nothing else.
@@ -32,15 +33,31 @@ pub struct Network {
     pub onion: bool,
     /// Where the exit is, for a site that may ask about it.
     pub point: Option<Point>,
+    /// How long a new connection took to answer, in milliseconds, when it was checked.
+    pub latency: Option<u32>,
 }
 
 /// The task bar of Windows 11 and that of Windows 10, in CSS pixels.
 const TASK_BAR: u32 = 48;
 const TASK_BAR_10: u32 = 40;
-/// The menu bar of a Mac, in CSS pixels, and of those with a notch in the screen.
-const MENU_BAR: u32 = 25;
-const NOTCH_BAR: u32 = 38;
-const NOTCHED: [(u32, u32); 4] = [(1470, 956), (1512, 982), (1710, 1112), (1728, 1117)];
+/// The menu bar of a Mac, in CSS pixels, since macOS 26 and before, and the same around a notch in the
+/// screen.
+const MENU_BAR: u32 = 31;
+const MENU_BAR_15: u32 = 25;
+const NOTCH_BAR: u32 = 33;
+const NOTCH_BAR_15: u32 = 38;
+const NOTCHED: [(u32, u32); 5] = [
+    (1470, 956),
+    (1512, 982),
+    (1710, 1107),
+    (1710, 1112),
+    (1728, 1117),
+];
+/// The Dock of a Mac nobody has changed, and how much more it takes on some.
+const DOCK: u32 = 78;
+const DOCKS: usize = 9;
+/// What Camoucat takes for the Dock of a Mac. Its menu bar is that of an older system.
+const DOCK_OF_CAMOUCAT: u32 = 51;
 /// The bar at the top of a desktop with Ubuntu.
 const TOP_BAR: u32 = 32;
 /// What Android and its Chrome keep of the screen for themselves, in CSS pixels.
@@ -80,8 +97,8 @@ pub struct Launch<'a> {
     pub identity: &'a Identity,
     pub options: &'a LaunchOptions,
     pub network: &'a Network,
-    /// The real one, in CSS pixels.
-    pub monitor: Option<ScreenSize>,
+    /// The real one.
+    pub monitor: Option<Monitor>,
     /// The name of the profile.
     pub label: &'a str,
     pub hands: Hands,
@@ -92,6 +109,11 @@ pub struct Launch<'a> {
 }
 
 impl Launch<'_> {
+    /// One of `0..count` for a `purpose`, the same at every start.
+    fn drawn(&self, purpose: &str, count: usize) -> usize {
+        Draw::new(&self.identity.seed, purpose).below(count)
+    }
+
     /// Where the browser keeps its data.
     fn data(&self) -> PathBuf {
         self.folder.join("browser")
@@ -112,12 +134,21 @@ impl Launch<'_> {
     /// The screen, when it is not simply the monitor.
     fn other_screen(&self) -> Option<ScreenSize> {
         let wanted = self.identity.screen?;
-        let is_other = Some(wanted) != self.monitor || self.identity.device.is_some();
+        let real = self.monitor.map(Monitor::css_size);
+        let is_other = Some(wanted) != real || self.identity.device.is_some();
         is_other.then_some(wanted)
     }
 
     /// What the system keeps of the screen at its top and at its bottom, in CSS pixels.
     fn bars(&self) -> (u32, u32) {
+        if let Machine::Camoucat { .. } = self.identity.machine {
+            // It follows only the system, and passes over whatever else it is told.
+            return match self.identity.os.family {
+                OsFamily::Windows => (0, TASK_BAR),
+                OsFamily::Macos => (MENU_BAR_15, DOCK_OF_CAMOUCAT),
+                OsFamily::Linux | OsFamily::Android | OsFamily::Ios => (0, 0),
+            };
+        }
         let task_bar = if self.identity.os.version == "10" {
             TASK_BAR_10
         } else {
@@ -130,7 +161,17 @@ impl Launch<'_> {
                 let screen = self.identity.screen;
                 let size = screen.map(|screen| (screen.width, screen.height));
                 let has_notch = size.is_some_and(|size| NOTCHED.contains(&size));
-                (if has_notch { NOTCH_BAR } else { MENU_BAR }, 0)
+                let version = self.identity.os.version.split('.').next();
+                let version = version.and_then(|version| version.parse::<u16>().ok());
+                let is_new = version.is_some_and(|version| version >= 26);
+                let menu = match (has_notch, is_new) {
+                    (false, false) => MENU_BAR_15,
+                    (false, true) => MENU_BAR,
+                    (true, false) => NOTCH_BAR_15,
+                    (true, true) => NOTCH_BAR,
+                };
+                let more = self.drawn("dock", DOCKS);
+                (menu, DOCK + u32::try_from(more).unwrap_or_default())
             }
             DeviceKind::Linux => (TOP_BAR, 0),
             DeviceKind::Android | DeviceKind::Iphone => (0, 0),
@@ -150,7 +191,8 @@ impl Launch<'_> {
             width: screen.width,
             height: screen.height.saturating_sub(PHONE_BARS),
         };
-        let height = self.monitor.map_or(1080, |monitor| monitor.height);
+        let monitor = self.monitor.map(Monitor::css_size);
+        let height = monitor.map_or(1080, |monitor| monitor.height);
         let room = height.saturating_sub(TASK_BAR + WINDOW_BARS);
         // As large as the window allows: the letters of a phone are small.
         let zoom = (NARROWEST * 100 / page.width.max(1)).min(room * 100 / page.height.max(1));
@@ -191,9 +233,12 @@ impl Launch<'_> {
         }
         let screen = self.other_screen();
         let (top, below) = self.bars();
+        // The bar of this computer would lie over the end of a higher one.
+        let real = self.monitor.map(|monitor| monitor.css_size().height);
+        let room = real.map_or(u32::MAX, |real| real.saturating_sub(top + TASK_BAR));
         let whole = screen.map(|screen| WindowSize {
             width: screen.width,
-            height: screen.height.saturating_sub(top + below),
+            height: screen.height.saturating_sub(top + below).min(room),
             x: 0,
             y: i32::try_from(top).unwrap_or_default(),
         });
@@ -218,6 +263,13 @@ impl Launch<'_> {
             Geolocation::Exit => self.network.point,
             Geolocation::At(point) => Some(point),
         }
+    }
+
+    /// How exact that place is, in metres: as computers find it by the networks around them.
+    fn accuracy(&self) -> u16 {
+        /// From 30 to 150.
+        const CHOICES: usize = 121;
+        30 + u16::try_from(self.drawn("accuracy", CHOICES)).unwrap_or_default()
     }
 
     /// Writes the files of the browser and tells how to start it. The browser must not run.
@@ -317,12 +369,22 @@ mod tests {
         closed_ports: Vec::new(),
         onion: false,
         point: None,
+        latency: None,
     };
+
+    /// One that shows as much as this screen.
+    pub fn monitor(screen: ScreenSize) -> Monitor {
+        Monitor {
+            width: screen.width,
+            height: screen.height,
+            scale_percent: 100,
+        }
+    }
 
     pub fn launch<'a>(identity: &'a Identity, options: &'a LaunchOptions) -> Launch<'a> {
         Launch {
             network: &NETWORK,
-            monitor: identity.screen,
+            monitor: identity.screen.map(monitor),
             executable: Path::new(r"C:\e\browser.exe"),
             version: "159.0.8154.34",
             folder: Path::new(r"C:\p"),
@@ -352,10 +414,67 @@ mod tests {
             microphones: 0,
         });
         let options = LaunchOptions::default();
+        let window = |identity: &Identity, height| {
+            let monitor = monitor(ScreenSize {
+                width: 2560,
+                height,
+            });
+            let launch = Launch {
+                monitor: Some(monitor),
+                ..launch(identity, &options)
+            };
+            let window = launch.window().unwrap();
+            (window.y, window.height)
+        };
         for (version, height) in [("11", 1032), ("10", 1040)] {
             version.clone_into(&mut identity.os.version);
+            assert_eq!(window(&identity, 1440), (0, height), "{version}");
+            // That of this computer takes its room as well.
+            assert_eq!(window(&identity, 1080), (0, 1032), "{version}");
+        }
+        // Pages of Camoucat see what it takes off by itself.
+        identity.machine = Machine::Camoucat {
+            cores: 8,
+            fonts: Vec::new(),
+        };
+        for (family, y, height) in [
+            (OsFamily::Windows, 0, 1032),
+            (OsFamily::Macos, 25, 1004),
+            (OsFamily::Linux, 0, 1080),
+        ] {
+            identity.os.family = family;
+            assert_eq!(window(&identity, 1440), (y, height), "{family:?}");
+        }
+    }
+
+    #[test]
+    fn a_mac_has_the_menu_bar_of_its_system_and_a_dock() {
+        let mut identity = identity(Machine::ALIASMODE);
+        identity.os.family = OsFamily::Macos;
+        identity.device = Some(Device {
+            kind: DeviceKind::Mac,
+            model: "pro-16-m4-max".to_owned(),
+            gpu: Gpu {
+                vendor: String::new(),
+                renderer: String::new(),
+            },
+            density: 20_000,
+            battery: None,
+            cameras: 1,
+            microphones: 1,
+        });
+        let options = LaunchOptions::default();
+        for (version, width, height, top) in [
+            ("26.7.5", 1728, 1117, 33),
+            ("15.8.5", 1728, 1117, 38),
+            ("27.3", 1920, 1080, 31),
+            ("14.8.10", 1920, 1080, 25),
+        ] {
+            version.clone_into(&mut identity.os.version);
+            identity.screen = Some(ScreenSize { width, height });
             let window = launch(&identity, &options).window().unwrap();
-            assert_eq!((window.y, window.height), (0, height), "{version}");
+            let free = height - u32::try_from(top).unwrap() - DOCK;
+            assert_eq!((window.y, window.height), (top, free), "{version}");
         }
     }
 

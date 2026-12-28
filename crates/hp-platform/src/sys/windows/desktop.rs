@@ -80,8 +80,21 @@ pub fn launch(program: &Path, arguments: &[OsString]) -> Result<(), PlatformErro
 /// Runs a program without a window, waits until it has ended and tells its code. Blocks the
 /// thread.
 pub fn run(program: &Path, arguments: &[OsString]) -> Result<u32, PlatformError> {
+    run_as(program, arguments, SW_HIDE)
+}
+
+/// Runs a program as if the person had started it, until its end.
+pub(super) fn run_shown(program: &Path, arguments: &[OsString]) -> Result<u32, PlatformError> {
+    run_as(program, arguments, SW_SHOWNORMAL)
+}
+
+fn run_as(
+    program: &Path,
+    arguments: &[OsString],
+    shown: SHOW_WINDOW_CMD,
+) -> Result<u32, PlatformError> {
     let mask = SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS;
-    let process = execute(program, arguments, mask, SW_HIDE)?;
+    let process = execute(program, arguments, mask, shown)?;
     // SAFETY: Windows has just given this handle to us, and nobody else closes it.
     let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
     let handle = HANDLE(process.as_raw_handle());

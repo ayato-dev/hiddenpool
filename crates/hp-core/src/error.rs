@@ -3,6 +3,7 @@
 use std::fmt::Display;
 
 use hp_domain::ProfileId;
+use hp_domain::engine::InstallProblem;
 use hp_domain::error::{CommandError, ErrorCode, HasErrorCode};
 use hp_domain::extension::PackageProblem;
 use hp_domain::identity::{AgentProblem, EditProblem, ReadProblem};
@@ -57,6 +58,8 @@ pub enum CoreError {
     Transfer(#[from] TransferProblem),
     #[error(transparent)]
     Pages(#[from] PagesError),
+    #[error("the driver for data in memory does not come: {0:?}")]
+    Driver(InstallProblem),
     #[error("the system gives no random numbers")]
     NoRandomness,
     #[error("the browser of profile {0} is open")]
@@ -184,6 +187,11 @@ impl HasErrorCode for CoreError {
                 PackageProblem::Known => "extension_known",
             }),
             Self::Packages(PackagesError::Unknown { .. }) => Some("engine_unknown"),
+            Self::Driver(problem) => Some(match problem {
+                InstallProblem::Network | InstallProblem::Refused => "driver_network",
+                InstallProblem::Proxy => "driver_proxy",
+                _ => "driver_not_installed",
+            }),
             _ => None,
         }
     }

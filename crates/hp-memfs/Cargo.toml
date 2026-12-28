@@ -1,0 +1,31 @@
+[package]
+name = "hp-memfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# the process alone, without the rest of the program
+test-support = ["hp-platform/test-support"]
+
+[dependencies]
+hp-platform = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+hp-domain = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[[bin]]
+name = "keeper"
+required-features = ["test-support"]
+
+[[test]]
+name = "folder"
+required-features = ["test-support"]

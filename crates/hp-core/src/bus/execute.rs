@@ -563,6 +563,10 @@ impl Core {
             Command::EngineRemove(EngineRemove { engine, version }) => {
                 answer(acked(engines.remove(engine, version))).await
             }
+            Command::MemoryStatus(_) => answer(self.inner.sessions.memory().status()).await,
+            Command::MemoryInstallDriver(_) => {
+                answer(self.inner.sessions.memory().install_driver()).await
+            }
             Command::TrashEmpty(_) => self.change(profiles.empty_trash()).await,
             Command::GroupCreate(GroupCreate { name, color }) => {
                 self.change(store.groups().create(name, color)).await

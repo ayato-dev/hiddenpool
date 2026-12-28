@@ -19,8 +19,8 @@ const SECTORS_IN_GB: u32 = 1 << 21;
 const DISK_GB: std::ops::RangeInclusive<u16> = 1..=4;
 const PART_OF_MEMORY: u16 = 8;
 
-/// Lays memory over an empty `folder`. `false`: see [`crate::memory::IS_OFFERED`].
-pub fn cover(folder: &Path) -> Result<bool, PlatformError> {
+/// Lays memory over an empty `folder`.
+pub fn cover(folder: &Path) -> Result<(), PlatformError> {
     let part = memory_gb().unwrap_or_default() / PART_OF_MEMORY;
     let size = part.clamp(*DISK_GB.start(), *DISK_GB.end());
     let sectors = format!("ram://{}", u32::from(size) * SECTORS_IN_GB);
@@ -38,7 +38,7 @@ pub fn cover(folder: &Path) -> Result<bool, PlatformError> {
     if laid.is_err() {
         let _ = detach(device);
     }
-    laid.map(|()| true)
+    laid
 }
 
 fn lay(device: &str, folder: &Path) -> Result<(), PlatformError> {

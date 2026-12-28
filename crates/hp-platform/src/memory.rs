@@ -2,22 +2,91 @@
 //! disk, so nothing can be found there later.
 
 #[cfg(target_os = "macos")]
-pub use crate::sys::macos::ram::{cover, uncover};
+pub use mac::{Keeper, cover, install_driver, offer};
 
-/// Whether this system has such folders. Windows has none without a driver.
-pub const IS_OFFERED: bool = cfg!(target_os = "macos");
+use crate::PlatformError;
+use crate::process::SpawnError;
+pub use crate::sys::system::ram::uncover;
+#[cfg(windows)]
+pub use crate::sys::windows::ram::{
+    ASSURED, KIND, Keeper, Locked, cover, install_driver, is_scarce, offer,
+};
 
-/// Lays memory over an empty `folder`. `false`: see [`IS_OFFERED`].
-#[cfg(not(target_os = "macos"))]
-#[allow(clippy::unnecessary_wraps, reason = "a Mac may refuse")]
-pub fn cover(_folder: &std::path::Path) -> Result<bool, crate::PlatformError> {
-    Ok(false)
+/// Why there is no memory over a folder.
+#[derive(Debug, thiserror::Error)]
+pub enum NotCovered {
+    #[error("the computer has no memory to spare")]
+    Scarce,
+    #[error(transparent)]
+    Failed(#[from] SpawnError),
 }
 
-/// Takes the memory away from the `folder` with everything in it, even while programs use it. The
-/// folder itself stays, and one that has none is left alone.
-#[cfg(not(target_os = "macos"))]
-#[allow(clippy::unnecessary_wraps, reason = "a Mac may refuse")]
-pub fn uncover(_folder: &std::path::Path) -> Result<(), crate::PlatformError> {
-    Ok(())
+impl From<PlatformError> for NotCovered {
+    fn from(error: PlatformError) -> Self {
+        Self::Failed(error.into())
+    }
+}
+
+/// The system itself keeps the files, so no process of ours can take them along.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::convert::Infallible;
+    use std::path::Path;
+
+    use hp_domain::memory::InMemory;
+
+    use super::NotCovered;
+    use crate::PlatformError;
+    use crate::process::SpawnSpec;
+    use crate::sys::system::ram;
+
+    /// See the same on Windows.
+    #[derive(Debug)]
+    pub struct Keeper(Infallible);
+
+    impl Keeper {
+        pub fn over(_folder: &Path) -> impl Future<Output = Option<Self>> + use<> {
+            std::future::ready(None)
+        }
+
+        #[allow(clippy::unused_async, reason = "on Windows it waits")]
+        pub async fn gone(&self) {
+            match self.0 {}
+        }
+
+        #[must_use]
+        pub fn is_gone(&self) -> bool {
+            match self.0 {}
+        }
+
+        pub fn end(&self) -> Result<(), PlatformError> {
+            match self.0 {}
+        }
+    }
+
+    /// Whether the files of folders in this one can be kept in memory.
+    #[must_use]
+    pub fn offer(_parent: &Path) -> InMemory {
+        InMemory::Yes
+    }
+
+    /// There is none, and [`offer`] never asks for it.
+    pub fn install_driver(_installer: &Path, _sum: &str) -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
+    /// Lays memory over the empty `folder`.
+    pub async fn cover(folder: &Path, _keeper: SpawnSpec) -> Result<Option<Keeper>, NotCovered> {
+        let folder = folder.to_path_buf();
+        let laid = tokio::task::spawn_blocking(move || ram::cover(&folder)).await;
+        let laid = laid.map_err(|error| PlatformError::Os {
+            call: "ram::cover",
+            message: error.to_string(),
+        })?;
+        // There is no other reason why the system would refuse it.
+        laid.map(|()| None).map_err(|error| {
+            tracing::error!(%error, "a folder does not get its memory");
+            NotCovered::Scarce
+        })
+    }
 }

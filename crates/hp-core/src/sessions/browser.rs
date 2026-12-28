@@ -3,8 +3,10 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use hp_domain::session::LaunchProblem;
 use hp_engines::refusal;
 use hp_platform::PlatformError;
+use hp_platform::memory::Keeper;
 use hp_platform::pipe::ServerEnd;
 use hp_platform::process::{self, Child, Identity, Job, Process};
 use tokio::sync::oneshot;
@@ -32,28 +34,36 @@ pub struct Browser {
     /// `None` for one that was found again after a crash of HiddenPool.
     job: Option<Job>,
     windows: Windows,
+    /// Keeps its files, when they are only in memory.
+    keeper: Option<Keeper>,
     /// Tests keep theirs away from the person at the computer.
     is_unseen: bool,
 }
 
 impl Browser {
     /// The browser and the first reason to refuse it prints.
-    pub fn started(child: Child, windows: Windows) -> (Self, oneshot::Receiver<String>) {
+    pub fn started(
+        child: Child,
+        keeper: Option<Keeper>,
+        windows: Windows,
+    ) -> (Self, oneshot::Receiver<String>) {
         let (tell, told) = oneshot::channel();
         tokio::spawn(listen(child.output, tell));
         let browser = Self {
             main: child.process,
             job: Some(child.job),
+            keeper,
             windows,
             is_unseen: false,
         };
         (browser, told)
     }
 
-    pub fn found(main: Process, windows: Windows) -> Self {
+    pub fn found(main: Process, keeper: Option<Keeper>, windows: Windows) -> Self {
         Self {
             main,
             job: None,
+            keeper,
             windows,
             is_unseen: false,
         }
@@ -111,6 +121,25 @@ impl Browser {
         std::future::pending::<()>().await;
     }
 
+    /// Waits until its files are gone. Those on a disk stay.
+    pub async fn lost_files(&self) {
+        match &self.keeper {
+            Some(keeper) => keeper.gone().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    pub fn is_in_memory(&self) -> bool {
+        self.keeper.is_some()
+    }
+
+    pub fn has_its_files(&self) -> Result<(), LaunchProblem> {
+        if self.keeper.as_ref().is_some_and(Keeper::is_gone) {
+            return Err(LaunchProblem::MemoryLost);
+        }
+        Ok(())
+    }
+
     /// Keeps every window it opens out of sight. Does not end.
     pub async fn stay_aside(&self) {
         const GLIMPSE: Duration = Duration::from_millis(30);
@@ -139,7 +168,16 @@ impl Browser {
                 tracing::warn!(%error, "cannot end a browser");
             }
         };
-        if timeout(ENDS_IN, self.until_empty(end)).await.is_err() {
+        let mut ended = timeout(ENDS_IN, self.until_empty(end)).await;
+        if let (Err(_), Some(keeper)) = (&ended, &self.keeper) {
+            // A program does not end while it waits for a file. So the process that keeps the files in
+            // memory and does not answer ends too, and the program gets its answer.
+            if let Err(error) = keeper.end() {
+                tracing::warn!(%error, "a browser may wait for its files for ever");
+            }
+            ended = timeout(ENDS_IN, self.until_empty(end)).await;
+        }
+        if ended.is_err() {
             tracing::error!("a browser does not end");
         }
     }

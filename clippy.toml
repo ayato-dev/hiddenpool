@@ -2,7 +2,7 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-dbg-in-tests = true
 allow-print-in-tests = true
-doc-valid-idents = ["HiddenPool", ".."]
+doc-valid-idents = ["HiddenPool", "WinFsp", ".."]
 too-many-lines-threshold = 150
 disallowed-methods = [
   { path = "std::process::Command::new", reason = "child processes are spawned only through hp_platform::process::spawn (01 §3.2)" },

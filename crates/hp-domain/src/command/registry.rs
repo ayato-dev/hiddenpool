@@ -26,6 +26,7 @@ use super::fingerprints::{
     FingerprintRegenerate, FingerprintRestore, FingerprintUpdate, PresetApply, PresetCreate,
     PresetDelete, PresetList, PresetRename,
 };
+use super::memory::{MemoryInstallDriver, MemoryStatus};
 use super::pages::{
     DialogRespond, PageClick, PageDrag, PageEvaluate, PageGo, PageHover, PageNavigate,
     PagePressKey, PageScreenshot, PageScroll, PageSelect, PageSnapshot, PageText, PageType,
@@ -270,6 +271,8 @@ commands! {
     EngineCancel(EngineCancel),
     EngineCheck(EngineCheck),
     EngineRemove(EngineRemove),
+    MemoryStatus(MemoryStatus),
+    MemoryInstallDriver(MemoryInstallDriver),
     GroupList(GroupList),
     GroupCreate(GroupCreate),
     GroupUpdate(GroupUpdate),

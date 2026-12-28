@@ -25,6 +25,8 @@ use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use ::windows::core::{Result, w};
 use hp_domain::identity::Monitor;
 
+use crate::volume::Space;
+
 /// Dots per inch at a scale of 100 %.
 const BASE_DPI: u32 = 96;
 
@@ -33,15 +35,23 @@ pub fn time_zone() -> Result<String> {
     Ok(Calendar::new()?.GetTimeZone()?.to_string_lossy())
 }
 
-/// The memory of the computer, to the nearest gigabyte: the graphics card keeps a part of it.
-pub fn memory_gb() -> Result<u16> {
+/// The memory of the computer, and what nobody needs of it now.
+pub fn memory() -> Result<Space> {
     let mut status = MEMORYSTATUSEX {
         dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).unwrap_or(0),
         ..MEMORYSTATUSEX::default()
     };
     // SAFETY: `status` is writable and holds its own size.
     unsafe { GlobalMemoryStatusEx(&raw mut status) }?;
-    let gigabytes = (status.ullTotalPhys + (1 << 29)) >> 30;
+    Ok(Space {
+        whole: status.ullTotalPhys,
+        free: status.ullAvailPhys,
+    })
+}
+
+/// The memory of the computer, to the nearest gigabyte: the graphics card keeps a part of it.
+pub fn memory_gb() -> Result<u16> {
+    let gigabytes = (memory()?.whole + (1 << 29)) >> 30;
     Ok(u16::try_from(gigabytes).unwrap_or(u16::MAX))
 }
 

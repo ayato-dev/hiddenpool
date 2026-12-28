@@ -5,9 +5,10 @@
 use std::fs;
 
 use hp_platform::memory::{cover, uncover};
+use hp_platform::process::SpawnSpec;
 
-#[test]
-fn what_lies_in_memory_is_gone_with_it() {
+#[tokio::test]
+async fn what_lies_in_memory_is_gone_with_it() {
     let folder = tempfile::tempdir().unwrap();
     // As every folder of the program on a Mac: with a space, and for people from everywhere.
     let place = folder.path().join("Данные of a profile");
@@ -16,7 +17,7 @@ fn what_lies_in_memory_is_gone_with_it() {
     uncover(&place).unwrap();
     assert!(place.is_dir());
 
-    assert!(cover(&place).unwrap());
+    cover(&place, SpawnSpec::default()).await.unwrap();
     fs::create_dir(place.join("browser")).unwrap();
     fs::write(place.join("browser").join("Cookies"), "secret").unwrap();
     // A browser that does not end keeps nothing alive.
@@ -27,13 +28,13 @@ fn what_lies_in_memory_is_gone_with_it() {
     fs::remove_dir(&place).unwrap();
 }
 
-#[test]
-fn two_folders_have_nothing_in_common() {
+#[tokio::test]
+async fn two_folders_have_nothing_in_common() {
     let folder = tempfile::tempdir().unwrap();
     let places = ["a", "b"].map(|name| folder.path().join(name));
     for place in &places {
         fs::create_dir(place).unwrap();
-        cover(place).unwrap();
+        cover(place, SpawnSpec::default()).await.unwrap();
         fs::write(place.join("mine"), place.as_os_str().as_encoded_bytes()).unwrap();
     }
     uncover(&places[0]).unwrap();

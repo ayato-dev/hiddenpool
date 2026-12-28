@@ -11,6 +11,7 @@ mod engines;
 mod error;
 mod events;
 mod extensions;
+mod memory;
 mod network;
 mod operations;
 mod pages;

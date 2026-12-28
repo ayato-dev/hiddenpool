@@ -25,6 +25,7 @@ pub mod sys;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod traces;
+pub mod volume;
 
 pub use error::PlatformError;
 #[cfg(target_os = "macos")]

@@ -1,6 +1,6 @@
 //! A browser for the tests of sessions. It reads the arguments of `AliasMode` and behaves as
-//! the name of its profile says. With `net-worker` it is a network process, as the program
-//! itself is, with `run` it is Xray, and with `--defaults-torrc` Tor.
+//! the name of its profile says. With `net-worker` it is a network process and with `memfs` one that
+//! keeps files, as the program itself is, with `run` it is Xray, and with `--defaults-torrc` Tor.
 #![allow(
     clippy::print_stderr,
     clippy::exit,
@@ -58,6 +58,36 @@ fn net_worker() {
         ));
         std::process::exit(exit as i32);
     }
+}
+
+/// Keeps the files of a folder in memory, as the program itself does. When a test wants that, whoever
+/// needs more of it than a little waits for ever.
+#[cfg(windows)]
+fn keep_files(folder: &Path) -> Result<(), hp_platform::PlatformError> {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use hp_memfs::{Disk, Memory, PIECE};
+    use hp_platform::memory::KIND;
+    use hp_platform::volume::{Security, Space, mount};
+
+    let data = folder.ancestors().nth(2).unwrap_or(folder);
+    if !data.join("stuck").exists() {
+        return hp_memfs::keep(folder, PATIENCE);
+    }
+    let is_given = AtomicBool::new(false);
+    let source = move || {
+        while is_given.swap(true, Ordering::Relaxed) {
+            std::thread::park();
+        }
+        Some(Box::new(vec![0_u8; PIECE]) as Memory)
+    };
+    let security = Security::of_this_person()?;
+    let disk = Arc::new(Disk::new(usize::MAX, source, security, Space::default));
+    let mounted = mount(folder, KIND, std::process::id(), Arc::clone(&disk))?;
+    disk.until_left(PATIENCE);
+    drop(mounted);
+    Ok(())
 }
 
 /// As Chromium does it: nobody else opens this file while the browser runs.
@@ -182,6 +212,16 @@ fn main() {
     if role.as_deref() == Some("net-worker") {
         return net_worker();
     }
+    // A real browser may have it open for longer than any made-up one lives.
+    #[cfg(windows)]
+    if role.as_deref() == Some("memfs") {
+        let folder = std::env::args_os().nth(3).unwrap_or_default();
+        if let Err(error) = keep_files(Path::new(&folder)) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     exit_after(LIFE, 9);
     if role.as_deref() == Some("run") {
         return hp_net::world::pretend_xray();
@@ -240,6 +280,13 @@ fn main() {
     }
     if is("Slow") {
         std::thread::sleep(MOMENT * 3);
+    }
+    if is("Hoards") {
+        let data = data.clone();
+        std::thread::spawn(move || {
+            let _ = std::fs::write(data.join("begins"), "");
+            let _ = std::fs::write(data.join("hoard"), vec![1; 1 << 21]);
+        });
     }
     // Long enough to be seen on a busy computer.
     if is("Crashes") {

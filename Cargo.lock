@@ -4244,6 +4244,7 @@ dependencies = [
  "hp-domain",
  "hp-ipc",
  "hp-mcp",
+ "hp-memfs",
  "hp-net",
  "hp-platform",
  "hp-store",
@@ -4300,6 +4301,7 @@ dependencies = [
  "hp-fingerprint",
  "hp-ipc",
  "hp-mcp",
+ "hp-memfs",
  "hp-net",
  "hp-platform",
  "hp-store",
@@ -4450,6 +4452,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "hp-memfs"
+version = "0.3.0"
+dependencies = [
+ "hp-domain",
+ "hp-platform",
+ "tempfile",
+ "tokio",
  "tracing",
 ]
 

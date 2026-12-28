@@ -18,6 +18,7 @@ pub mod engines;
 pub mod extensions;
 mod fields;
 pub mod fingerprints;
+pub mod memory;
 pub mod pages;
 pub mod profiles;
 pub mod registry;

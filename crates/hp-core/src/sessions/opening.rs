@@ -13,6 +13,7 @@ use hp_domain::profile::LaunchMode;
 use hp_domain::session::{Hold, LaunchProblem, SealProblem, SessionState};
 use hp_domain::{ProfileId, RouteId};
 use hp_engines::Hands;
+use hp_platform::memory::Keeper;
 use hp_platform::process::{Channel, Child, SpawnError, SpawnSpec, spawn, spawn_with_channel};
 use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
 use tokio::time::Instant;
@@ -59,6 +60,13 @@ impl SessionsService {
     /// From the queue to the end of the browser.
     pub(super) async fn open(&self, id: ProfileId) -> Result<(), LaunchProblem> {
         let wishes = self.wishes(id);
+        // Between two browsers nobody has the files open, and those in memory would go.
+        let folder = self.inner.parts.folders.path(id);
+        let _files = if wishes.goes_on {
+            Keeper::over(&folder).await
+        } else {
+            None
+        };
         if wishes.awaits_browser {
             wishes
                 .unless_closed(self.await_browser(id, &wishes))
@@ -171,6 +179,7 @@ impl SessionsService {
         let prepared = parts.prepare(ready, parts.folders.path(id), &entrance, hands);
         let Prepared {
             spec,
+            keeper,
             patience,
             has_channel,
             phone,
@@ -183,7 +192,7 @@ impl SessionsService {
         }
         parts.seals.touched(id);
         let (child, channel) = born(id, spec, has_channel).await?;
-        let (browser, refused) = Browser::started(child, self.inner.windows.clone());
+        let (browser, refused) = Browser::started(child, keeper, self.inner.windows.clone());
         let browser = browser.unseen(parts.are_unseen);
         entrance.hold(browser.identity());
         #[cfg(windows)]
@@ -214,6 +223,7 @@ impl SessionsService {
                 }
                 // Without a window there is nothing a person could lose.
                 browser.end().await;
+                browser.has_its_files()?;
                 return Err(problem);
             }
         };
@@ -244,6 +254,7 @@ impl SessionsService {
             process: browser.identity().clone(),
             since: self.inner.parts.clock.now_ms(),
             entrance: entrance.record,
+            in_memory: browser.is_in_memory(),
             seen: seen.clone(),
         };
         if let Some(entry) = self.entries().get_mut(&id) {
@@ -267,11 +278,16 @@ impl SessionsService {
         let (id, parts) = (ready.card.id, &self.inner.parts);
         let language = language(&ready.identity.machine);
         let prepared = parts.prepare(ready, folder, &entrance, Hands::Ours);
-        let Prepared { spec, phone, .. } = prepared.await?;
+        let Prepared {
+            spec,
+            keeper,
+            phone,
+            ..
+        } = prepared.await?;
         let view = phone.map(|(view, _)| view);
         let started = spawn_with_channel(spec).await;
         let (child, channel) = started.map_err(|error| start_problem(id, &error))?;
-        let (browser, refused) = Browser::started(child, self.inner.windows.clone());
+        let (browser, refused) = Browser::started(child, keeper, self.inner.windows.clone());
         entrance.hold(browser.identity());
         let work = async {
             // Nobody looks at how its mouse moves.

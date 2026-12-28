@@ -8,6 +8,7 @@ members = [
   "crates/hp-engines",
   "crates/hp-extensions",
   "crates/hp-fingerprint",
+  "crates/hp-memfs",
   "crates/hp-net",
   "crates/hp-platform",
   "crates/hp-ipc",
@@ -34,6 +35,7 @@ hp-extensions = { path = "crates/hp-extensions" }
 hp-fingerprint = { path = "crates/hp-fingerprint" }
 hp-platform = { path = "crates/hp-platform" }
 hp-ipc = { path = "crates/hp-ipc" }
+hp-memfs = { path = "crates/hp-memfs" }
 hp-mcp = { path = "crates/hp-mcp" }
 hp-net = { path = "crates/hp-net" }
 hp-store = { path = "crates/hp-store" }

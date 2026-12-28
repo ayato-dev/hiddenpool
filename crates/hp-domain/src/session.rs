@@ -35,6 +35,10 @@ pub enum LaunchProblem {
     Disk,
     /// There is no memory to keep a disposable profile in.
     NoMemory,
+    /// The driver that keeps a disposable profile in memory does not do it.
+    DriverFailed,
+    /// What has kept the data of a disposable profile in memory has ended, and they are gone.
+    MemoryLost,
     /// Something holds the data of a disposable profile, and they are not erased yet.
     NotErased,
     /// The network process does not start.
@@ -122,6 +126,8 @@ impl LaunchProblem {
             Self::Silent => "silent",
             Self::Disk => "disk",
             Self::NoMemory => "no_memory",
+            Self::DriverFailed => "driver_failed",
+            Self::MemoryLost => "memory_lost",
             Self::NotErased => "not_erased",
             Self::NoNetwork => "no_network",
             Self::NoProgram { .. } => "no_program",

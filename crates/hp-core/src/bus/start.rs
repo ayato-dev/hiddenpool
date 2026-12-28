@@ -18,6 +18,7 @@ use crate::engines::EnginesService;
 use crate::error::CoreError;
 use crate::events::Events;
 use crate::extensions::{ExtensionsService, Sources};
+use crate::memory::MemoryService;
 use crate::network::NetworkService;
 use crate::operations::OperationRegistry;
 use crate::places::Places;
@@ -136,10 +137,8 @@ impl Core {
             Sources::new(deps.stores, &deps.catalogue)?,
             deps.env.roots.data.join("extensions"),
         );
-        let places = Places::new(
-            geo_files(&deps.env, &deps.geo_source, &way_out, &events),
-            Arc::clone(&deps.clock),
-        );
+        let bases = geo_files(&deps.env, &deps.geo_source, &way_out, &events);
+        let places = Places::new(bases, Arc::clone(&deps.clock));
         let checks = ChecksService::new(
             deps.store.clone(),
             network.clone(),
@@ -167,6 +166,7 @@ impl Core {
             settings: deps.settings.clone(),
             profiles: profiles.clone(),
             folders: folders.clone(),
+            memory: MemoryService::new(&deps.env, tools.clone()),
             engines: engines.clone(),
             extensions: extensions.clone(),
             network: network.clone(),

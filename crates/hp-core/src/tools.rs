@@ -120,6 +120,22 @@ impl ToolsService {
         }
     }
 
+    /// The SHA-256 of the program itself, as the list of programs tells it.
+    pub fn sum(&self, program: &EngineId) -> Option<String> {
+        let tool = self.packages.index().recommended(program)?;
+        tool.file()?.executable_sha256.clone()
+    }
+
+    /// Deletes a program that has done all it was here for.
+    pub async fn forget(&self, program: &EngineId) {
+        let tool = self.packages.index().recommended(program);
+        if let Some(tool) = tool
+            && let Err(error) = self.packages.remove(program, &tool.version).await
+        {
+            tracing::warn!(%error, "a program stays although nobody needs it");
+        }
+    }
+
     /// The program itself, if it is what was installed. Any other is brought anew, but it is
     /// [`Self::ready`] that waits for it: the download may need the way that asks here. Until the
     /// version of the list is here, the one before it does its work.

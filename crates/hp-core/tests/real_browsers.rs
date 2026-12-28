@@ -1313,6 +1313,166 @@ async fn camoucat_closes_with_its_last_window() {
     closes_with_its_last_window("camoucat").await;
 }
 
+/// The files in the folder whose names or contents have the text in them, as programs write it or
+/// as Windows does.
+fn files_with(text: &str, folder: &Path) -> Vec<PathBuf> {
+    let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let has = |bytes: &[u8]| {
+        let has = |text: &[u8]| bytes.windows(text.len()).any(|part| part == text);
+        has(text.as_bytes()) || has(&wide)
+    };
+    let (mut found, mut folders) = (Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().contains(text) {
+                found.push(path);
+            } else if path.is_dir() {
+                folders.push(path);
+            } else if std::fs::read(&path).is_ok_and(|bytes| has(&bytes)) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// What tells of the text outside of the `folder`: beside it, among the temporary files, and where
+/// Windows keeps what somebody has opened lately and what programs have told them.
+fn traces_of(text: &str, folder: &Path) -> Vec<PathBuf> {
+    let of_windows = [
+        ("APPDATA", r"Microsoft\Windows\Recent"),
+        ("LOCALAPPDATA", r"Microsoft\Windows\Notifications"),
+    ];
+    let of_windows = of_windows
+        .into_iter()
+        .filter_map(|(data, place)| Some(PathBuf::from(std::env::var_os(data)?).join(place)));
+    let places = std::iter::once(std::env::temp_dir()).chain(of_windows);
+    let found = places.flat_map(|place| files_with(text, &place));
+    found.filter(|file| !file.starts_with(folder)).collect()
+}
+
+/// An extension that shows the title of a page as a notification of the system. The page hears of it.
+fn crier(folder: &Path, engine: &str) {
+    let mut manifest = json!({ "name": "Crier", "version": "1.0", "permissions": ["notifications"],
+        "content_scripts": [{ "matches": ["http://*/*"], "js": ["ask.js"] }] });
+    if engine == "camoucat" {
+        manifest["manifest_version"] = json!(2);
+        manifest["browser_specific_settings"] = json!({ "gecko": { "id": "crier@test" } });
+        manifest["background"] = json!({ "scripts": ["cry.js"] });
+    } else {
+        manifest["manifest_version"] = json!(3);
+        manifest["background"] = json!({ "service_worker": "cry.js" });
+    }
+    let ask = "(async () => {
+        if (location.host === 'site.test') return;
+        while (!await chrome.runtime.sendMessage(document.title).catch(() => {}))
+            await new Promise(done => setTimeout(done, 50));
+        fetch(location.origin + '/told');
+    })()";
+    let cry = "const iconUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        chrome.runtime.onMessage.addListener((title, _, answer) => {
+            const shown = { type: 'basic', iconUrl, title, message: title };
+            chrome.notifications.create(shown, () => answer(!chrome.runtime.lastError));
+            return true;
+        })";
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    std::fs::write(folder.join("ask.js"), ask).unwrap();
+    std::fs::write(folder.join("cry.js"), cry).unwrap();
+}
+
+/// A disposable profile has cookies, a history, extensions and what somebody has downloaded for as
+/// long as it is open. They are only in its folder, which is in memory, and gone when it closes.
+async fn leaves_nothing_on_the_disk(engine: &str) {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    // Nothing else is called so. The profile itself knows only of the first site.
+    let mark = format!("quokka-{engine}");
+    let page = "<!doctype html><title>MARK</title><script>
+        if (location.host !== 'MARK.test') location.href = 'http://MARK.test/';
+        else {
+            document.cookie = 'kept=MARK; max-age=86400';
+            localStorage.setItem('kept', 'MARK');
+            const link = document.createElement('a');
+            [link.href, link.download] = ['/file', 'MARK.txt'];
+            document.documentElement.append(link);
+            link.click();
+        }
+    </script>";
+    let site = server(page.replace("MARK", &mark)).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    for name in ["site.test", &format!("{mark}.test")] {
+        outside.names(name, site.address);
+    }
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let work = core.dir.path().join("work");
+    crier(&work, engine);
+    let added = ask(&core, "extension_add", json!({ "source": work })).await;
+    let profile = json!({ "name": "Real", "engine": engine, "route_ids": [route],
+        "kind": "disposable", "extensions": { "added": [added["id"]] },
+        "launch": { "startup": { "pages": ["http://site.test/"] } } });
+    let profile = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    let folder = core.dir.path().join("profiles");
+    let folder = folder.join(profile.as_str().unwrap());
+    let ids = json!({ "profile_ids": [profile] });
+    let is_open = async || matches!(state(&core).await, Some(SessionState::Running { .. }));
+    for round in 1..=2 {
+        let since = Instant::now();
+        ask(&core, "profile_launch", ids.clone()).await;
+        while !is_open().await {
+            let state = state(&core).await;
+            assert!(!matches!(state, Some(SessionState::Failed(_))), "{state:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        eprintln!("{engine}: open after {:?}", since.elapsed());
+        #[cfg(windows)]
+        assert!(hp_platform::memory::Keeper::over(&folder).await.is_some());
+        let download = folder.join("downloads").join(format!("{mark}.txt"));
+        while !download.exists() || site.count("/told") < round {
+            assert!(
+                since.elapsed() < PATIENCE,
+                "downloaded: {}",
+                download.exists()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // The browser writes its cookies down once in a while, and lets nobody look at them.
+        tokio::time::sleep(Duration::from_secs(35)).await;
+        let written = files_with(&mark, &folder);
+        assert!(written.len() > 1, "{written:?}");
+        let outside = traces_of(&mark, &folder);
+        assert!(outside.is_empty(), "{outside:?}");
+
+        // It closes because somebody wants it to, and not because its files have gone.
+        assert!(is_open().await, "{:?}", state(&core).await);
+        let since = Instant::now();
+        ask(&core, "profile_stop", ids.clone()).await;
+        while let Some(now) = state(&core).await {
+            assert!(!matches!(now, SessionState::Failed(_)), "{now:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        eprintln!("{engine}: gone after {:?}", since.elapsed());
+        assert!(!folder.exists());
+        let left = traces_of(&mark, &folder);
+        assert!(left.is_empty(), "{left:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_leaves_nothing_on_the_disk() {
+    leaves_nothing_on_the_disk("aliasmode").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_leaves_nothing_on_the_disk() {
+    leaves_nothing_on_the_disk("camoucat").await;
+}
+
 /// The person finds each of two open profiles in the taskbar or in the Dock.
 async fn has_its_own_icon(engine: &str) {
     needs_windows();

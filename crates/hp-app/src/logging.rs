@@ -161,6 +161,23 @@ pub fn init_worker(folder: &Path, route: &str, env: Option<&str>) -> anyhow::Res
     install(&journal, LogLevel::Info, env)
 }
 
+/// For a process whose words are heard by the one that has started it, for as long as that one runs.
+#[cfg(windows)]
+pub fn init_spoken(env: Option<&str>) {
+    let spoken = fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .without_time()
+        // Nobody may hear it any more, and complaining about that would end the process.
+        .log_internal_errors(false);
+    let filter = filter_for(LogLevel::Warn, env);
+    // It is the first one here.
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(spoken)
+        .try_init();
+}
+
 fn install(journal: &Journal<'_>, level: LogLevel, env: Option<&str>) -> anyhow::Result<LogGuard> {
     let (subscriber, worker, filter) = build(journal, filter_for(level, env))?;
     subscriber.try_init()?;

@@ -27,6 +27,8 @@ impl SessionsService {
     ) -> Result<(), LaunchProblem> {
         let code = code.map_err(cannot_follow(id))?;
         self.everybody_left(id, browser).await;
+        // It may have fallen over for that before anybody has noticed.
+        browser.has_its_files()?;
         match code {
             0 => Ok(()),
             code => Err(LaunchProblem::Crashed { code }),
@@ -51,7 +53,7 @@ impl SessionsService {
             tracing::info!(profile = %id, "a browser has not begun anew");
         }
         if let Some(other) = who_has_taken(&folder, program) {
-            let other = Browser::found(other, self.inner.windows.clone());
+            let other = Browser::found(other, None, self.inner.windows.clone());
             other.end().await;
         }
         browser.end().await;

@@ -100,6 +100,18 @@ pub fn run(
     })
 }
 
+/// Makes a folder at `link` that leads to `folder`. Every person may do that, unlike with links of
+/// the other kind.
+#[cfg(windows)]
+pub fn lead(link: &Path, folder: &Path) -> io::Result<()> {
+    let mut shell = Command::new("cmd.exe");
+    let made = shell.args(["/C", "mklink", "/J"]).arg(link).arg(folder);
+    let made = made.stdout(Stdio::null()).status()?;
+    made.success()
+        .then_some(())
+        .ok_or(io::ErrorKind::Other.into())
+}
+
 /// A background process that is killed when dropped.
 #[derive(Debug)]
 pub struct Spawned {

@@ -15,6 +15,7 @@ pub mod geo;
 pub mod host;
 pub mod id;
 pub mod identity;
+pub mod memory;
 pub mod page;
 pub mod profile;
 pub mod query;

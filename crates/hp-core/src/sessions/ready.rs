@@ -20,7 +20,7 @@ use hp_engines::{
 };
 use hp_extensions::{Foreign, Installed, by_hand, foreign_with_proxy, has_files, install};
 use hp_platform::held::{holder, is_held, tells_of_holder};
-use hp_platform::memory;
+use hp_platform::memory::{Keeper, NotCovered};
 use hp_platform::process::{Process, SpawnSpec};
 use hp_store::StoreError;
 use uuid::Uuid;
@@ -459,23 +459,30 @@ impl Parts {
 
     /// A profile that leaves nothing behind begins with an empty folder: in memory, where the
     /// system has such folders.
-    async fn begin_anew(&self, id: ProfileId, folder: &Path) -> Result<(), LaunchProblem> {
-        let (folders, folder) = (self.folders.clone(), folder.to_path_buf());
+    async fn begin_anew(
+        &self,
+        id: ProfileId,
+        folder: &Path,
+    ) -> Result<Option<Keeper>, LaunchProblem> {
+        let (folders, place) = (self.folders.clone(), folder.to_path_buf());
         let begun = tokio::task::spawn_blocking(move || {
-            folders.begin_anew(&folder).map_err(|error| {
+            folders.begin_anew(&place).map_err(|error| {
                 tracing::error!(profile = %id, %error, "cannot begin a profile anew");
-                if folder.exists() {
+                if place.exists() {
                     LaunchProblem::NotErased
                 } else {
                     LaunchProblem::Disk
                 }
-            })?;
-            memory::cover(&folder).map_err(|error| {
-                tracing::error!(profile = %id, %error, "cannot put a profile into memory");
-                LaunchProblem::NoMemory
             })
         });
-        begun.await.map_err(internal(id))?.map(drop)
+        begun.await.map_err(internal(id))??;
+        self.memory.cover(folder).await.map_err(|error| {
+            tracing::error!(profile = %id, %error, "cannot put a profile into memory");
+            match error {
+                NotCovered::Scarce => LaunchProblem::NoMemory,
+                NotCovered::Failed(_) => LaunchProblem::DriverFailed,
+            }
+        })
     }
 
     /// Writes what the browser reads and tells how to start it, and how long its window may
@@ -490,9 +497,13 @@ impl Parts {
         let id = ready.card.id;
         // The folder of a check is new, and nothing of the profile gets into it.
         let is_own = hands != Hands::Ours;
-        if is_own && ready.card.kind == ProfileKind::Disposable && !ready.goes_on {
-            self.begin_anew(id, &folder).await?;
-        }
+        // Files in memory may have gone since, and nothing of them comes on the disk instead.
+        let has_files = ready.goes_on && folder.exists();
+        let keeper = if is_own && ready.card.kind == ProfileKind::Disposable && !has_files {
+            self.begin_anew(id, &folder).await?
+        } else {
+            Keeper::over(&folder).await
+        };
         let point = ready.surroundings.point();
         let network = Network {
             port: entrance.record.port,
@@ -536,6 +547,7 @@ impl Parts {
             }
             Ok::<_, std::io::Error>(Prepared {
                 spec,
+                keeper,
                 patience: launch.patience(),
                 has_channel: launch.has_channel(),
                 phone: launch.phone().map(|view| (view, launch.pages_of_phone())),
@@ -558,6 +570,8 @@ fn of_files(id: ProfileId, error: &std::io::Error) -> LaunchProblem {
 /// A browser that can be started.
 pub(super) struct Prepared {
     pub spec: SpawnSpec,
+    /// See [`Browser::started`](super::browser::Browser::started).
+    pub keeper: Option<Keeper>,
     /// How long its window may take.
     pub patience: Duration,
     pub has_channel: bool,

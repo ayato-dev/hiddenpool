@@ -92,7 +92,8 @@ impl ProfileFolders {
     /// it as well.
     pub fn lies_open(&self, id: ProfileId) -> bool {
         let data = self.path(id);
-        data.exists()
+        // After a power cut a folder in memory is there and leads nowhere.
+        data.symlink_metadata().is_ok()
             || self.opening(id).exists()
             || self.thrown(&data).next().is_some()
             || self.forgotten(id).any(|there| there.lies_open(id))
@@ -133,8 +134,8 @@ impl ProfileFolders {
     /// whole, and deletes it. An error tells that something of it is still there: at its place, or
     /// on its way out, where the next call and [`Self::tidy`] try again.
     pub fn throw_away(&self, folder: &Path) -> std::io::Result<()> {
+        memory::uncover(folder).map_err(std::io::Error::other)?;
         if folder.exists() {
-            memory::uncover(folder).map_err(std::io::Error::other)?;
             self.give_up_folder(folder)?;
         }
         patiently(|| {
@@ -319,7 +320,9 @@ pub(super) fn delete_folders(folders: Vec<PathBuf>) {
 }
 
 fn delete_folder(path: &Path) {
-    if let Err(error) = remove_folder(path) {
+    // Its files may be in memory.
+    let uncovered = memory::uncover(path).map_err(std::io::Error::other);
+    if let Err(error) = uncovered.and_then(|()| remove_folder(path)) {
         tracing::warn!(%error, "the data of a deleted profile stay for now");
     }
 }

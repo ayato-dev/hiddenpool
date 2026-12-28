@@ -308,6 +308,8 @@ mod tests {
             LaunchProblem::Silent,
             LaunchProblem::Disk,
             LaunchProblem::NoMemory,
+            LaunchProblem::DriverFailed,
+            LaunchProblem::MemoryLost,
             LaunchProblem::NotErased,
             LaunchProblem::NoNetwork,
             LaunchProblem::PasswordLost,

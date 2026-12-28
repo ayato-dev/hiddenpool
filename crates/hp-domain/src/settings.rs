@@ -55,6 +55,10 @@ pub struct Settings {
     pub mcp_port: u16,
     #[serde(rename = "launch.direct_policy")]
     pub launch_direct_policy: DirectPolicy,
+    /// Whether whoever opens a disposable profile is asked about the driver that keeps it off the
+    /// disk. Once is enough.
+    #[serde(rename = "launch.offer_driver")]
+    pub launch_offer_driver: bool,
     /// The proxy the program itself downloads through; `None` means straight.
     #[serde(rename = "network.app_route")]
     pub network_app_route: Option<RouteId>,
@@ -75,6 +79,7 @@ impl Default for Settings {
             mcp_enabled: false,
             mcp_port: 47811,
             launch_direct_policy: DirectPolicy::Ask,
+            launch_offer_driver: true,
             network_app_route: None,
             trash_retention_days: Some(30),
             backup_daily: true,

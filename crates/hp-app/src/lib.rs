@@ -9,6 +9,8 @@ mod crash;
 mod locale;
 mod logging;
 mod mcp;
+#[cfg(windows)]
+mod memfs;
 mod net_worker;
 mod output;
 mod paths;
@@ -41,6 +43,8 @@ pub fn run() -> ExitCode {
         Some(Command::Cli(cli_args)) => run_cli(args, cli_args),
         Some(Command::Mcp) => mcp::run(args),
         Some(Command::NetWorker { .. }) => Ok(net_worker::run()),
+        #[cfg(windows)]
+        Some(Command::Memfs { folder }) => Ok(memfs::run(folder)),
         Some(Command::InstanceStatus) => uninstall::status(args),
         Some(Command::UninstallCleanup { remove_data }) => uninstall::clean_up(args, *remove_data),
         #[cfg(windows)]

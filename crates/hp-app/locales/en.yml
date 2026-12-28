@@ -218,6 +218,8 @@ settings:
     title: "Geolocation data sources"
   programs:
     title: "Third-party components"
+  driver:
+    title: "Disposable profiles in memory"
   removal:
     title: "Remove HiddenPool"
     start: "Remove"
@@ -429,6 +431,18 @@ missing_browser:
   later: "Later"
   on_its_way: "Downloading"
 
+in_memory:
+  title: "Keep data in memory?"
+  text: "Cookies, history and downloaded files of disposable profiles will be kept in memory, not on the disk. This needs WinFsp, a free 2 MB driver. The system will ask for administrator rights."
+  text_old: "Cookies, history and downloaded files of disposable profiles will be kept in memory, not on the disk. This needs a newer version of WinFsp. If another program uses the old one, disconnect its disks and close it first. The system will ask for administrator rights."
+  later: "Not now"
+  install: "Install WinFsp"
+  update: "Update WinFsp"
+  restart_title: "Restart the computer"
+  restart: "The new version of WinFsp starts working after a restart. Until then, data of disposable profiles is written to the disk."
+  data: "Data"
+  on_disk: "On the disk"
+
 confirm:
   cancel: "Cancel"
 
@@ -620,6 +634,8 @@ profiles:
     program_damaged: "The program for this connection is damaged. Check your antivirus."
     disk: "Profile files could not be written. Check free disk space."
     no_memory: "Not enough memory for a disposable profile. Close programs you do not need."
+    driver_failed: "WinFsp does not start. Restart the computer or reinstall WinFsp."
+    memory_lost: "The profile data in memory was lost, so the browser was closed. Open the profile again."
     not_erased: "The profile’s data is not deleted yet: one of its files or folders is open in another program. Close it there."
     crashed: "The browser closed unexpectedly (code %{code})."
     internal: "Internal error. See the log for details."
@@ -816,8 +832,8 @@ profiles:
     title: "Profile type"
     persistent: "Regular"
     disposable: "Disposable"
-    about_disposable: "A new fingerprint is created on every launch. Cookies, history and downloaded files are deleted when the profile is closed."
-    about_in_memory: "A new fingerprint is created on every launch. Cookies, history and downloaded files are kept only in memory and disappear when the profile is closed."
+    about_disposable: "A new fingerprint is created on every launch. Cookies, history and downloaded files are written to the disk and deleted when the profile is closed."
+    about_in_memory: "A new fingerprint is created on every launch. Cookies, history and downloaded files are kept in memory and disappear when the profile is closed."
 
 proxies:
   change: "Proxy: %{name}. Change"
@@ -1497,6 +1513,9 @@ refusals:
   extension_disk: "The files could not be written. Check free disk space."
   extension_known: "The library already has the original of this extension. A file cannot replace it: delete the extension first."
   another_version: "A newer version has been released. Check its permissions."
+  driver_network: "WinFsp could not be downloaded. Check the connection and try again."
+  driver_proxy: "WinFsp could not be downloaded through the proxy for downloads. Check it in Settings."
+  driver_not_installed: "WinFsp was not installed. Try again."
   name_taken: "This name is already in use."
   too_many_stages: "You can create up to 20 stages."
   too_many_tags: "A profile can have up to 20 tags."

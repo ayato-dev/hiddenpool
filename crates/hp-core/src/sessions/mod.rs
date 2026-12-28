@@ -41,6 +41,7 @@ use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_platform::PlatformError;
 use hp_platform::held::is_in_use;
+use hp_platform::memory::Keeper;
 use hp_platform::process::Process;
 use hp_platform::sync::lock;
 use hp_store::{Store, StoreError};
@@ -53,6 +54,7 @@ use crate::engines::EnginesService;
 use crate::error::CoreError;
 use crate::events::Events;
 use crate::extensions::ExtensionsService;
+use crate::memory::MemoryService;
 use crate::network::{Entrance, NetworkService, Watch};
 use crate::pages::{Pages, PagesError, Task, Worker};
 use crate::places::Places;
@@ -226,6 +228,7 @@ pub(crate) struct Parts {
     pub settings: SettingsService,
     pub profiles: ProfilesService,
     pub folders: ProfileFolders,
+    pub memory: MemoryService,
     pub engines: EnginesService,
     pub extensions: ExtensionsService,
     pub seals: SealService,
@@ -281,6 +284,11 @@ impl SessionsService {
                 buttons: taskbar::Buttons::default(),
             }),
         }
+    }
+
+    /// Whether disposable profiles are kept off the disk here, and how that comes.
+    pub fn memory(&self) -> &MemoryService {
+        &self.inner.parts.memory
     }
 
     pub fn list(&self) -> Vec<Session> {
@@ -639,6 +647,7 @@ impl SessionsService {
         for (record, process) in still_open {
             let id = record.profile_id;
             let (mut entrance, seen) = (record.entrance, record.seen.clone());
+            let in_memory = record.in_memory;
             let wishes = Wishes {
                 // Somebody has agreed to that when it opened.
                 allow_direct: entrance.route_id == RouteId::DIRECT,
@@ -660,13 +669,21 @@ impl SessionsService {
             self.entries().insert(id, entry);
             #[cfg(windows)]
             self.put_into_taskbar(id, process.identity());
-            let browser = Browser::found(process, self.inner.windows.clone());
+            let folder = self.inner.parts.folders.path(id);
+            let windows = self.inner.windows.clone();
             self.see_to_the_end(id, move |this| async move {
+                let keeper = Keeper::over(&folder).await;
+                let has_files = !in_memory || keeper.is_some();
+                let browser = Browser::found(process, keeper, windows);
+                if !has_files {
+                    return has_lost_files(&browser).await;
+                }
                 let network = &this.inner.parts.network;
                 // It may take minutes to begin again.
                 let entrance = tokio::select! {
                     entrance = network.find_again(entrance, browser.identity()) => entrance,
                     code = browser.exited() => return this.has_ended(id, &browser, code).await,
+                    () = browser.lost_files() => return has_lost_files(&browser).await,
                     () = is_unwanted(&browser, &wishes) => {
                         this.set(id, SessionState::Closing { stuck: false });
                         this.end(id, &browser, &wishes).await;
@@ -747,6 +764,7 @@ impl SessionsService {
         });
         tokio::select! {
             code = browser.exited() => return self.has_ended(id, browser, code).await,
+            () = browser.lost_files() => return has_lost_files(browser).await,
             () = is_unwanted(browser, wishes) => {}
             problem = &mut lost => {
                 self.end(id, browser, wishes).await;
@@ -965,4 +983,11 @@ async fn is_unwanted(browser: &Browser, wishes: &Wishes) {
         () = wishes.close.cancelled() => {}
         () = browser.abandoned() => {}
     }
+}
+
+/// Ends a browser whose files were only in memory and are gone: it has nothing left to put in
+/// order.
+async fn has_lost_files(browser: &Browser) -> Result<(), LaunchProblem> {
+    browser.end().await;
+    Err(LaunchProblem::MemoryLost)
 }

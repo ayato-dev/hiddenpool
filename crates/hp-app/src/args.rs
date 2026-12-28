@@ -33,6 +33,13 @@ pub enum Command {
         #[arg(long)]
         route: String,
     },
+    /// Keeps the files of one folder in memory. The program starts it itself.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    Memfs {
+        #[arg(long)]
+        folder: PathBuf,
+    },
     /// Tells the installer whether the program runs: 0 when it does not.
     #[command(hide = true)]
     InstanceStatus,

@@ -79,7 +79,7 @@ fn verbatim_share(rest: &str) -> Option<&str> {
 }
 
 /// `\\?\C:\x` becomes `C:\x` and `\\?\UNC\s\x` becomes `\\s\x`; anything else is kept.
-fn strip_verbatim(path: &Path) -> PathBuf {
+pub(crate) fn strip_verbatim(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(rest) = text.strip_prefix(VERBATIM) {
         if let Some(share) = verbatim_share(rest) {

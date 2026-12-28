@@ -11,7 +11,7 @@ workspace = true
 
 [features]
 # test doubles and hooks (slow handlers, test-only entry points)
-test-support = ["dep:hp-net", "hp-net?/test-support", "hp-engines/test-support", "hp-extensions/test-support", "hp-fingerprint/test-support", "hp-store/test-support", "hp-platform/test-support"]
+test-support = ["dep:hp-net", "dep:hp-memfs", "hp-net?/test-support", "hp-engines/test-support", "hp-extensions/test-support", "hp-fingerprint/test-support", "hp-store/test-support", "hp-platform/test-support"]
 
 [dependencies]
 base64 = { workspace = true }
@@ -41,6 +41,10 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 zeroize = { workspace = true }
 zip = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# only for the made-up browser, which keeps files in memory as well
+hp-memfs = { workspace = true, optional = true }
 
 [dev-dependencies]
 flate2 = { workspace = true }

@@ -26,6 +26,10 @@ pub struct SessionRecord {
     pub process: Identity,
     pub since: i64,
     pub entrance: EntranceRecord,
+    /// A process of ours keeps its files in memory, and without that they are gone. What the browser
+    /// puts in their place on the disk is not them.
+    #[serde(default)]
+    pub in_memory: bool,
     /// What sites have seen of its way at the start.
     #[serde(default)]
     pub seen: Seen,

@@ -185,6 +185,12 @@ pub fn running_from(folder: &Path) -> impl Iterator<Item = Identity> + use<> {
     running.into_iter().flatten()
 }
 
+/// When the computer is shut down, Windows ends this process after those that need it.
+#[cfg(windows)]
+pub fn end_after_others() {
+    sys::end_after_others();
+}
+
 /// The environment of this process without the variables `unwanted` tells about.
 #[must_use]
 pub fn environment_without(unwanted: impl Fn(&str) -> bool) -> Vec<(OsString, OsString)> {

@@ -38,7 +38,7 @@ allow-wildcard-paths = true   # workspace path dependencies; all crates are publ
 deny = [
   { crate = "socks5-impl" },        # GPL-3.0-or-later
   { crate = "pxsolver-camoufox" },  # AGPL-3.0-or-later
-  { crate = "winfsp" },             # GPL-3.0 without exception; the MIT crate winfsp_wrs is used instead
+  { crate = "winfsp" },             # GPL-3.0 without exception; hp-platform speaks to the library itself
   { crate = "winfsp-sys" },         # same
 ]
 

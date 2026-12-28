@@ -144,6 +144,7 @@ mod tests {
     use std::os::unix::fs::MetadataExt as _;
 
     use super::*;
+    use crate::sys::macos::ram;
 
     const DESCRIPTION: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -233,11 +234,11 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let disk = folder.path().join("disk");
         std::fs::create_dir(&disk).unwrap();
-        assert!(crate::memory::cover(&disk).unwrap());
+        ram::cover(&disk).unwrap();
         let here = clone_as(&app(&disk), &disk, "Shop", b"", &disk.join(HEAVY));
         let elsewhere = app(folder.path());
         let there = clone_as(&elsewhere, &disk, "Shop", b"", &elsewhere.join(HEAVY));
-        crate::memory::uncover(&disk).unwrap();
+        ram::uncover(&disk).unwrap();
         assert!(here.is_err() && there.is_err());
     }
 

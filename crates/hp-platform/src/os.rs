@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use hp_domain::identity::{Computer, Os, OsFamily};
 
 use crate::sys::system;
+#[cfg(windows)]
+use crate::{PlatformError, volume::Space};
 
 /// The first build of Windows 11.
 #[cfg(windows)]
@@ -36,6 +38,18 @@ pub fn utc_offset_ms(unix_ms: i64) -> i64 {
 pub fn free_space(path: &std::path::Path) -> Option<u64> {
     let existing = path.ancestors().find(|path| path.is_dir())?;
     known("the free space", system::free_space(existing))
+}
+
+/// How large the disk of the `folder` is for this person. The folder must exist.
+#[cfg(windows)]
+pub fn space(folder: &std::path::Path) -> Result<Space, PlatformError> {
+    system::space(folder)
+}
+
+/// The memory of the computer, and what nobody needs of it now.
+#[cfg(windows)]
+pub fn memory() -> Result<Space, PlatformError> {
+    system::computer::memory().map_err(|e| system::os_error("GlobalMemoryStatusEx", &e))
 }
 
 /// Reads this computer for a fingerprint. Takes some milliseconds: there may be a thousand

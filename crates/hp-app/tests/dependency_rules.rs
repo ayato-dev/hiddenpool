@@ -12,15 +12,17 @@ fn workspace_edges_match_allowed_matrix() {
     assert!(violations.is_empty(), "forbidden edges: {violations:?}");
 }
 
-/// The network runs in a process of its own, so the core must not have it inside.
+/// The network and the files in memory have processes of their own, so the core must not have them
+/// inside.
 #[test]
-fn the_core_takes_the_network_only_for_tests() {
+fn the_core_takes_the_work_of_other_processes_only_for_tests() {
     let metadata = cargo_metadata();
     let packages = metadata["packages"].as_array().expect("packages");
     let core = packages.iter().find(|package| package["name"] == "hp-core");
     let dependencies = core.expect("hp-core")["dependencies"].as_array();
-    let network = dependencies.expect("dependencies").iter();
-    for dependency in network.filter(|dependency| dependency["name"] == "hp-net") {
+    let is_theirs = |name: &Value| name == "hp-net" || name == "hp-memfs";
+    let theirs = dependencies.expect("dependencies").iter();
+    for dependency in theirs.filter(|dependency| is_theirs(&dependency["name"])) {
         assert!(dependency["kind"] == "dev" || dependency["optional"] == true);
     }
 }
@@ -48,20 +50,20 @@ fn build_only_crates_are_only_build_dependencies_of_their_owner() {
 #[test]
 fn build_only_rule_rejects_a_normal_dependency_and_a_wrong_owner() {
     let fake = json!({ "packages": [
-        { "name": "hp-app", "dependencies": [{ "name": "winfsp_wrs_build", "kind": null }] },
-        { "name": "hp-core", "dependencies": [{ "name": "winfsp_wrs_build", "kind": "build" }] },
-        { "name": "hp-ipc", "dependencies": [{ "name": "winfsp_wrs_build", "kind": "dev" }] },
+        { "name": "hp-app", "dependencies": [{ "name": "embed-resource", "kind": null }] },
+        { "name": "hp-core", "dependencies": [{ "name": "embed-resource", "kind": "build" }] },
+        { "name": "hp-ipc", "dependencies": [{ "name": "embed-resource", "kind": "dev" }] },
     ] });
     assert_eq!(
         check_build_only(&fake, &BUILD_ONLY),
         vec![
-            ("hp-app".to_owned(), "winfsp_wrs_build".to_owned()),
-            ("hp-core".to_owned(), "winfsp_wrs_build".to_owned()),
-            ("hp-ipc".to_owned(), "winfsp_wrs_build".to_owned()),
+            ("hp-app".to_owned(), "embed-resource".to_owned()),
+            ("hp-core".to_owned(), "embed-resource".to_owned()),
+            ("hp-ipc".to_owned(), "embed-resource".to_owned()),
         ]
     );
     let good = json!({ "packages": [
-        { "name": "hp-app", "dependencies": [{ "name": "winfsp_wrs_build", "kind": "build" }] },
+        { "name": "hp-app", "dependencies": [{ "name": "embed-resource", "kind": "build" }] },
     ] });
     let violations = check_build_only(&good, &BUILD_ONLY);
     assert!(violations.is_empty(), "{violations:?}");
@@ -106,10 +108,7 @@ const ALLOWED_EDGES: [(&str, &[&str]); 15] = [
         &["hp-domain", "hp-fingerprint", "hp-platform"],
     ),
     ("hp-net", &["hp-domain", "hp-ipc", "hp-platform"]),
-    (
-        "hp-memfs",
-        &["hp-domain", "hp-crypto", "hp-ipc", "hp-platform"],
-    ),
+    ("hp-memfs", &["hp-domain", "hp-platform"]),
     ("hp-extensions", &["hp-domain", "hp-platform"]),
     ("hp-automation", &["hp-domain", "hp-platform"]),
     ("hp-mcp", &["hp-domain", "hp-ipc", "hp-platform"]),
@@ -123,8 +122,9 @@ const ALLOWED_EDGES: [(&str, &[&str]); 15] = [
             "hp-store",
             "hp-fingerprint",
             "hp-engines",
-            // Only for the made-up browser of the tests: see the next test.
+            // Only for the made-up browser of the tests: see above.
             "hp-net",
+            "hp-memfs",
             "hp-extensions",
             "hp-automation",
             "hp-mcp",
@@ -153,7 +153,7 @@ const ALLOWED_EDGES: [(&str, &[&str]); 15] = [
 ];
 
 /// External crate -> workspace members that may depend on it directly (01 §2.3).
-const EXTERNAL_RULES: [(&str, &[&str]); 26] = [
+const EXTERNAL_RULES: [(&str, &[&str]); 24] = [
     ("windows", &["hp-platform"]),
     ("windows-sys", &["hp-platform"]),
     ("gpui", &["hp-ui", "hp-app"]),
@@ -178,13 +178,11 @@ const EXTERNAL_RULES: [(&str, &[&str]); 26] = [
     ("tar", &["hp-crypto", "hp-engines"]),
     ("unicode-normalization", &["hp-crypto"]),
     ("zxcvbn", &["hp-crypto"]),
-    ("winfsp_wrs", &["hp-memfs"]),
-    ("winfsp_wrs_sys", &["hp-memfs"]),
 ];
 
 /// Crates that may appear only as `[build-dependencies]` of one member (01 §2.3):
 /// crate -> that member.
-const BUILD_ONLY: [(&str, &str); 1] = [("winfsp_wrs_build", "hp-app")];
+const BUILD_ONLY: [(&str, &str); 1] = [("embed-resource", "hp-app")];
 
 fn check_build_only(metadata: &Value, rules: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut violations = Vec::new();

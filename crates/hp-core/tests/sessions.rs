@@ -15,11 +15,15 @@ use hp_core::TestHooks;
 use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
+#[cfg(windows)]
+use hp_domain::memory::InMemory;
 use hp_domain::profile::{EngineId, ProfileCard};
 #[cfg(windows)]
 use hp_domain::session::SealProblem;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
 use hp_engines::Packages;
+#[cfg(windows)]
+use hp_platform::memory::{Keeper, offer, uncover};
 use hp_platform::process::{Process, SpawnSpec, environment_without, spawn};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -805,17 +809,7 @@ async fn a_disposable_profile_begins_from_nothing_each_time() {
         let old = data(&core, &card).join("history.txt");
         assert!(!old.exists());
         std::fs::write(&old, b"x").unwrap();
-        #[cfg(target_os = "macos")]
-        {
-            use std::os::unix::fs::MetadataExt as _;
-
-            let disk = |folder: &Path| std::fs::metadata(folder).unwrap().dev();
-            assert_ne!(
-                disk(&data(&core, &card)),
-                disk(core.dir.path()),
-                "in memory"
-            );
-        }
+        assert!(is_off_the_disk(&core, &card).await);
         let args = std::fs::read_to_string(data(&core, &card).join("args.txt")).unwrap();
         let machine: Value = serde_json::from_str(args.lines().last().unwrap()).unwrap();
         seeds.push(machine["id"].clone());
@@ -824,6 +818,145 @@ async fn a_disposable_profile_begins_from_nothing_each_time() {
         assert!(!data(&core, &card).exists());
     }
     assert_ne!(seeds[0], seeds[1]);
+}
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::unused_async, reason = "on Windows it asks another process")]
+async fn is_off_the_disk(core: &TestCore, card: &ProfileCard) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let disk = |folder: &Path| std::fs::metadata(folder).unwrap().dev();
+    disk(&data(core, card)) != disk(core.dir.path())
+}
+
+/// Where the driver is not, everything is on the disk.
+#[cfg(windows)]
+async fn is_off_the_disk(core: &TestCore, card: &ProfileCard) -> bool {
+    let folder = data(core, card);
+    let keeper = Keeper::over(folder.parent().unwrap()).await;
+    offer(core.dir.path()) != InMemory::Yes || keeper.is_some()
+}
+
+/// The files of an open profile are gone, whatever has ended the process with them.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_has_lost_its_files_is_closed_and_the_person_hears_it() {
+    let core = core_with_browser().await;
+    if offer(core.dir.path()) != InMemory::Yes {
+        return;
+    }
+    let card = disposable(&core, "Shop").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    uncover(data(&core, &card).parent().unwrap()).unwrap();
+    let failed = |state: Option<&SessionState>| matches!(state, Some(SessionState::Failed(_)));
+    let ended = until(&core, &card, failed).await;
+    assert_eq!(ended, Some(SessionState::Failed(LaunchProblem::MemoryLost)));
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    stop(&core, &card, true).await;
+    until(&core, &card, |state| state.is_none()).await;
+}
+
+/// The browser closes and opens again. Nobody has the files open in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disposable_profile_goes_on_with_its_files() {
+    let core = core_with_browser().await;
+    let card = disposable(&core, "Shop").await;
+    launch(&core, &card).await;
+    let first = until(&core, &card, runs).await;
+    let cookies = data(&core, &card).join("Cookies");
+    std::fs::write(&cookies, "x").unwrap();
+    let again = json!({ "profile_ids": [card.id], "route_id": RouteId::DIRECT, "only_now": true });
+    ask(&core, "profile_reroute", again).await.unwrap();
+    let is_next = |state: Option<&SessionState>| runs(state) && state != first.as_ref();
+    until(&core, &card, is_next).await;
+    assert!(cookies.exists() && is_off_the_disk(&core, &card).await);
+    stop(&core, &card, true).await;
+    until(&core, &card, |state| state.is_none()).await;
+    assert!(!data(&core, &card).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disposable_profile_outlives_a_crash_with_its_files() {
+    let core = core_with_browser().await;
+    let card = disposable(&core, "Shop").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    let cookies = data(&core, &card).join("Cookies");
+    std::fs::write(&cookies, "x").unwrap();
+    let TestCore { dir, core: old, .. } = core;
+    let core = core_in(dir, TestHooks::default()).await;
+    assert!(runs(state(&core, &card).await.as_ref()));
+    assert!(cookies.exists() && is_off_the_disk(&core, &card).await);
+    stop(&core, &card, false).await;
+    until(&core, &card, |state| state.is_none()).await;
+    assert!(!data(&core, &card).exists());
+    drop(old);
+}
+
+/// Nobody has looked after the browser when its files went, and it has made a folder of its own on the
+/// disk since. On Windows with its driver the files are still there in a test.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_is_found_without_its_files_is_closed() {
+    let core = core_with_browser().await;
+    let card = disposable(&core, "Shop").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    let file = core.dir.path().join("run/state.json");
+    let mut known: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    known["sessions"][0]["in_memory"] = json!(true);
+    std::fs::write(&file, known.to_string()).unwrap();
+    let TestCore { dir, core: old, .. } = core;
+    let core = core_in(dir, TestHooks::default()).await;
+    let failed = |state: Option<&SessionState>| matches!(state, Some(SessionState::Failed(_)));
+    let ended = until(&core, &card, failed).await;
+    assert_eq!(ended, Some(SessionState::Failed(LaunchProblem::MemoryLost)));
+    assert!(!data(&core, &card).exists());
+    drop(old);
+}
+
+/// The disk with the profiles may not be there for a moment.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_whose_files_were_never_in_memory_stays_open() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Shop").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    let folder = data(&core, &card).parent().unwrap().to_path_buf();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let TestCore { dir, core: old, .. } = core;
+    let core = core_in(dir, TestHooks::default()).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(runs(state(&core, &card).await.as_ref()));
+    stop(&core, &card, true).await;
+    until(&core, &card, |state| state.is_none()).await;
+    drop(old);
+}
+
+/// A program does not end while it waits for a file.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_whose_files_do_not_answer_closes_too() {
+    let core = core_with_browser().await;
+    if offer(core.dir.path()) != InMemory::Yes {
+        return;
+    }
+    std::fs::write(core.dir.path().join("stuck"), "").unwrap();
+    let card = disposable(&core, "Hoards").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    // Whoever asks for the file itself waits as the browser does.
+    let begins = data(&core, &card).join("begins");
+    while !begins.exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    stop(&core, &card, true).await;
+    until(&core, &card, |state| state.is_none()).await;
+    assert!(!data(&core, &card).exists());
 }
 
 async fn disposable(core: &TestCore, name: &str) -> ProfileCard {

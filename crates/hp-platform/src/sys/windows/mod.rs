@@ -11,11 +11,14 @@ pub mod desktop;
 pub(crate) mod dpapi;
 #[cfg(feature = "test-support")]
 pub mod fake_window;
+pub mod locked;
 pub mod pipe;
 pub mod process;
+pub mod ram;
 pub(crate) mod registry;
 pub mod start;
 pub mod taskbar;
+pub mod winfsp;
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -39,6 +42,7 @@ use ::windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use ::windows::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::PlatformError;
+use crate::volume::Space;
 
 /// `DRIVE_REMOTE` from `fileapi.h`.
 const DRIVE_REMOTE: u32 = 4;
@@ -52,12 +56,27 @@ pub(crate) fn os_error(call: &'static str, error: &::windows::core::Error) -> Pl
 
 /// `folder` must exist.
 pub fn free_space(folder: &Path) -> Result<u64, PlatformError> {
+    Ok(space(folder)?.free)
+}
+
+/// How large the disk of the `folder` is for this person. The folder must exist.
+pub fn space(folder: &Path) -> Result<Space, PlatformError> {
     let folder = wide_os(folder.as_os_str());
-    let mut free = 0;
-    // SAFETY: the path is NUL-terminated and outlives the call; `free` is writable.
-    unsafe { GetDiskFreeSpaceExW(PCWSTR(folder.as_ptr()), Some(&raw mut free), None, None) }
-        .map_err(|e| os_error("GetDiskFreeSpaceExW", &e))?;
-    Ok(free)
+    let Space {
+        mut whole,
+        mut free,
+    } = Space::default();
+    // SAFETY: the path is NUL-terminated and outlives the call; both numbers are writable.
+    unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(folder.as_ptr()),
+            Some(&raw mut free),
+            Some(&raw mut whole),
+            None,
+        )
+    }
+    .map_err(|e| os_error("GetDiskFreeSpaceExW", &e))?;
+    Ok(Space { whole, free })
 }
 
 fn wide(text: &str) -> Vec<u16> {

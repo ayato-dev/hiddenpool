@@ -32,7 +32,8 @@ use ::windows::Win32::System::Threading::{
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, RegisterWaitForSingleObject, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    TerminateProcess, UnregisterWaitEx, UpdateProcThreadAttribute, WT_EXECUTEONLYONCE,
+    SetProcessShutdownParameters, TerminateProcess, UnregisterWaitEx, UpdateProcThreadAttribute,
+    WT_EXECUTEONLYONCE,
 };
 use ::windows::core::{PCWSTR, PWSTR};
 use tokio::sync::oneshot;
@@ -529,6 +530,18 @@ pub fn orphans(of: &Identity) -> Vec<Process> {
         .filter_map(|(pid, _)| Process::open(pid))
         .filter(|child| child.identity().created >= of.created)
         .collect()
+}
+
+/// See [`crate::process::end_after_others`].
+pub fn end_after_others() {
+    /// The first level of those programs may choose for the end. Others have `0x280`.
+    const LAST: u32 = 0x100;
+    /// `SHUTDOWN_NORETRY`: nobody is asked about it.
+    const SILENTLY: u32 = 1;
+    // SAFETY: the call takes plain values.
+    if let Err(error) = unsafe { SetProcessShutdownParameters(LAST, SILENTLY) } {
+        tracing::warn!(%error, "this process may end before those that need it");
+    }
 }
 
 /// Every process by its id with the id of its parent.

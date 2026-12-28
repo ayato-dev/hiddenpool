@@ -565,7 +565,7 @@ impl SealsRepo {
                     .prepare_cached("SELECT at_home FROM profile_seal WHERE profile_id = ?1")?
                     .query_row([id.to_string()], |row| row.get(0))?;
                 if let Some(here) = at_home {
-                    hidden.card = transfer::at_home_at_last(hidden.card, &here)?;
+                    hidden = transfer::at_home_at_last(hidden, &here)?;
                 }
                 hide_with(conn, &key, id, &hidden)?;
                 conn.prepare_cached(

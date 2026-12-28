@@ -378,12 +378,12 @@ impl TransferRepo {
                     }
                     match profile.inside {
                         Inside::Open(hidden) => {
-                            let mut card = at_home(hidden.card, &here)?;
+                            let mut hidden = at_home(*hidden, &here)?;
+                            let card = &mut hidden.card;
                             card.route_id = own_routes.next().unwrap_or(card.route_id);
                             card.group_id = own_group.or(card.group_id);
-                            profiles::check_links(conn, &card, None)?;
-                            let hidden = Hidden { card, ..*hidden };
-                            profiles::insert_open_part(conn, &hidden.card)?;
+                            profiles::check_links(conn, card, None)?;
+                            profiles::insert_open_part(conn, card)?;
                             let place = hidden.accepted_place.as_deref();
                             let changed = hidden.card.updated_at;
                             profiles::fill_open_columns(conn, &keys, &hidden.card, place, changed)?;
@@ -518,8 +518,9 @@ fn place_of(
     Ok(conn.prepare_cached(sql)?.query_row(of, |row| row.get(0))?)
 }
 
-/// The card with everything it names as it is called here.
-fn at_home(card: ProfileCard, here: &Settled) -> Result<ProfileCard, StoreError> {
+/// The profile with everything it names as it is called here.
+fn at_home(hidden: Hidden, here: &Settled) -> Result<Hidden, StoreError> {
+    let card = hidden.card;
     let route_id = if card.route_id == RouteId::DIRECT {
         RouteId::DIRECT
     } else {
@@ -531,7 +532,7 @@ fn at_home(card: ProfileCard, here: &Settled) -> Result<ProfileCard, StoreError>
         added,
         removed,
     } = &card.extensions;
-    Ok(ProfileCard {
+    let card = ProfileCard {
         group_id: card.group_id.and_then(|id| here.groups.get(&id).copied()),
         stage_id: card.stage_id.and_then(|id| here.stages.get(&id).copied()),
         route_id,
@@ -549,13 +550,21 @@ fn at_home(card: ProfileCard, here: &Settled) -> Result<ProfileCard, StoreError>
         deleted_at: None,
         seal: None,
         ..card
+    };
+    Ok(Hidden {
+        card,
+        // Nobody has looked yet what sites see of the profile here.
+        checked: None,
+        accepted_place: None,
+        ..hidden
     })
 }
 
 /// The same for a profile with a password. Nobody could tell what it names before somebody has given
 /// that, so what is not in `here` may be there under its old id.
-pub(super) fn at_home_at_last(card: ProfileCard, here: &str) -> Result<ProfileCard, StoreError> {
+pub(super) fn at_home_at_last(hidden: Hidden, here: &str) -> Result<Hidden, StoreError> {
     let mut here: Settled = serde_json::from_str(here)?;
+    let card = &hidden.card;
     here.routes.entry(card.route_id).or_insert(card.route_id);
     if let Some(id) = card.stage_id {
         here.stages.entry(id).or_insert(id);
@@ -567,5 +576,5 @@ pub(super) fn at_home_at_last(card: ProfileCard, here: &str) -> Result<ProfileCa
     for id in chosen.added.iter().chain(&chosen.removed) {
         here.extensions.entry(*id).or_insert(*id);
     }
-    at_home(card, &here)
+    at_home(hidden, &here)
 }

@@ -1,6 +1,7 @@
 //! Thin wrappers over the libraries of macOS. All `unsafe` of the workspace lives in this crate.
 #![allow(unsafe_code, reason = "FFI to the OS")]
 
+pub mod access;
 pub mod autostart;
 pub mod browsers;
 pub mod clock;

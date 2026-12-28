@@ -1,7 +1,8 @@
 //! Crash reports (01 §11.3): the panic hook writes `logs\crash\<UTC>-<pid>.txt`.
 
 use std::backtrace::Backtrace;
-use std::io;
+use std::fs::File;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,10 +29,13 @@ fn report_text(
     )
 }
 
+/// One panic often leads to the next, and the first of them tells the cause. Those of the same second
+/// stand in one file.
 fn write_report(dir: &Path, now_ms: i64, pid: u32, text: &str) -> io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(format!("{}-{pid}.txt", format_utc_compact(now_ms)));
-    std::fs::write(&path, text)?;
+    let mut file = File::options().create(true).append(true).open(&path)?;
+    file.write_all(text.as_bytes())?;
     Ok(path)
 }
 
@@ -112,13 +116,17 @@ mod tests {
     }
 
     #[test]
-    fn report_file_is_named_by_utc_time_and_pid() {
+    fn a_report_is_named_by_utc_time_and_pid_and_takes_the_next_one_in() {
         let dir = tempfile::tempdir().unwrap();
-        let path = write_report(&dir.path().join("crash"), 1_797_156_930_000, 42, "x").unwrap();
+        let write = |text| write_report(&dir.path().join("crash"), 1_797_156_930_000, 42, text);
+        let path = write("the cause\n").unwrap();
         assert_eq!(
             path.file_name().unwrap().to_string_lossy(),
             "20261213T101530Z-42.txt"
         );
+        assert_eq!(write("what follows\n").unwrap(), path);
+        let text = std::fs::read_to_string(path).unwrap();
+        assert_eq!(text, "the cause\nwhat follows\n");
     }
 
     #[test]

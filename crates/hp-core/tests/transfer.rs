@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use common::{TestCore, is_asked_for, test_core, ui_env};
-use hp_domain::RouteId;
 use hp_domain::command::{Caller, Command, CommandBus as _, OperationOutcome, Reply};
 use hp_domain::profile::EngineId;
+use hp_domain::{ProfileId, RouteId};
 use hp_engines::Packages;
 use serde_json::{Value, json};
 
@@ -154,6 +154,24 @@ impl Shop {
         let choose = json!({ "profile_ids": [self.id], "add_sets": [set["id"]] });
         ask(&self.core, "profile_extensions", choose).await;
         extension
+    }
+
+    fn profile_id(&self) -> ProfileId {
+        serde_json::from_value(self.id.clone()).unwrap()
+    }
+
+    /// The person has agreed to a place, and a page has looked at the fingerprint.
+    async fn look_at_sites(&self) {
+        let (id, store) = (self.profile_id(), &self.core.store);
+        let (profiles, identities) = (store.profiles(), store.identities());
+        let place = json!({ "ip": "198.51.100.7" }).to_string();
+        profiles.accept_place(id, place).await.unwrap();
+        let (identity, _) = identities.get(id).await.unwrap();
+        let saw = json!({ "checked_at": 1, "findings": [{
+            "aspect": "calls", "outcome": "wrong", "expected": "198.51.100.7", "actual": "",
+        }] });
+        let saw = serde_json::from_value(saw).unwrap();
+        identities.note_check(id, identity, saw).await.unwrap();
     }
 
     async fn card(&self, there: &TestCore) -> Value {
@@ -353,18 +371,8 @@ async fn a_profile_goes_without_its_proxy_and_keeps_its_sign_ins() {
 async fn whatever_stays_behind_is_not_in_the_file() {
     let (shop, there) = (Shop::new().await, computer().await);
     shop.extend().await;
-    // What a person has agreed to and what a page saw name the proxy as well.
-    let id = serde_json::from_value(shop.id.clone()).unwrap();
-    let place = json!({ "ip": "198.51.100.7" }).to_string();
-    let profiles = shop.core.store.profiles();
-    profiles.accept_place(id, place).await.unwrap();
-    let identities = shop.core.store.identities();
-    let (identity, _) = identities.get(id).await.unwrap();
-    let saw = json!({ "checked_at": 1, "findings": [{
-        "aspect": "calls", "outcome": "wrong", "expected": "198.51.100.7", "actual": "",
-    }] });
-    let saw = serde_json::from_value(saw).unwrap();
-    identities.note_check(id, identity, saw).await.unwrap();
+    // Both name the proxy as well.
+    shop.look_at_sites().await;
     let words = ["198.51.100.7", "Counter", "Basics", "a note", "UK"];
     shop.export("").await;
     for word in words {
@@ -392,6 +400,32 @@ async fn whatever_stays_behind_is_not_in_the_file() {
         (&json!([]), &Value::Null)
     );
     assert_eq!(ask(&there, "group_list", json!({})).await, json!([]));
+}
+
+/// The other computer has another graphics card, and its owner may be somebody else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_is_looked_at_anew_where_it_comes_in() {
+    for is_sealed in [false, true] {
+        let (shop, there) = (Shop::new().await, computer().await);
+        shop.look_at_sites().await;
+        let password = json!({ "profile_ids": [shop.id], "password": OF_PROFILE });
+        if is_sealed {
+            ask(&shop.core, "profile_seal", password.clone()).await;
+            until_closed(&shop.core).await;
+        }
+        shop.export(PASSWORD).await;
+        shop.import(&there, PASSWORD).await.unwrap();
+        if is_sealed {
+            ask(&there, "profile_unlock", password).await;
+        }
+        let id = shop.profile_id();
+        for (core, is_there) in [(&shop.core, true), (&there, false)] {
+            let place = core.store.profiles().accepted_place(id).await.unwrap();
+            let check = core.store.identities().last_check(id).await.unwrap();
+            let found = (place.is_some(), check.is_some());
+            assert_eq!(found, (is_there, is_there), "{is_sealed}");
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -504,6 +538,19 @@ async fn extensions_put_into_chrome_by_hand_are_named() {
     assert_eq!(made["lost_extensions"], json!(["Notes", "Work"]));
     let made = shop.export_without(PASSWORD, json!(["extensions"])).await;
     assert_eq!(made["lost_extensions"], json!([]));
+}
+
+/// Without a word the profile would open there and lack its blocker of advertisements.
+#[tokio::test(flavor = "multi_thread")]
+async fn extensions_whose_files_are_gone_are_named_on_both_computers() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    shop.extend().await;
+    std::fs::remove_dir_all(shop.core.dir.path().join("extensions")).unwrap();
+    let made = shop.export("").await;
+    assert_eq!(made["lost_extensions"], json!(["Counter"]));
+    let come = shop.import(&there, "").await.unwrap();
+    assert_eq!(come["lost_extensions"], json!(["Counter"]));
+    assert_eq!(come["profile_ids"], json!([shop.id]));
 }
 
 /// Something has held the folder when the profile came, and nobody has opened it since.
@@ -667,6 +714,15 @@ async fn an_archive_with_a_number_nobody_reaches_is_refused() {
     assert_eq!(refused, "transfer_damaged");
 }
 
+/// Where data lie that nobody knew of when the profile came in, and their archive if it has a
+/// password.
+fn put_aside(core: &TestCore, id: &Value) -> [PathBuf; 2] {
+    let folder = folder(core, id).with_extension("old");
+    let there = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap();
+    let id = id.as_str().unwrap();
+    [id.to_owned(), format!("{id}.sealed/1.hpa")].map(|place| there.path().join(place))
+}
+
 /// The database was an older copy, and the person brings the profile back from a file.
 #[tokio::test(flavor = "multi_thread")]
 async fn data_of_a_forgotten_profile_are_not_lost_to_older_ones() {
@@ -684,11 +740,36 @@ async fn data_of_a_forgotten_profile_are_not_lost_to_older_ones() {
     let cookies = kept(&there, &shop.id, "Default/Network/Cookies");
     assert_eq!(cookies.unwrap(), b"cookies of the shop");
     assert_eq!(kept(&there, &shop.id, "Cookies"), None);
-    let spared = folder(&there, &shop.id).with_extension("old");
-    let spared = std::fs::read_dir(spared).unwrap().next().unwrap().unwrap();
-    let spared = spared.path().join(shop.id.as_str().unwrap());
+    let [spared, archive] = put_aside(&there, &shop.id);
     let cookies = std::fs::read(spared.join("browser/Cookies"));
     assert_eq!(cookies.unwrap(), b"of yesterday");
+
+    // A password is for them too.
+    let password = json!({ "profile_ids": [shop.id], "password": OF_PROFILE });
+    ask(&there, "profile_seal", password).await;
+    until_closed(&there).await;
+    assert!(!spared.exists() && archive.exists());
+}
+
+/// Nobody can encrypt them before the password is given, and that is no secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn forgotten_data_of_a_sealed_profile_wait_for_its_password() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let password = json!({ "profile_ids": [shop.id], "password": OF_PROFILE });
+    ask(&shop.core, "profile_seal", password.clone()).await;
+    until_closed(&shop.core).await;
+    shop.export(PASSWORD).await;
+    keep(&there, &shop.id, "Cookies", b"of yesterday");
+    shop.import(&there, PASSWORD).await.unwrap();
+    let sessions = ask(&there, "session_list", json!({})).await;
+    assert_eq!(
+        (&sessions[0]["profile_id"], &sessions[0]["state"]),
+        (&shop.id, &json!("failed"))
+    );
+    ask(&there, "profile_unlock", password).await;
+    until_closed(&there).await;
+    let [spared, archive] = put_aside(&there, &shop.id);
+    assert!(!spared.exists() && archive.exists());
 }
 
 /// Open data are taken for newer than an archive, and these are of another time.

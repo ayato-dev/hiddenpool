@@ -14,6 +14,8 @@ pub trait Keychain: Send + Sync + std::fmt::Debug {
     /// `None` when there is nothing under this name.
     fn read(&self, name: &str) -> Result<Option<Secret<Vec<u8>>>, PlatformError>;
     fn write(&self, name: &str, secret: &Secret<Vec<u8>>) -> Result<(), PlatformError>;
+    /// Of everything whose name begins so.
+    fn names(&self, beginning: &str) -> Result<Vec<String>, PlatformError>;
     /// Removing what is not there is fine.
     fn remove(&self, name: &str) -> Result<(), PlatformError>;
 }
@@ -29,6 +31,10 @@ impl Keychain for SystemKeychain {
 
     fn write(&self, name: &str, secret: &Secret<Vec<u8>>) -> Result<(), PlatformError> {
         sys::write(name, secret)
+    }
+
+    fn names(&self, beginning: &str) -> Result<Vec<String>, PlatformError> {
+        sys::names(beginning)
     }
 
     fn remove(&self, name: &str) -> Result<(), PlatformError> {

@@ -185,6 +185,7 @@ settings:
     profiles: "Profiles"
     open: "Open"
     counting: "Calculating size…"
+    shared: "Other accounts on this computer can open the folder %{path}"
   copies:
     title: "Daily backup"
     hint: "Cookies, history and other browser data are not included."
@@ -1751,6 +1752,7 @@ transfer:
   imported_one: "%{count}\u00a0profile imported."
   imported_few: "%{count}\u00a0profiles imported."
   imported_many: "%{count}\u00a0profiles imported."
+  missing_extensions: "Extensions not imported: %{names}."
   export:
     title_one: "Export %{count}\u00a0profile"
     title_few: "Export %{count}\u00a0profiles"

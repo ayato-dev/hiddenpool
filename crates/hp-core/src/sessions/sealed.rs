@@ -274,16 +274,30 @@ impl SessionsService {
                 tracing::info!(profile = %id, "the last start has left the profile open");
                 this.seal_open(*id);
             }
-            let waiting = this.seals().left_waiting().await;
-            for id in waiting {
-                let problem = LaunchProblem::NotSealed(SealProblem::Locked);
-                let entry = Entry::new(SessionState::Failed(problem), Wishes::default());
-                this.entries().entry(*id).or_insert(entry);
-            }
-            if !waiting.is_empty() {
-                this.tell();
-            }
+            this.tell_of_waiting(this.seals().left_waiting().await);
         });
+    }
+
+    /// The data of these lie in the open until somebody gives their password.
+    fn tell_of_waiting(&self, ids: &[ProfileId]) {
+        for id in ids {
+            let problem = LaunchProblem::NotSealed(SealProblem::Locked);
+            let entry = Entry::new(SessionState::Failed(problem), Wishes::default());
+            self.entries().entry(*id).or_insert(entry);
+        }
+        if !ids.is_empty() {
+            self.tell();
+        }
+    }
+
+    /// Of these new profiles something may lie here from before, and nobody has given their
+    /// passwords yet.
+    pub async fn look_at_new(&self, ids: &[ProfileId]) -> Result<(), CoreError> {
+        let mut rows = self.inner.parts.store.seals().list().await?;
+        rows.retain(|row| ids.contains(&row.profile_id) && self.seals().lies_open(row));
+        let waiting: Vec<_> = rows.iter().map(|row| row.profile_id).collect();
+        self.tell_of_waiting(&waiting);
+        Ok(())
     }
 
     /// Whether the profile has a password and its data lie in the open all the same. Nobody puts

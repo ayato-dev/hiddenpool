@@ -13,7 +13,7 @@ use hp_domain::{ProfileId, SystemClock};
 use hp_platform::files::remove;
 use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
-use hp_platform::paths::{AppMode, DataRoots, canonical_root};
+use hp_platform::paths::{AppMode, DataRoots, WRITE_TEST, canonical_root};
 use hp_platform::process::{Identity, running_from};
 use hp_store::{Store, StoreError};
 
@@ -221,6 +221,30 @@ fn holders(data: &Path) -> Vec<Holder> {
     holders
 }
 
+/// The folders nobody else has anything in: the one with the `data`, or else those of the program in
+/// it. Some may not be there yet.
+pub fn own_folders(data: &Path) -> Vec<PathBuf> {
+    /// The systems leave these wherever somebody has looked.
+    const OF_THE_SYSTEM: [&str; 2] = [".DS_Store", "desktop.ini"];
+    let holders = holders(data);
+    let is_only_ours = |(folder, holder): &&Holder| {
+        let is_known = |place: &Path| {
+            is_ours(holder, place)
+                || holders.iter().any(|(folder, _)| folder == place)
+                || OF_THE_SYSTEM.iter().any(|name| place.ends_with(name))
+        };
+        let mut entries = std::fs::read_dir(folder).into_iter().flatten();
+        entries.all(|entry| entry.is_ok_and(|entry| is_known(&entry.path())))
+    };
+    let own = holders.iter().filter(is_only_ours);
+    let own = own.map(|(folder, _)| folder);
+    if own.clone().any(|folder| folder == data) {
+        return vec![data.to_path_buf()];
+    }
+    let inside = own.filter(|folder| folder.parent() == Some(data));
+    inside.cloned().collect()
+}
+
 /// Whether something in the folder of a holder is of the program. A person may have a folder of
 /// backups or downloads too.
 fn is_ours(holder: &str, place: &Path) -> bool {
@@ -242,10 +266,13 @@ fn is_ours(holder: &str, place: &Path) -> bool {
         "run" => name.starts_with("state.json"),
         "updates" => hp_core::is_version(name),
         ROOT => {
-            let is_file = |file| name.starts_with(file);
-            ["hiddenpool.db", "instance.lock", "settings.toml"]
-                .into_iter()
-                .any(is_file)
+            let files = [
+                "hiddenpool.db",
+                "instance.lock",
+                "settings.toml",
+                WRITE_TEST,
+            ];
+            files.iter().any(|file| name.starts_with(file))
         }
         _ => false,
     }
@@ -340,6 +367,7 @@ mod tests {
             "updates/0.2.2/hiddenpool.exe".to_owned(),
             "hiddenpool.db".to_owned(),
             "hiddenpool.db-wal".to_owned(),
+            ".write-test-7".to_owned(),
         ];
         let others = [
             "Photos/1.jpg",
@@ -354,11 +382,21 @@ mod tests {
             "tools/tor/15/firefox.exe",
             "updates/2024/drivers",
         ];
-        for name in own.iter().map(String::as_str).chain(others) {
+        let make = |name: &str| {
             let file = folder.path().join(name);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "").unwrap();
+        };
+        for name in &own {
+            make(name);
         }
+        assert_eq!(own_folders(folder.path()), [folder.path()]);
+        for name in others {
+            make(name);
+        }
+        let own = ["profiles", engines, BACKUPS, "extensions", "run", "tor"];
+        let own = own.map(|name| folder.path().join(name));
+        assert_eq!(own_folders(folder.path()), own);
         assert_eq!(delete(folder.path()), [] as [PathBuf; 0]);
         let mut left = Vec::new();
         let mut folders = vec![folder.path().to_path_buf()];

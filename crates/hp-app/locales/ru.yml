@@ -185,6 +185,7 @@ settings:
     profiles: "Профили"
     open: "Открыть"
     counting: "Подсчёт размера…"
+    shared: "Папку %{path} могут открыть другие пользователи компьютера"
   copies:
     title: "Ежедневное резервное копирование"
     hint: "Cookies, история и другие данные браузеров в копию не входят."
@@ -1751,6 +1752,7 @@ transfer:
   imported_one: "Импортирован %{count}\u00a0профиль."
   imported_few: "Импортировано %{count}\u00a0профиля."
   imported_many: "Импортировано %{count}\u00a0профилей."
+  missing_extensions: "Не импортированы расширения: %{names}."
   export:
     title_one: "Экспорт %{count}\u00a0профиля"
     title_few: "Экспорт %{count}\u00a0профилей"

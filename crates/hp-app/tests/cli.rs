@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use common::{run_hiddenpool, says, start_hiddenpool_background};
 use hp_platform::instance::InstanceLock;
+use hp_platform::private::is_private;
+use hp_platform::test_support::{open_to_everybody, shared_place};
 
 #[test]
 fn cli_without_running_app_exits_3() {
@@ -36,6 +38,28 @@ fn second_instance_activates_first_and_exits_0() {
     let second = run_hiddenpool(&["--data-dir", app.data_dir()]);
     assert_eq!(second.code, 0, "{second:?}");
     assert_eq!(app.wait_activations(1), 1);
+}
+
+#[test]
+fn only_the_person_gets_into_the_data_wherever_they_are() {
+    let root = tempfile::tempdir_in(shared_place()).unwrap();
+    open_to_everybody(root.path()).unwrap();
+    let start = |name: &str| {
+        let folder = root.path().join(name);
+        drop(start_hiddenpool_background(&folder));
+        folder
+    };
+    let data = start("HiddenPool");
+    assert!(is_private(&data) && is_private(&data.join("hiddenpool.db")));
+
+    // Whoever has something else in there still gets to it.
+    let photos = root.path().join("Family/Photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    let family = start("Family");
+    assert!(!is_private(&photos) && !is_private(&family));
+    for name in ["profiles", "backups", "extensions"] {
+        assert!(is_private(&family.join(name)), "{name}");
+    }
 }
 
 /// The system and the programs with agents start it so, at the same moment perhaps.

@@ -55,8 +55,8 @@ pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
             version: NewVersion::Files(folder),
             starts,
         } => {
-            let replaced =
-                resolve_root(args).and_then(|(data, _)| Ok(place::replace(&folder, &exe, &data)?));
+            let data = resolve_root(args).map_err(anyhow::Error::from);
+            let replaced = data.and_then(|(data, _)| Ok(place::replace(&folder, &exe, &data)?));
             if starts {
                 // Whatever has come of it, the person gets a program back.
                 start(&exe, args)?;

@@ -351,6 +351,34 @@ async fn data_that_lie_open_already_get_a_key_for_a_crash() {
     assert_eq!(store.count_for_test(left).await.unwrap(), 1);
 }
 
+/// It came with an earlier version of the program, which left them as they were.
+#[tokio::test]
+async fn data_put_aside_wait_for_the_password_and_get_it() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.inner.folders.spare(id).unwrap();
+    // This one has not been there when it got its password.
+    let there = seals.inner.folders.forgotten(id).next().unwrap().path(id);
+    let elsewhere = desk.dir.path().join("elsewhere");
+    std::fs::rename(&there, &elsewhere).unwrap();
+    seals.give(id, &lock, nobody()).await.unwrap();
+    std::fs::rename(&elsewhere, &there).unwrap();
+    seals.inner.store.clone().close().await.unwrap();
+
+    let seals = desk.start().await;
+    assert_eq!(seals.left_waiting().await, [id]);
+    unlock(&seals, id).await;
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert!(!there.exists() && !seals.inner.folders.lies_open(id));
+    assert!(!seals.close(id, nobody()).await.unwrap());
+    let key = seals.inner.store.seals().key(id).unwrap();
+    let there = seals.inner.folders.forgotten(id).next().unwrap();
+    files::unpack(&there, id, 1, &key.key, 0, &mut |_, _| true).unwrap();
+    let cookies = std::fs::read(there.path(id).join("cookies"));
+    assert_eq!(cookies.unwrap(), b"cookies");
+}
+
 /// It was held when the opening was given up.
 #[tokio::test]
 async fn half_an_opening_is_found_and_taken_away() {

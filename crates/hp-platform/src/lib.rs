@@ -18,6 +18,7 @@ pub mod net;
 pub mod os;
 pub mod paths;
 pub mod pipe;
+pub mod private;
 pub mod process;
 pub mod sync;
 pub mod sys;

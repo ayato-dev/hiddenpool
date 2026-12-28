@@ -565,7 +565,7 @@ impl SealsRepo {
                     .prepare_cached("SELECT at_home FROM profile_seal WHERE profile_id = ?1")?
                     .query_row([id.to_string()], |row| row.get(0))?;
                 if let Some(here) = at_home {
-                    hidden.card = transfer::at_home_at_last(hidden.card, &here)?;
+                    hidden = transfer::at_home_at_last(hidden, &here)?;
                 }
                 hide_with(conn, &key, id, &hidden)?;
                 conn.prepare_cached(
@@ -651,7 +651,8 @@ impl SealsRepo {
                 .execute([id.to_string()])?;
                 Ok(())
             })
-            .await
+            .await?;
+        self.store.wipe_journal().await
     }
 
     /// The new archive counts from now on, and the old one no more.
@@ -673,7 +674,8 @@ impl SealsRepo {
                 ))?;
                 Ok(())
             })
-            .await
+            .await?;
+        self.store.wipe_journal().await
     }
 
     /// Gives the profile this key: the first one, or another in the place of the one it had.
@@ -717,7 +719,7 @@ impl SealsRepo {
             })
             .await?;
         self.lock(id);
-        Ok(())
+        self.store.wipe_journal().await
     }
 }
 

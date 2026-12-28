@@ -433,26 +433,88 @@ async fn the_key_of_open_data_is_kept_until_they_are_sealed() {
     assert!(left().await.is_none());
 }
 
+const FILES: [&str; 2] = ["hiddenpool.db", "hiddenpool.db-wal"];
+
+/// With it and the account of the person the archive opens without its password.
+fn key_left_in(folder: &Path) -> Vec<u8> {
+    let conn = rusqlite::Connection::open(folder.join(FILES[0])).unwrap();
+    let sql = "SELECT left_key FROM profile_seal";
+    conn.query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+fn has_key(folder: &Path, key: &[u8]) -> bool {
+    let contents = FILES.map(|name| std::fs::read(folder.join(name)).unwrap());
+    let is_in = |content: &Vec<u8>| content.windows(key.len()).any(|part| part == key);
+    contents.iter().any(is_in)
+}
+
+/// Until this one is gone the journal stays as it is.
+fn reader(folder: &Path) -> rusqlite::Connection {
+    let conn = rusqlite::Connection::open(folder.join(FILES[0])).unwrap();
+    let read = "BEGIN; SELECT COUNT(*) FROM profile;";
+    conn.execute_batch(read).unwrap();
+    conn
+}
+
+/// It ends when the writer is done with whatever it was told before.
+async fn rename(store: &Store, id: ProfileId) {
+    let other = patch(id, json!({ "name": "Other" }));
+    store.profiles().update(other).await.unwrap();
+}
+
+#[tokio::test]
+async fn no_file_of_the_database_has_the_key_of_a_profile_that_is_sealed_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await;
+    let vault = Vault::new(store.clone(), Arc::new(MemoryKeychain::default()), "0123");
+    let vault = vault.key().await.unwrap();
+    let id = create(&store).await.id;
+    seal(&store, id).await;
+    let seals = store.seals();
+
+    for end in ["sealed", "stays sealed", "has no password any more"] {
+        seals.opens(id, Some(Arc::clone(&vault))).await.unwrap();
+        let key = key_left_in(dir.path());
+        assert!(has_key(dir.path(), &key));
+        let ended = match end {
+            "sealed" => seals.sealed(id, WRITTEN).await,
+            "stays sealed" => seals.stays_sealed(id).await,
+            _ => seals.take_key(id).await,
+        };
+        ended.unwrap();
+        rename(&store, id).await;
+        assert!(!has_key(dir.path(), &key), "{end}");
+    }
+
+    seal(&store, id).await;
+    seals.opens(id, Some(vault)).await.unwrap();
+    let key = key_left_in(dir.path());
+    // The program ends before the journal is empty.
+    let _reader = reader(dir.path());
+    seals.stays_sealed(id).await.unwrap();
+    rename(&store, id).await;
+    let next = tempfile::tempdir().unwrap();
+    for name in FILES {
+        std::fs::copy(dir.path().join(name), next.path().join(name)).unwrap();
+    }
+    assert!(has_key(next.path(), &key));
+    let store = open(next.path()).await;
+    rename(&store, id).await;
+    assert!(!has_key(next.path(), &key));
+}
+
 /// What a page held before its last change is in the journal until that is emptied.
 #[tokio::test]
 async fn a_journal_somebody_reads_is_emptied_later() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path()).await;
     let card = create(&store).await;
-    let reader = rusqlite::Connection::open(dir.path().join("hiddenpool.db")).unwrap();
-    let read = "BEGIN; SELECT COUNT(*) FROM profile;";
-    reader.execute_batch(read).unwrap();
+    let reader = reader(dir.path());
     seal(&store, card.id).await;
-    // This one waits until the journal has been given up for now.
-    let other = json!({ "name": "Other" });
-    store
-        .profiles()
-        .update(patch(card.id, other))
-        .await
-        .unwrap();
+    rename(&store, card.id).await;
     drop(reader);
 
-    let journal = dir.path().join("hiddenpool.db-wal");
+    let journal = dir.path().join(FILES[1]);
     assert!(journal.metadata().unwrap().len() > 0);
     // Half a minute without writes, twice.
     tokio::time::pause();

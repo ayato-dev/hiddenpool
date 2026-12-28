@@ -10,7 +10,7 @@ mod store;
 mod vault;
 mod writer;
 
-pub use backup::{copies, is_copy, want_back};
+pub use backup::{copies, is_copy, latest_whole, want_back};
 pub use error::StoreError;
 pub use migrations::{LATEST_SCHEMA, migrations};
 pub use open::{APPLICATION_ID, DB_FILE_NAME, database_path, open_database};

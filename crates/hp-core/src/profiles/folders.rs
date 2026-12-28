@@ -92,7 +92,22 @@ impl ProfileFolders {
     /// it as well.
     pub fn lies_open(&self, id: ProfileId) -> bool {
         let data = self.path(id);
-        data.exists() || self.opening(id).exists() || self.thrown(&data).next().is_some()
+        data.exists()
+            || self.opening(id).exists()
+            || self.thrown(&data).next().is_some()
+            || self.forgotten(id).any(|there| there.lies_open(id))
+    }
+
+    /// Where everything lies that was [spared](Self::spare). Each has its places as the profile has
+    /// them here.
+    pub fn forgotten(&self, id: ProfileId) -> impl Iterator<Item = Self> + use<> {
+        let moving = Arc::clone(&self.moving);
+        let entries = std::fs::read_dir(self.root.join(format!("{id}{FORGOTTEN}")));
+        let entries = entries.into_iter().flatten().flatten();
+        entries.map(move |entry| Self {
+            root: entry.path(),
+            moving: Arc::clone(&moving),
+        })
     }
 
     /// Everything of the profile: its place, and where it lies when it is not there.

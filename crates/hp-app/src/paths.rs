@@ -1,21 +1,30 @@
 //! Where the data lives and how to find the running instance.
 
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use hp_platform::PlatformError;
 use hp_platform::instance::{current_user_id, instance_id};
-use hp_platform::paths::{AppMode, RootInputs, canonical_root, resolve_data_root};
+use hp_platform::paths::{AppMode, RootInputs, StartupProblem, canonical_root, resolve_data_root};
 use hp_platform::pipe::pipe_name;
 
 use crate::args::Args;
+use crate::start_error::StartError;
 
 const DATA_DIR_ENV: &str = "HIDDENPOOL_DATA_DIR";
 
 /// The data root of the application: created if needed, in its canonical spelling.
-pub fn resolve_root(args: &Args) -> anyhow::Result<(PathBuf, AppMode)> {
+pub fn resolve_root(args: &Args) -> Result<(PathBuf, AppMode), StartError> {
     let (root, mode) = chosen_root(args)?;
-    Ok((canonical_root(&root, true)?, mode))
+    match canonical_root(&root, true) {
+        Ok(data) => Ok((data, mode)),
+        // It belongs to another account, perhaps one of the computer the disk was in before.
+        Err(PlatformError::Io(e)) if e.kind() == ErrorKind::PermissionDenied => {
+            Err(StartupProblem::NotWritable(root).into())
+        }
+        Err(e) => Err(anyhow::Error::from(e).into()),
+    }
 }
 
 /// The folder with the data for another start of the program, if it would not find them by itself. It
@@ -39,7 +48,7 @@ pub fn resolve_existing_root(args: &Args) -> anyhow::Result<Option<PathBuf>> {
     let (root, _) = chosen_root(args)?;
     match canonical_root(&root, false) {
         Ok(root) => Ok(Some(root)),
-        Err(PlatformError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(PlatformError::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
@@ -92,6 +101,31 @@ pub fn mcp_pipe_name(data_root: &Path) -> Result<String, PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_of_somebody_else_is_told_from_other_troubles() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let theirs = tempfile::tempdir().unwrap();
+        let access = |mode| {
+            let access = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(theirs.path(), access).unwrap();
+        };
+        access(0o000);
+        // The administrator of the computer may do everything.
+        let is_closed = std::fs::read_dir(theirs.path()).is_err();
+        let found = resolve_root(&Args {
+            background: false,
+            data_dir: Some(theirs.path().join("data")),
+            command: None,
+        });
+        access(0o700);
+        let is_told = matches!(
+            found,
+            Err(StartError::Folder(StartupProblem::NotWritable(_)))
+        );
+        assert_eq!(is_told, is_closed);
+    }
 
     /// A Mac starts a program in the root of the disk, wherever this one was started.
     #[test]

@@ -75,8 +75,8 @@ pub struct ProfileExportOutput {
     pub bytes: u64,
     /// Those that were open: their data could not go along.
     pub without_data: Vec<ProfileId>,
-    /// The names of extensions the person has put into Chrome itself. On another computer it does
-    /// not take them.
+    /// The names of extensions that do not go along: on another computer Chrome does not take those
+    /// the person has put into it by hand, and of some the files are gone.
     #[serde(default)]
     pub lost_extensions: Vec<String>,
 }
@@ -153,6 +153,9 @@ pub struct ProfileImport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileImportOutput {
     pub profile_ids: Vec<ProfileId>,
+    /// The names of extensions whose files are not in the file or not as they should be.
+    #[serde(default)]
+    pub lost_extensions: Vec<String>,
 }
 
 request!(

@@ -182,12 +182,10 @@ pub enum Source {
         without: BTreeSet<FilePart>,
     },
     /// The archive of a sealed one.
-    Sealed {
-        id: ProfileId,
-        archive: PathBuf,
-    },
+    Sealed { id: ProfileId, archive: PathBuf },
     Extension {
         id: Uuid,
+        name: String,
         folder: PathBuf,
     },
 }
@@ -231,6 +229,7 @@ impl Source {
                 let names = by_hand(folder, Family::Chromium).unwrap_or_default();
                 names.into_values().collect()
             }
+            Self::Extension { name, folder, .. } if !folder.exists() => vec![name.clone()],
             _ => Vec::new(),
         }
     }
@@ -253,7 +252,7 @@ impl Source {
             Self::Sealed { id, archive } => {
                 into.put_file(&format!("{SEALED}/{id}"), archive, hears)
             }
-            Self::Extension { id, folder } => {
+            Self::Extension { id, folder, .. } => {
                 into.put_folder(&format!("{EXTENSIONS}/{id}"), folder, &|_| false, hears)
             }
         }
@@ -264,18 +263,15 @@ impl Source {
 pub type Hears<'a> = &'a dyn Fn(u64, u64) -> bool;
 
 /// Writes the file and tells its size. On failure nothing stays of it, and what had its name
-/// before is still there.
+/// before is still there. `whole`: what the sources weigh.
 pub fn write(
     path: &Path,
     lock: Option<(Envelope, &DataKey)>,
     about: &About,
     sources: &[Source],
+    whole: u64,
     hears: Hears<'_>,
 ) -> Result<u64, TransferProblem> {
-    let mut whole = 0;
-    for source in sources {
-        whole += source.weigh()?;
-    }
     let folder = path.parent().ok_or(TransferProblem::NoAccess)?;
     make_sure_of_room(folder, whole)?;
     let mut partial = path.as_os_str().to_owned();

@@ -55,7 +55,7 @@ impl StartError {
         }
     }
 
-    /// The copy of the database that could take the place of a broken one.
+    /// The copy of the database that can take the place of a broken one.
     pub fn remedy(&self) -> Option<Remedy> {
         let Self::Database { data, source, .. } = self else {
             return None;
@@ -63,10 +63,9 @@ impl StartError {
         if !matches!(**source, StoreError::Corrupted(_)) {
             return None;
         }
-        let latest = hp_store::copies(data).into_iter().next()?;
         Some(Remedy {
             data: data.clone(),
-            copy: latest,
+            copy: hp_store::latest_whole(data)?,
         })
     }
 

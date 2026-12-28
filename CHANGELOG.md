@@ -61,6 +61,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - In a new profile sites ask for the location as in every browser, and with your permission they get the place of the proxy. Before, they were refused without a question.
 - The language list is the one Chrome or Firefox itself comes with in that language.
 - Macs, iPhones and Pixels in the list have the systems of December 2026. Existing profiles keep theirs until you change it.
+- The data folder is closed to the other accounts of the computer wherever it is. If it has other things in it, only the folders of HiddenPool are closed, and the database stays open. On USB drives and on drives with exFAT or FAT32 everything stays open. The Storage page tells you when other accounts can open the folder.
+- Restoring a backup leaves agents as they are now. Before, an agent you had disconnected could come back with its old key.
 
 ### Fixed
 
@@ -191,6 +193,14 @@ Passwords and data:
 - Closing a profile that could not be encrypted hid the warning about it.
 - An import asked for room for the whole file, even for a single small profile.
 - On Windows, importing profiles failed as a whole when an antivirus was looking at the files just written. HiddenPool waits for it now.
+- After a protected profile was closed, its key stayed in a file of the database until HiddenPool quit. Whoever sat at your account could open the profile without its password.
+- With the data in a folder such as `D:\HiddenPool`, or beside the portable version, other accounts of the computer could read cookies and put files among the browsers.
+- Proxy passwords no longer get lost when the data folder is moved or its drive gets another letter.
+- Older browser data put aside at an import stayed unencrypted when the profile had a password.
+- An imported profile showed the fingerprint check of another computer as its own, and kept a place mismatch somebody else had accepted.
+- Extensions that do not come along with an export or an import are named. They were left out without a word.
+- When the database and its latest backup are both damaged, HiddenPool offers the latest backup that is whole.
+- If two errors come within a second, the crash report keeps both.
 
 Open profiles:
 

@@ -220,13 +220,13 @@ impl RoutesService {
         }
         if !request.dry_run {
             let taken = cards.iter().map(|card| card.name.key()).collect();
-            let mut names = Names::new(request.name_prefix, taken);
+            let mut names = request.name_prefix.map(|name| name.each_numbered(taken));
             let new = to_add.iter().map(|(_, listed)| NewRoute {
                 name: listed
                     .name
                     .as_deref()
                     .and_then(RouteName::shortened)
-                    .or_else(|| names.next()),
+                    .or_else(|| names.as_mut()?.next()),
                 way: listed.way.clone(),
                 password: listed.password.clone(),
             });
@@ -447,34 +447,6 @@ impl Found {
             line: number,
             result,
         });
-    }
-}
-
-/// `prefix 1`, `prefix 2` and so on, past the names that are there.
-struct Names {
-    prefix: Option<RouteName>,
-    taken: HashSet<String>,
-    number: usize,
-}
-
-impl Names {
-    fn new(prefix: Option<RouteName>, taken: HashSet<String>) -> Self {
-        Self {
-            prefix,
-            taken,
-            number: 0,
-        }
-    }
-
-    fn next(&mut self) -> Option<RouteName> {
-        let prefix = self.prefix.as_ref()?;
-        loop {
-            self.number += 1;
-            let name = prefix.numbered(self.number);
-            if !self.taken.contains(&name.key()) {
-                return Some(name);
-            }
-        }
     }
 }
 

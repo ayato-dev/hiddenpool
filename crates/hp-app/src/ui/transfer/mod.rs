@@ -10,7 +10,7 @@ mod tests;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, Window};
+use gpui_kit::{App, AppContext as _, Entity, ParentElement as _, SharedString, Window};
 use hp_domain::command::cookies::{CookieExport, CookieExportOutput};
 use hp_domain::command::{Command, Request};
 use hp_domain::error::CommandError;
@@ -205,8 +205,29 @@ fn show_until<T: 'static>(
     .detach();
 }
 
+/// Tells how the work has ended, the good news first. `lost`: the extensions that have not come
+/// along, and how that is told.
+fn tell_end(
+    mut texts: Vec<SharedString>,
+    (key, lost): (&str, &[String]),
+    show: Option<(SharedString, Callback)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !lost.is_empty() {
+        texts.push(i18n::text_with(key, "names", &lost.join(", "), cx));
+    }
+    // Whatever there is to do about it must not leave by itself.
+    let kind = if texts.len() > 1 {
+        ToastKind::Error
+    } else {
+        ToastKind::Info
+    };
+    toast::show(kind, texts.join(" "), show, window, cx);
+}
+
 /// The button of a toast that shows a file in its folder.
-pub fn show_file(path: &Path, cx: &App) -> (gpui_kit::SharedString, Callback) {
+pub fn show_file(path: &Path, cx: &App) -> (SharedString, Callback) {
     let path: PathBuf = path.to_path_buf();
     let run: Callback = Rc::new(move |_, cx| cx.reveal_path(&path));
     (i18n::text("transfer.show_file", cx), run)

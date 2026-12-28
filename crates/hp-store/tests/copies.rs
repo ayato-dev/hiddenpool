@@ -18,9 +18,10 @@ use hp_domain::backup::CopyKind;
 use hp_domain::identity::ReplaceReason;
 use hp_domain::profile::{AgentName, ProfileCard, RouteName};
 use hp_domain::route::{Line, Password, Protocol, Way, parse_line};
-use hp_domain::{Clock, ProfileId};
+use hp_domain::settings::Settings;
+use hp_domain::{AgentId, Clock, ProfileId};
 use hp_platform::test_support::MemoryKeychain;
-use hp_store::{KeyMark, NewRoute, Store, Vault, copies, want_back};
+use hp_store::{KeyMark, NewRoute, Store, Vault, copies, latest_whole, want_back};
 use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
@@ -109,19 +110,27 @@ async fn until(wanted: impl Fn() -> bool) {
     }
 }
 
+fn key(byte: u8) -> KeyMark {
+    KeyMark {
+        hash: [byte; 32],
+        hint: "abcd".to_owned(),
+    }
+}
+
+async fn agent(store: &Store, name: &str, byte: u8) -> AgentId {
+    let (agents, name) = (store.agents(), AgentName::new(name).unwrap());
+    let agent = agents.create(name, Rights::default(), key(byte)).await;
+    agent.unwrap().id
+}
+
 async fn agent_was_here(store: &Store, id: ProfileId) {
     let agents = store.agents();
-    let key = KeyMark {
-        hash: [1; 32],
-        hint: "abcd".to_owned(),
-    };
-    let name = AgentName::new("Helper").unwrap();
-    let agent = agents.create(name, Rights::default(), key).await.unwrap();
+    let agent = agent(store, "Helper", 1).await;
     let entry = JournalEntry {
         id: 0,
         at: NOW,
-        agent_id: Some(agent.id),
-        agent: agent.name.to_string(),
+        agent_id: Some(agent),
+        agent: "Helper".to_owned(),
         command: "page_click".to_owned(),
         profile_ids: vec![id],
         site: Some("https://shop.example".to_owned()),
@@ -169,6 +178,45 @@ async fn a_password_that_was_taken_away_does_not_come_back_with_a_copy() {
     assert_eq!((now.seal, &now.note), (None, &card.note));
     assert_eq!(store.identities().get(card.id).await.unwrap().0, own);
     assert!(store.profiles().get(other).await.unwrap().is_locked());
+}
+
+/// The person has disconnected one because its key got out.
+#[tokio::test]
+async fn agents_may_do_after_a_copy_what_they_might_before() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    let known = create(&store, "Shop").await.id;
+    let gone = agent(&store, "Gone", 1).await;
+    let renewed = agent(&store, "Renewed", 2).await;
+    let is_open = |mcp_enabled| Settings {
+        mcp_enabled,
+        ..Settings::default()
+    };
+    store.settings().put(&is_open(true)).await.unwrap();
+    desk.copy(&store, CopyKind::Daily).await;
+
+    let agents = store.agents();
+    agents.delete(gone).await.unwrap();
+    agents.renew(renewed, key(3)).await.unwrap();
+    let new = agent(&store, "New", 4).await;
+    let unknown = create(&store, "Later").await.id;
+    let both = Some(vec![known, unknown]);
+    let allow = agents.allow(new, "page_click".to_owned(), both);
+    allow.await.unwrap();
+    store.settings().put(&is_open(false)).await.unwrap();
+
+    let store = desk.go_back(store, CopyKind::Daily).await;
+    let agents = store.agents();
+    let mut found = Vec::new();
+    for byte in 1..=4 {
+        let agent = agents.with_key([byte; 32]).await.unwrap();
+        found.push(agent.map(|agent| agent.id));
+    }
+    assert_eq!(found, [None, None, Some(renewed), Some(new)]);
+    let allowed = agents.get(new).await.unwrap().allowed;
+    let allowed: Vec<_> = allowed.iter().map(|one| one.profile_id).collect();
+    assert_eq!(allowed, [Some(known)]);
+    assert!(!store.settings().get().await.unwrap().mcp_enabled);
 }
 
 /// The copy knows neither of these proxies, nor the password of one of them.
@@ -352,6 +400,30 @@ async fn a_copy_that_cannot_come_back_changes_nothing_and_is_told() {
     assert!(!desk.dir.path().join("hiddenpool.db.new").exists());
     store.close().await.unwrap();
     assert!(!desk.start().await.is_as_before(), "it is told once");
+}
+
+/// Whoever cannot start the program cannot choose another one either.
+#[tokio::test]
+async fn the_latest_copy_that_can_come_back_is_offered() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    for day in 0..4 {
+        desk.it_is(NOW + day * DAY);
+        desk.copy(&store, CopyKind::Daily).await;
+    }
+    store.close().await.unwrap();
+    let [empty, broken, newer, whole] = &desk.files()[..] else {
+        panic!("not four copies")
+    };
+    std::fs::write(empty, "").unwrap();
+    std::fs::write(broken, "no database at all").unwrap();
+    let conn = Connection::open(newer).unwrap();
+    conn.pragma_update(None, "user_version", 9999).unwrap();
+    drop(conn);
+    let offered = || latest_whole(desk.dir.path()).map(|copy| copy.created_at);
+    assert_eq!(offered(), Some(NOW));
+    std::fs::write(whole, "").unwrap();
+    assert_eq!(offered(), None);
 }
 
 #[tokio::test]

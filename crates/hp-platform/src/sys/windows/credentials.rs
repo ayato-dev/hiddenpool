@@ -3,8 +3,8 @@
 
 use ::windows::Win32::Foundation::ERROR_NOT_FOUND;
 use ::windows::Win32::Security::Credentials::{
-    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
-    CredWriteW,
+    CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW,
+    CredFree, CredReadW, CredWriteW,
 };
 use ::windows::core::{PCWSTR, PWSTR};
 use hp_domain::Secret;
@@ -65,6 +65,35 @@ pub fn write(name: &str, secret: &Secret<Vec<u8>>) -> Result<(), PlatformError> 
     unsafe { CredWriteW(&raw const credential, 0) }.map_err(|e| os_error("CredWriteW", &e))
 }
 
+pub fn names(beginning: &str) -> Result<Vec<String>, PlatformError> {
+    let filter = wide(&format!("{beginning}*"));
+    let (mut count, mut found) = (0, std::ptr::null_mut());
+    // SAFETY: the filter is NUL-terminated, and both places for the answer are writable.
+    let listed = unsafe {
+        CredEnumerateW(
+            PCWSTR(filter.as_ptr()),
+            None,
+            &raw mut count,
+            &raw mut found,
+        )
+    };
+    match listed {
+        Ok(()) => {}
+        Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(Vec::new()),
+        Err(e) => return Err(os_error("CredEnumerateW", &e)),
+    }
+    // SAFETY: the call succeeded, so `found` points to `count` credentials, each with a
+    // NUL-terminated name. All of them live until `CredFree`, and the names are copied before it.
+    let names = unsafe {
+        let credentials = std::slice::from_raw_parts(found, count as usize);
+        let names = credentials.iter().map(|one| (**one).TargetName.to_string());
+        let names: Vec<_> = names.filter_map(Result::ok).collect();
+        CredFree(found.cast());
+        names
+    };
+    Ok(names)
+}
+
 pub fn remove(name: &str) -> Result<(), PlatformError> {
     let name = wide(name);
     // SAFETY: the name is NUL-terminated.
@@ -86,7 +115,9 @@ mod tests {
             write(&name, &Secret::new(bytes.clone())).unwrap();
             assert_eq!(*read(&name).unwrap().unwrap().expose(), bytes);
         }
+        assert_eq!(names(&name[..name.len() - 1]).unwrap(), [&*name]);
         remove(&name).unwrap();
+        assert_eq!(names(&name).unwrap(), [] as [&str; 0]);
         assert!(read(&name).unwrap().is_none());
         remove(&name).unwrap();
     }

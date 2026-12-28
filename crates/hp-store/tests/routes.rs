@@ -17,7 +17,9 @@ use hp_domain::subscription::Usage;
 use hp_domain::{RouteId, SubscriptionId, SystemClock};
 use hp_platform::keychain::Keychain;
 use hp_platform::test_support::MemoryKeychain;
-use hp_store::{Fetched, NewRoute, RouteEdit, Store, StoreError, Vault, copies, want_back};
+use hp_store::{
+    Fetched, NewRoute, RouteEdit, Store, StoreError, Vault, copies, forget_key, want_back,
+};
 use tempfile::TempDir;
 
 struct Setup {
@@ -223,6 +225,39 @@ async fn without_the_key_the_passwords_are_asked_for_again() {
     assert_eq!(card.password, PasswordState::Set);
     let hops = store.routes().full_way(card.id, Some(key)).await.unwrap();
     assert_eq!(hops.proxies()[0].password.expose(), "again");
+}
+
+/// The portable version is carried about, and a drive gets another letter.
+#[tokio::test]
+async fn the_passwords_open_wherever_the_folder_goes() {
+    let Setup {
+        dir: _dir,
+        store,
+        vault,
+        keychain,
+    } = setup().await;
+    let key = vault.key().await.unwrap();
+    let route = vec![new("a:b@1.1.1.1:80")];
+    let added = store.routes().add(route, Some(key)).await.unwrap();
+    let entry = |place: &str| format!("HiddenPool vault-dek-{place}-v1");
+    // Somebody else's data were there before.
+    let foreign = hp_domain::Secret::new(vec![7; 32]);
+    let taken = entry("taken");
+    keychain.write(&taken, &foreign).unwrap();
+    for place in ["free", "taken"] {
+        let vault = Vault::new(store.clone(), keychain.clone(), place);
+        assert_eq!(vault.state().await.unwrap(), KeyState::Known, "{place}");
+        let key = vault.key().await.unwrap();
+        let way = store.routes().full_way(added[0].id, Some(key)).await;
+        assert_eq!(way.unwrap().proxies()[0].password.expose(), "b");
+    }
+    let kept = keychain.read(&taken).unwrap().unwrap();
+    assert_eq!(kept.expose(), foreign.expose());
+
+    // The folder was copied, and the first one goes with its key.
+    forget_key(&*keychain, "0123456789abcdef").unwrap();
+    let vault = Vault::new(store, keychain, "free");
+    assert_eq!(vault.state().await.unwrap(), KeyState::Known);
 }
 
 /// Whoever takes a locked keychain for a lost key deletes all the passwords.

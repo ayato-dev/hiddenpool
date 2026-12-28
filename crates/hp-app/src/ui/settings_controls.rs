@@ -201,6 +201,7 @@ pub fn button(
 pub fn folder_row(
     title: SharedString,
     path: &Path,
+    problem: Option<Note>,
     size: Option<SharedString>,
     cx: &App,
 ) -> AnyElement {
@@ -208,7 +209,7 @@ pub fn folder_row(
     let id = SharedString::from(format!("open-{shown}"));
     let path = path.to_path_buf();
     SettingRow::new(Icon::Folder, Tone::Peach, title)
-        .note(Some(Note::Data(shown.into())))
+        .note(problem.or(Some(Note::Data(shown.into()))))
         .children(size.map(|size| {
             div()
                 .flex_none()

@@ -14,7 +14,8 @@ use objc2_security::{
     SecACL, SecAccess, SecItemAdd, SecItemCopyMatching, SecItemDelete, SecItemUpdate, SecKeychain,
     SecKeychainPromptSelector, errSecDuplicateItem, errSecItemNotFound, errSecSuccess,
     kSecACLAuthorizationDecrypt, kSecAttrAccess, kSecAttrAccount, kSecAttrService, kSecClass,
-    kSecClassGenericPassword, kSecMatchSearchList, kSecReturnData, kSecUseKeychain, kSecValueData,
+    kSecClassGenericPassword, kSecMatchLimit, kSecMatchLimitAll, kSecMatchSearchList,
+    kSecReturnAttributes, kSecReturnData, kSecUseKeychain, kSecValueData,
 };
 
 use crate::PlatformError;
@@ -23,6 +24,8 @@ use crate::PlatformError;
 const OWNER: &str = "HiddenPool";
 
 type Query<'a> = Vec<(&'static CFString, &'a CFType)>;
+/// What tells some entries from the others.
+type Mark<'a> = (&'static CFString, &'a str);
 
 /// `None`: the keychain of the person. Tests have one of their own.
 struct Place(Option<CFRetained<SecKeychain>>);
@@ -37,16 +40,54 @@ pub fn write(name: &str, secret: &Secret<Vec<u8>>) -> Result<(), PlatformError> 
     OF_THE_PERSON.write(name, secret)
 }
 
+pub fn names(beginning: &str) -> Result<Vec<String>, PlatformError> {
+    OF_THE_PERSON.names(beginning)
+}
+
 pub fn remove(name: &str) -> Result<(), PlatformError> {
     OF_THE_PERSON.remove(name)
 }
 
 impl Place {
     fn read(&self, name: &str) -> Result<Option<Secret<Vec<u8>>>, PlatformError> {
-        let mut found: *const CFType = ptr::null();
-        let answer = self.about(name, |mut query| {
+        // SAFETY: a constant of the system.
+        let wanted = vec![(unsafe { kSecReturnData }, CFBoolean::new(true).as_ref())];
+        let found = self.find(named(name), wanted)?;
+        let found = found.and_then(|found| found.downcast::<CFData>().ok());
+        Ok(found.map(|bytes| Secret::new(bytes.to_vec())))
+    }
+
+    fn names(&self, beginning: &str) -> Result<Vec<String>, PlatformError> {
+        // SAFETY: constants of the system.
+        let (account, wanted) = unsafe {
+            let all = (kSecMatchLimit, kSecMatchLimitAll.as_ref());
+            let told = (kSecReturnAttributes, CFBoolean::new(true).as_ref());
+            (kSecAttrAccount, vec![all, told])
+        };
+        let found = self.find((account, OWNER), wanted)?;
+        let Some(entries) = found.and_then(|found| found.downcast::<CFArray>().ok()) else {
+            return Ok(Vec::new());
+        };
+        // SAFETY: the answer is documented as a list of these when several entries are wanted.
+        let entries: CFRetained<CFArray<CFDictionary<CFString, CFType>>> =
+            unsafe { CFRetained::cast_unchecked(entries) };
+        let names = entries.iter().filter_map(|entry| {
             // SAFETY: a constant of the system.
-            query.push((unsafe { kSecReturnData }, CFBoolean::new(true)));
+            let name = entry.get(unsafe { kSecAttrService })?;
+            Some(name.downcast::<CFString>().ok()?.to_string())
+        });
+        Ok(names.filter(|name| name.starts_with(beginning)).collect())
+    }
+
+    /// What is `wanted` of the entries with this mark. `None`: there are none.
+    fn find(
+        &self,
+        mark: Mark<'_>,
+        wanted: Query<'static>,
+    ) -> Result<Option<CFRetained<CFType>>, PlatformError> {
+        let mut found: *const CFType = ptr::null();
+        let answer = self.about(mark, |mut query| {
+            query.extend(wanted);
             // SAFETY: the query has the kinds of values its keys ask for; `found` is writable.
             unsafe { SecItemCopyMatching(dictionary(&query).as_opaque(), &raw mut found) }
         });
@@ -54,11 +95,9 @@ impl Place {
             return Ok(None);
         }
         done("SecItemCopyMatching", answer)?;
-        let found = NonNull::new(found.cast_mut())
-            // SAFETY: the call has handed over an object that is ours to release.
-            .map(|found| unsafe { CFRetained::from_raw(found) })
-            .and_then(|found| found.downcast::<CFData>().ok());
-        Ok(found.map(|bytes| Secret::new(bytes.to_vec())))
+        let found = NonNull::new(found.cast_mut());
+        // SAFETY: the call has handed over an object that is ours to release.
+        Ok(found.map(|found| unsafe { CFRetained::from_raw(found) }))
     }
 
     fn write(&self, name: &str, secret: &Secret<Vec<u8>>) -> Result<(), PlatformError> {
@@ -67,9 +106,9 @@ impl Place {
         let value: (&CFString, &CFType) = (unsafe { kSecValueData }, &bytes);
         let access = open_to_every_program()?;
         let added = {
-            let service = CFString::from_str(name);
-            let account = CFString::from_static_str(OWNER);
-            let mut entry = entry(&service);
+            let (key, name) = named(name);
+            let (name, account) = (CFString::from_str(name), CFString::from_static_str(OWNER));
+            let mut entry = entry(key, &name);
             // SAFETY: constants of the system.
             entry.extend(unsafe {
                 [
@@ -88,7 +127,7 @@ impl Place {
         if added != errSecDuplicateItem {
             return done("SecItemAdd", added);
         }
-        let changed = self.about(name, |query| {
+        let changed = self.about(named(name), |query| {
             // SAFETY: both have the kinds of values their keys ask for.
             unsafe {
                 SecItemUpdate(
@@ -102,7 +141,7 @@ impl Place {
 
     fn remove(&self, name: &str) -> Result<(), PlatformError> {
         // SAFETY: the query has the kinds of values its keys ask for.
-        let removed = self.about(name, |query| unsafe {
+        let removed = self.about(named(name), |query| unsafe {
             SecItemDelete(dictionary(&query).as_opaque())
         });
         if removed == errSecItemNotFound {
@@ -111,10 +150,10 @@ impl Place {
         done("SecItemDelete", removed)
     }
 
-    /// Hands over what finds the entry with this name.
-    fn about<T>(&self, name: &str, act: impl FnOnce(Query<'_>) -> T) -> T {
-        let service = CFString::from_str(name);
-        let mut query = entry(&service);
+    /// Hands over what finds the entries with this mark.
+    fn about<T>(&self, (key, value): Mark<'_>, act: impl FnOnce(Query<'_>) -> T) -> T {
+        let value = CFString::from_str(value);
+        let mut query = entry(key, &value);
         let list = self
             .0
             .as_ref()
@@ -127,14 +166,15 @@ impl Place {
     }
 }
 
-fn entry(service: &CFString) -> Query<'_> {
+fn named(name: &str) -> Mark<'_> {
+    // SAFETY: a constant of the system.
+    (unsafe { kSecAttrService }, name)
+}
+
+fn entry<'a>(key: &'static CFString, value: &'a CFString) -> Query<'a> {
     // SAFETY: constants of the system.
-    unsafe {
-        vec![
-            (kSecClass, kSecClassGenericPassword.as_ref()),
-            (kSecAttrService, service.as_ref()),
-        ]
-    }
+    let class = unsafe { (kSecClass, kSecClassGenericPassword.as_ref()) };
+    vec![class, (key, value.as_ref())]
 }
 
 fn dictionary(entries: &[(&CFString, &CFType)]) -> CFRetained<CFDictionary<CFString, CFType>> {
@@ -225,8 +265,11 @@ mod tests {
             assert_eq!(*place.read(name).unwrap().unwrap().expose(), bytes);
         }
         assert!(place.read("HiddenPool test 2").unwrap().is_none());
+        place.write("Other", &Secret::new(vec![1])).unwrap();
+        assert_eq!(place.names("HiddenPool").unwrap(), [name]);
         place.remove(name).unwrap();
         assert!(place.read(name).unwrap().is_none());
+        assert_eq!(place.names("HiddenPool").unwrap(), [] as [&str; 0]);
         place.remove(name).unwrap();
     }
 }

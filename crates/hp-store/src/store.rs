@@ -102,6 +102,7 @@ impl Store {
         tokio::spawn(hide_in_copies(asked, Arc::downgrade(&store.inner)));
         // The last run may not have got that far.
         store.hide_in_copies();
+        store.wipe_journal().await?;
         Ok(store)
     }
 

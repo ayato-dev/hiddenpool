@@ -6,15 +6,27 @@
 )]
 
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+pub use crate::sys::system::access::open_to_everybody;
 pub use crate::sys::system::fake_window::show_until_closed;
 pub use crate::sys::system::process::own_channel;
 
 const POLL: Duration = Duration::from_millis(20);
+
+/// Where new folders are not closed to the other accounts of this computer by one above them, once
+/// they are open themselves.
+#[must_use]
+pub fn shared_place() -> PathBuf {
+    if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        "/tmp".into()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct RunOutput {
@@ -218,6 +230,12 @@ impl crate::keychain::Keychain for MemoryKeychain {
         self.entries()
             .insert(name.to_owned(), secret.expose().clone());
         Ok(())
+    }
+
+    fn names(&self, beginning: &str) -> Result<Vec<String>, crate::PlatformError> {
+        let mut names: Vec<_> = self.entries().keys().cloned().collect();
+        names.retain(|name| name.starts_with(beginning));
+        Ok(names)
     }
 
     fn remove(&self, name: &str) -> Result<(), crate::PlatformError> {

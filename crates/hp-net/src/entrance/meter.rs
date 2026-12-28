@@ -3,7 +3,7 @@
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -14,42 +14,19 @@ use tokio::time::sleep;
 /// So many times longer than for its last word somebody waits for a site to take what is there.
 const PATIENCE_WITH_A_STUCK_SITE: u32 = 5;
 
-/// What went through an entrance since it opened, and what is open now.
+/// What went through an entrance since it opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Counts {
     /// Bytes from the browser to sites.
     pub up: u64,
     /// Bytes from sites to the browser.
     pub down: u64,
-    pub connections: u32,
-    pub associations: u32,
-    /// Requests over the limits.
-    pub turned_away: u64,
 }
 
 #[derive(Debug, Default)]
 pub struct Meter {
     up: AtomicU64,
     down: AtomicU64,
-    connections: AtomicU32,
-    associations: AtomicU32,
-    turned_away: AtomicU64,
-}
-
-/// Counts something open until dropped.
-pub struct Open<'a>(&'a AtomicU32);
-
-impl<'a> Open<'a> {
-    fn new(count: &'a AtomicU32) -> Self {
-        count.fetch_add(1, Ordering::Relaxed);
-        Self(count)
-    }
-}
-
-impl Drop for Open<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 impl Meter {
@@ -57,22 +34,7 @@ impl Meter {
         Counts {
             up: self.up.load(Ordering::Relaxed),
             down: self.down.load(Ordering::Relaxed),
-            connections: self.connections.load(Ordering::Relaxed),
-            associations: self.associations.load(Ordering::Relaxed),
-            turned_away: self.turned_away.load(Ordering::Relaxed),
         }
-    }
-
-    pub fn connection(&self) -> Open<'_> {
-        Open::new(&self.connections)
-    }
-
-    pub fn association(&self) -> Open<'_> {
-        Open::new(&self.associations)
-    }
-
-    pub fn turn_away(&self) {
-        self.turned_away.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn up(&self, bytes: usize) {

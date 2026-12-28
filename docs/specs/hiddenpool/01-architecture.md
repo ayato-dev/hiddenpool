@@ -980,7 +980,7 @@ pub enum CoreEvent {
 | `route.state` | `{ state: "starting" \| "ready" \| "degraded" \| "failed", reason? }` |
 | `listener.state` | `{ listener_id, state: "open" \| "closed", reason? }` |
 | `holder.exited` | `{ listener_id, pid }` |
-| `stats.tick` | `{ listeners: [{ listener_id, up_bytes, down_bytes, active_conns, udp_assocs, rejected }] }` (накопленные с открытия; `rejected` — отказы по лимитам спецификации 03 §2.9) |
+| `stats.tick` | `{ listeners: [{ listener_id, up_bytes, down_bytes }] }` (накопленные с открытия) |
 | `route.problem` | `{ code, detail }`: ошибка уровня маршрута (отказ авторизации, сайдкар упал), не чаще раза в 10 с на один код (спецификация 03) |
 | `route.exit_changed` | `{ old: {v4, v6}, new: {v4, v6} }`: периодическая сверка выхода увидела новый IP (спецификация 03 §8.6) |
 

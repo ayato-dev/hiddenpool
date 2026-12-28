@@ -225,7 +225,9 @@ async fn datagrams_go_through_the_proxies_that_carry_them() {
         let spy = Spy::default();
         spy.names("proxy.test", &[server.ip()]);
         let hop = named_hop(kind, "proxy.test", server.port(), login, password);
-        let entrance = entrance(&through(&spy, vec![hop]));
+        let mut limits = limits();
+        limits.associations = 2;
+        let entrance = entrance_with(&through(&spy, vec![hop]), limits);
         let radio = Radio::open(&entrance).await.unwrap();
         for text in [&b"one"[..], b"two", &[7; 1200]] {
             radio.send(SITE, text).await;
@@ -251,15 +253,19 @@ async fn datagrams_go_through_the_proxies_that_carry_them() {
             "{kind:?}"
         );
 
-        assert_eq!(entrance.counts().associations, 2, "{kind:?}");
         assert_eq!(
             (entrance.counts().up, entrance.counts().down),
             (1206, 1206),
             "{kind:?}"
         );
+        // Both end with their connections, and there is room for two others.
+        assert_eq!(Radio::open(&entrance).await.err(), Some(1), "{kind:?}");
         stranger.control.shutdown().await.unwrap();
         drop(radio);
-        settle(|| entrance.counts().associations == 0).await;
+        let _others = [
+            as_soon_as_possible(|| Radio::open(&entrance)).await,
+            as_soon_as_possible(|| Radio::open(&entrance)).await,
+        ];
     }
 }
 
@@ -414,20 +420,8 @@ async fn two_profiles_on_one_way_do_not_mix() {
     let mut one = browse(&first, SITE, 80).await.unwrap();
     let mut two = browse(&second, SITE, 80).await.unwrap();
     talk(&mut one, b"hello").await;
-    let counts = Counts {
-        up: 5,
-        down: 5,
-        connections: 1,
-        ..Counts::default()
-    };
-    assert_eq!(first.counts(), counts);
-    assert_eq!(
-        second.counts(),
-        Counts {
-            connections: 1,
-            ..Counts::default()
-        }
-    );
+    assert_eq!(first.counts(), Counts { up: 5, down: 5 });
+    assert_eq!(second.counts(), Counts::default());
 
     let port = first.port();
     drop(first);
@@ -454,15 +448,10 @@ async fn an_entrance_holds_only_so_much() {
     assert_eq!(browse(&entrance, SITE, 80).await.unwrap_err(), 1);
     let radio = Radio::open(&entrance).await.unwrap();
     assert_eq!(Radio::open(&entrance).await.err(), Some(1));
-    assert_eq!(entrance.counts().turned_away, 2);
 
     drop((held, radio));
-    settle(|| entrance.counts().connections == 0).await;
-    talk(
-        &mut browse(&entrance, SITE, 80).await.unwrap(),
-        b"room again",
-    )
-    .await;
+    let mut site = as_soon_as_possible(|| browse(&entrance, SITE, 80)).await;
+    talk(&mut site, b"room again").await;
 }
 
 #[tokio::test]
@@ -481,7 +470,6 @@ async fn everybody_who_comes_in_takes_room() {
     let entrance = room_for_one();
     let _radio = Radio::open(&entrance).await.unwrap();
     assert!(is_shown_out(&entrance).await);
-    assert_eq!(entrance.counts().turned_away, 1);
 }
 
 /// Whether the next one who comes hears nothing but the end.
@@ -500,6 +488,20 @@ async fn knock(entrance: &Entrance) -> TcpStream {
 fn closed_port() -> SocketAddr {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.local_addr().unwrap()
+}
+
+/// Until there is room for it.
+async fn as_soon_as_possible<T>(open: impl AsyncFn() -> Result<T, u8>) -> T {
+    let opened = async {
+        loop {
+            match open().await {
+                Ok(opened) => return opened,
+                Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    };
+    let opened = timeout(Duration::from_secs(5), opened).await;
+    opened.expect("there is no room")
 }
 
 async fn settle(done: impl Fn() -> bool) {

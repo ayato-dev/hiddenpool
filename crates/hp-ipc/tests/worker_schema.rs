@@ -80,9 +80,6 @@ fn messages_keep_their_form() {
         holder: Some(holder),
         up_bytes: 1,
         down_bytes: 2,
-        active_conns: 3,
-        udp_assocs: 4,
-        rejected: 5,
         is_shut: true,
         trouble: Some(HopProblem {
             hop: 1,
@@ -95,8 +92,7 @@ fn messages_keep_their_form() {
         },
         &json!({ "listeners": [{
             "listener_id": id, "port": 5, "holder": { "pid": 1, "created": 2 },
-            "up_bytes": 1, "down_bytes": 2, "active_conns": 3, "udp_assocs": 4, "rejected": 5,
-            "is_shut": true,
+            "up_bytes": 1, "down_bytes": 2, "is_shut": true,
             "trouble": { "hop": 1, "problem": "rejected" }
         }] }),
     );

@@ -182,6 +182,9 @@ async fn an_entrance_opens_counts_and_closes() {
     let name = u8::try_from(SITE.len()).unwrap();
     let request = [&[5, 1, 0, 3, name], SITE.as_bytes(), &[0, 80]].concat();
     let (mut stream, _) = ask(port, &request).await.unwrap();
+    // A connection without a byte is no news.
+    let silence = timeout(Duration::from_millis(1500), app.told.recv()).await;
+    assert!(silence.is_err(), "{silence:?}");
     talk(&mut stream, b"hello").await;
     let news = timeout(SOON, app.told.recv()).await.unwrap().unwrap();
     assert_eq!(news.method, STATS_TICK);
@@ -190,10 +193,7 @@ async fn an_entrance_opens_counts_and_closes() {
         (state.listener_id, state.port, state.holder),
         (id, port, None)
     );
-    assert_eq!(
-        (state.up_bytes, state.down_bytes, state.active_conns),
-        (5, 5, 1)
-    );
+    assert_eq!((state.up_bytes, state.down_bytes), (5, 5));
 
     let shut = |id: Uuid| json!({ "listener_id": id, "is_shut": true });
     app.call(LISTENER_SHUT, shut(id)).await.unwrap();

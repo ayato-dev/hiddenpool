@@ -15,7 +15,7 @@ mod ready;
 mod sealed;
 mod windows;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -32,6 +32,7 @@ use hp_domain::session::{
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_platform::PlatformError;
+use hp_platform::held::is_in_use;
 use hp_platform::process::Process;
 use hp_platform::sync::lock;
 use hp_store::{Store, StoreError};
@@ -61,7 +62,7 @@ use windows::Windows;
 
 /// A browser that has not closed after this long is probably asking the person something.
 const CLOSES_IN: Duration = Duration::from_secs(10);
-/// How often somebody looks whether another program has let go of a profile.
+/// How often somebody looks whether another program has let go of the data of a profile.
 const LETS_GO_IN: Duration = Duration::from_secs(15);
 /// Clients of agents break a call off after a minute.
 const LONGEST_WAIT_S: u16 = 60;
@@ -217,6 +218,8 @@ struct Inner {
     slots: OnceCell<Semaphore>,
     entries: Mutex<Entries>,
     checking: Mutex<HashMap<ProfileId, Checking>>,
+    /// Profiles whose data go as soon as another program lets go of them.
+    kept: Mutex<HashSet<ProfileId>>,
     /// Checks of fingerprints go one after another.
     turn: tokio::sync::Mutex<()>,
     /// The program ends, and no profile opens any more.
@@ -238,6 +241,7 @@ impl SessionsService {
                 slots: OnceCell::new(),
                 entries: Mutex::new(HashMap::new()),
                 checking: Mutex::default(),
+                kept: Mutex::default(),
                 turn: tokio::sync::Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 windows: Windows::default(),
@@ -725,6 +729,11 @@ impl SessionsService {
             if ended != Err(LaunchProblem::InUse) {
                 ended = self.erase_disposable(id).await.and(ended);
             }
+            if let Err(LaunchProblem::NotErased | LaunchProblem::NotSealed(SealProblem::Busy)) =
+                ended
+            {
+                self.clear_up_later(id);
+            }
             if self.let_go(id, ended) {
                 self.tell_of_profiles();
             }
@@ -762,9 +771,19 @@ impl SessionsService {
     /// Another program holds something of the profile, a document that was opened from its browser
     /// for example, and nobody tells when it lets go.
     fn clear_up_later(&self, id: ProfileId) {
+        if !lock(&self.inner.kept).insert(id) {
+            return;
+        }
         let this = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(LETS_GO_IN).await;
+            let folder = this.inner.parts.folders.path(id);
+            loop {
+                tokio::time::sleep(LETS_GO_IN).await;
+                if !is_in_use(&folder) {
+                    break;
+                }
+            }
+            lock(&this.inner.kept).remove(&id);
             if let Ok(card) = this.inner.parts.store.profiles().get(id).await {
                 this.erase_late(&card).await;
             }
@@ -787,10 +806,6 @@ impl SessionsService {
             }
             Err(problem) => {
                 tracing::warn!(profile = %id, problem = problem.name(), "a profile is not open");
-                let busy = LaunchProblem::NotSealed(SealProblem::Busy);
-                if problem == LaunchProblem::NotErased || problem == busy {
-                    self.clear_up_later(id);
-                }
                 // What lies in the open is sealed with its key.
                 let is_sealed = !matches!(problem, LaunchProblem::NotSealed(_));
                 *entry = Entry::new(SessionState::Failed(problem), entry.wishes.clone());

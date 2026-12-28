@@ -39,6 +39,15 @@ pub fn is_held(path: &Path) -> bool {
     holder(path).is_some()
 }
 
+/// Whether a program has something in the folder open. Windows does not let the folder go then, and
+/// refuses even the name it has. A Mac takes it away all the same.
+#[must_use]
+pub fn is_in_use(folder: &Path) -> bool {
+    cfg!(windows)
+        && std::fs::rename(folder, folder)
+            .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied)
+}
+
 /// The process that holds the file. Windows does not tell it.
 #[cfg(windows)]
 #[must_use]
@@ -91,6 +100,20 @@ mod tests {
         }
         let no_access = io::Error::from(io::ErrorKind::PermissionDenied);
         assert!(!tells_of_holder(&no_access));
+    }
+
+    #[test]
+    fn a_folder_is_in_use_while_a_file_in_it_is_open() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("downloads");
+        assert!(!is_in_use(&folder));
+        std::fs::create_dir(&folder).unwrap();
+        let letter = folder.join("letter.txt");
+        let open = File::create(&letter).unwrap();
+        assert_eq!(is_in_use(&folder), cfg!(windows));
+        drop(open);
+        assert!(!is_in_use(&folder));
+        assert!(letter.exists());
     }
 
     /// Perl is a part of every Mac and can hold a file as Firefox does.

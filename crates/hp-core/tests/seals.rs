@@ -609,7 +609,8 @@ async fn open_data_that_do_not_go_away_are_told_and_tried_again() {
     shop.close().await;
 }
 
-/// The document lies among the data, so they cannot go before it is closed.
+/// The document lies among the data, so they cannot go before it is closed. Until then the person
+/// may write on.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread")]
 async fn data_a_document_holds_go_when_it_is_closed() {
@@ -621,11 +622,16 @@ async fn data_a_document_holds_go_when_it_is_closed() {
     shop.ask("profile_stop", json!({})).await;
     let problem = LaunchProblem::NotSealed(SealProblem::Busy);
     assert_eq!(shop.failure().await, problem);
-    assert!(shop.folder().exists());
+    let letter = shop.folder().join("downloads/letter.txt");
+    std::fs::write(&letter, "Dear Alice, dear Bob").unwrap();
     reader.terminate().unwrap();
     shop.is_closed().await;
     assert!(!shop.folder().exists());
-    assert_eq!(shop.archives(), ["2.hpa"]);
+    let quiet = json!({ "profile_id": shop.card.id, "patch": { "name": "Shop" } });
+    ask(&shop.core, "profile_update", quiet).await;
+    shop.open().await;
+    assert_eq!(std::fs::read(letter).unwrap(), b"Dear Alice, dear Bob");
+    shop.close().await;
 }
 
 /// "Relaunch" in the settings of the browser is not its end.

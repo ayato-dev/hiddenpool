@@ -82,10 +82,7 @@ fn for_chromium(folder: &Path, wanted: &[Installed]) -> io::Result<Vec<PathBuf>>
         }
     }
     for (ours, from) in &there {
-        if is_of_another_program(ours) && from.exists() {
-            remove(ours)?;
-        }
-        if !ours.exists() {
+        if !ours.exists() || is_of_another_program(ours) && from.exists() {
             // Under its name it is always whole.
             let half = folder.join("new");
             if half.exists() {
@@ -101,6 +98,7 @@ fn for_chromium(folder: &Path, wanted: &[Installed]) -> io::Result<Vec<PathBuf>>
             } else {
                 link_all(from, &half)?;
             }
+            remove(ours)?;
             std::fs::rename(&half, ours)?;
         }
     }
@@ -574,6 +572,10 @@ mod tests {
         // One that nobody can make anew is better than none.
         write();
         std::fs::remove_file(mark).unwrap();
+        let broken = both[0].folder.join(UNPACKED).join(manifest::NAME);
+        std::fs::write(broken, "{").unwrap();
+        assert!(super::install(&profile, Family::Chromium, &both).is_err());
+        assert_eq!(written().collect::<Vec<_>>(), [true, true]);
         std::fs::remove_dir_all(root.path().join("library")).unwrap();
         assert_eq!(install(), folders);
         assert_eq!(written().collect::<Vec<_>>(), [true, true]);

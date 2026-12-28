@@ -171,7 +171,9 @@ impl<W: Write> Browser<'_, W> {
                     .as_str()?
                     .clone_into(&mut self.pages[page].address);
                 if self.pages[page].address.contains("page.invalid") {
-                    let request = json!({ "requestId": "1" });
+                    let headers = json!({ "sec-ch-dpr": self.seen["density"].to_string() });
+                    let request = json!({ "requestId": "1", "resourceType": "Document",
+                        "request": { "headers": headers } });
                     self.tell(Some(page), "Fetch.requestPaused", &request)?;
                 } else {
                     self.arrive(page)?;

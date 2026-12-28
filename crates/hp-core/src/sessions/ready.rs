@@ -40,7 +40,7 @@ pub struct Ready {
     program: Program,
     extensions: Vec<Installed>,
     pub surroundings: Surroundings,
-    monitor: Option<Monitor>,
+    pub monitor: Option<Monitor>,
     /// Its data are from a moment ago, even if it leaves nothing behind otherwise.
     goes_on: bool,
     /// The way is not that of the profile, and the next start goes the own one again.

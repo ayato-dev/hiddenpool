@@ -252,6 +252,15 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     }
     if launch.is_unseen {
         add(UNSEEN.to_owned());
+        // Without a window it does not look for the monitor and makes one up.
+        #[cfg(target_os = "macos")]
+        if let Some(monitor) = launch.monitor {
+            let scale = f64::from(monitor.scale_percent) / 100.;
+            let (width, height) = (monitor.width, monitor.height);
+            add(format!(
+                "--screen-info={{{width}x{height} devicePixelRatio={scale}}}"
+            ));
+        }
     }
     if launch.options.startup == Startup::RestoreLast {
         add("--restore-last-session".to_owned());

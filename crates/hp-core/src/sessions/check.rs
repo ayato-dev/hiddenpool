@@ -99,6 +99,7 @@ impl SessionsService {
                 browser: ready.browser_version().to_owned(),
                 exit: ready.surroundings.exit,
                 has_place: ready.surroundings.point().is_some(),
+                monitor: ready.monitor,
             },
         };
         let entrance = parts.entrance(&ready).await?;
@@ -117,9 +118,12 @@ pub struct Stranger {
 
 async fn look(driver: Driver) -> Result<Value, DriveError> {
     let page = driver.open().await?;
-    page.go_nowhere().await?;
+    let asked = page.go_nowhere().await?;
     let script = hp_fingerprint::probe(STUN);
-    let seen = page.evaluate(&script, ANSWERS_IN).await?;
+    let mut seen = page.evaluate(&script, ANSWERS_IN).await?;
+    if seen.is_object() {
+        seen["asked"] = asked;
+    }
     // It is ended anyway; closing only spares it the trouble.
     let _ = driver.close().await;
     Ok(seen)

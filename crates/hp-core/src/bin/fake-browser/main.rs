@@ -131,9 +131,16 @@ fn seen(machine: &Value, data: &Path, lies: bool) -> Value {
         "languages": languages,
         "zone": zone.unwrap_or("Asia/Tokyo"),
     });
+    let screen = &machine["screen"];
+    let has_battery = machine["battery"]["present"] == true;
+    let none = json!({ "charging": true, "level": 1 });
     json!({
         "page": page, "frame": page, "worker": page,
-        "screen": [machine["screen"]["width"], machine["screen"]["height"]],
+        "screen": [screen["width"], screen["height"]],
+        "free": [screen["avail_top"], screen["avail_height"]],
+        "density": screen["device_pixel_ratio"].as_f64().unwrap_or(1.),
+        "version": machine["platform"]["version"],
+        "battery": if has_battery { &machine["battery"] } else { &none },
         "driven": false, "calls": [], "location": if may_ask { "prompt" } else { "denied" },
     })
 }

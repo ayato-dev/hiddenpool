@@ -174,6 +174,8 @@ pub struct Page {
     children: Mutex<Vec<Child>>,
     /// Its pages know only fingers, and lie enlarged in the window.
     phone: Option<PhoneView>,
+    /// The headers the browser has asked for [`EMPTY`] with.
+    asked: Mutex<Value>,
 }
 
 impl Page {
@@ -313,11 +315,21 @@ impl Page {
         self.ask("Fetch.enable", ours).await.map(|_| ())
     }
 
+    pub fn asked(&self) -> Value {
+        lock(&self.asked).clone()
+    }
+
     async fn fulfill(&self, request: &Value) -> Result<(), DriveError> {
+        if request["resourceType"] == "Document" {
+            lock(&self.asked).clone_from(&request["request"]["headers"]);
+        }
         let answer = json!({
             "requestId": request["requestId"],
             "responseCode": 200,
-            "responseHeaders": [{ "name": "Content-Type", "value": "text/html" }],
+            "responseHeaders": [
+                { "name": "Content-Type", "value": "text/html" },
+                { "name": "Accept-CH", "value": "Sec-CH-DPR" },
+            ],
             "body": EMPTY_BODY,
         });
         self.ask("Fetch.fulfillRequest", answer).await.map(|_| ())
@@ -536,6 +548,7 @@ pub async fn follow(
                     target: target.clone(),
                     children: Mutex::default(),
                     phone: phone.clone(),
+                    asked: Mutex::default(),
                 }));
                 open.insert(session, begin(&tabs, target, address, link));
             }

@@ -3,9 +3,10 @@
 use std::net::IpAddr;
 
 use hp_domain::identity::{
-    Aspect, DeviceKind, Finding, Geolocation, Identity, Machine, OsFamily, Outcome, WebRtc,
-    user_agent,
+    Aspect, Device, DeviceKind, Finding, Geolocation, Identity, Machine, Monitor, OsFamily,
+    Outcome, ScreenSize, WebRtc, user_agent,
 };
+use hp_domain::profile::EngineId;
 use serde_json::Value;
 
 use crate::edit::names_another;
@@ -28,6 +29,8 @@ pub struct Stand {
     pub exit: Option<IpAddr>,
     /// Whether anybody knows where that is.
     pub has_place: bool,
+    /// The real one.
+    pub monitor: Option<Monitor>,
 }
 
 /// Compares what a page has found out with the identity.
@@ -50,7 +53,12 @@ pub fn compare(identity: &Identity, stand: &Stand, seen: &Value) -> Vec<Finding>
     note(Aspect::Browser, told(agent == wanted, &wanted, agent));
     let platform = page["platform"].as_str().unwrap_or_default();
     let wanted = identity.os.family.platform();
-    note(Aspect::System, told(platform == wanted, wanted, platform));
+    let system = if platform == wanted {
+        version(identity, seen["version"].as_str())
+    } else {
+        told(false, wanted, platform)
+    };
+    note(Aspect::System, system);
     let gpu = match &identity.device {
         // Its pages are told the words of Safari, whatever the browser needs on this system.
         Some(device) if device.kind == DeviceKind::Iphone => Some(device.gpu.clone()),
@@ -95,12 +103,14 @@ pub fn compare(identity: &Identity, stand: &Stand, seen: &Value) -> Vec<Finding>
             );
         }
     }
-    if let Some(screen) = identity.screen {
-        let shown = (seen["screen"][0].as_u64(), seen["screen"][1].as_u64());
-        let is_so = shown == (Some(screen.width.into()), Some(screen.height.into()));
-        let wanted = format!("{} × {}", screen.width, screen.height);
-        let shown = format!("{} × {}", seen["screen"][0], seen["screen"][1]);
-        note(Aspect::Screen, told(is_so, &wanted, &shown));
+    if let Some(size) = identity.screen {
+        note(Aspect::Screen, screen(identity, size, seen));
+    }
+    for (aspect, outcome) in scale(identity, stand.monitor, seen) {
+        note(aspect, outcome);
+    }
+    if !seen["battery"].is_null() {
+        note(Aspect::Battery, battery(identity, &seen["battery"]));
     }
     if let Some(geo) = &identity.geo {
         let list = |value: &Value| {
@@ -138,6 +148,86 @@ pub fn compare(identity: &Identity, stand: &Stand, seen: &Value) -> Vec<Finding>
     let driven = seen["driven"].as_bool().unwrap_or(true);
     note(Aspect::Driven, told(!driven, "false", &driven.to_string()));
     findings
+}
+
+/// Whether the version the browser tells, if it does, is that of the system. The number Windows gives
+/// itself inside is 13 or more since Windows 11.
+fn version(identity: &Identity, shown: Option<&str>) -> Outcome {
+    let wanted = identity.os.version.as_str();
+    let Some(shown) = shown.filter(|_| !wanted.is_empty()) else {
+        return Outcome::Fine;
+    };
+    let is_so = match identity.os.family {
+        OsFamily::Windows => {
+            let inside = shown
+                .split('.')
+                .next()
+                .and_then(|inside| inside.parse::<u16>().ok());
+            inside.is_some_and(|inside| (inside >= 13) == (wanted != "10"))
+        }
+        // This computer tells its own, and it may be newer than the profile.
+        OsFamily::Macos if identity.device.is_none() => true,
+        _ => shown.starts_with(wanted),
+    };
+    told(is_so, wanted, shown)
+}
+
+/// The size, and that the bars every Windows and every Mac has take something of it.
+fn screen(identity: &Identity, size: ScreenSize, seen: &Value) -> Outcome {
+    let numbers = |shown: &Value| (shown[0].as_u64(), shown[1].as_u64());
+    let whole = (Some(size.width.into()), Some(size.height.into()));
+    let has_bars = matches!(identity.os.family, OsFamily::Windows | OsFamily::Macos);
+    let (_, free) = numbers(&seen["free"]);
+    let is_free = free.is_some_and(|free| free < size.height.into());
+    // Those of this computer are where the person has put them.
+    let fits = is_free || !has_bars || identity.device.is_none();
+    let words = |width: &Value, height: &Value| format!("{width} × {height}");
+    let shown = words(&seen["screen"][0], &seen["screen"][1]);
+    let shown = format!("{shown} ({})", seen["free"][1]);
+    let wanted = words(&size.width.into(), &size.height.into());
+    told(numbers(&seen["screen"]) == whole && fits, &wanted, &shown)
+}
+
+/// The scale of the page and that of its headers, where the browser is told one: of this computer it
+/// shows the real one.
+fn scale(identity: &Identity, monitor: Option<Monitor>, seen: &Value) -> Vec<(Aspect, Outcome)> {
+    let real = monitor.filter(|_| identity.is_drawn());
+    let real = real.map(|monitor| f64::from(monitor.scale_percent));
+    let device = identity.device.as_ref();
+    let own = device.map(|device| f64::from(device.density) / 100.);
+    let own = own.filter(|_| identity.engine() == EngineId::ALIASMODE);
+    let Some(wanted) = own.or(real) else {
+        return Vec::new();
+    };
+    let percent = |shown: f64| format!("{} %", (shown * 100.).round() / 100.);
+    let compared = |shown: Option<f64>| {
+        let is_so = shown.is_some_and(|shown| (shown - wanted).abs() < 0.01);
+        let shown = shown.map_or_else(|| "-".to_owned(), percent);
+        told(is_so, &percent(wanted), &shown)
+    };
+    let asked = seen["asked"]["sec-ch-dpr"].as_str();
+    let asked = asked.and_then(|asked| asked.parse::<f64>().ok());
+    let asked = asked.map(|asked| asked * 100.);
+    let headers = if identity.kind() == DeviceKind::Iphone {
+        // Safari does not know such headers.
+        told(asked.is_none(), "-", &asked.map_or_default(percent))
+    } else {
+        compared(asked)
+    };
+    let page = seen["density"].as_f64().map(|shown| shown * 100.);
+    vec![
+        (Aspect::Density, compared(page)),
+        (Aspect::Headers, headers),
+    ]
+}
+
+/// A computer without a battery tells of a full one.
+fn battery(identity: &Identity, seen: &Value) -> Outcome {
+    let charge = identity.device.as_ref().and_then(|device| device.battery);
+    let charge = charge.unwrap_or(Device::FULL);
+    let is_so = seen["charging"] == (charge >= Device::FULL)
+        && seen["level"].as_f64() == Some(f64::from(charge) / 100.);
+    told(is_so, &format!("{charge} %"), &seen.to_string())
 }
 
 fn told(is_so: bool, expected: &str, actual: &str) -> Outcome {
@@ -235,6 +325,7 @@ mod tests {
             "platform": "Win32", "cores": cores, "memory": null, "languages": geo.languages,
             "zone": "Europe/Kyiv", "offset": -120 });
         json!({ "page": page, "frame": page, "worker": page, "screen": [1920, 1080],
+            "free": [0, 1032], "density": 1, "version": null, "battery": null, "asked": null,
             "driven": false, "location": "prompt", "calls": [
                 "candidate:0 1 UDP 2122252543 4e2033db.local 49937 typ host",
                 "candidate:1 1 UDP 1686052863 198.51.100.1 80 typ srflx raddr 0.0.0.0 rport 0" ] })
@@ -245,6 +336,7 @@ mod tests {
             browser: "159.0".to_owned(),
             exit: Some([198, 51, 100, 1].into()),
             has_place: true,
+            monitor: None,
         }
     }
 
@@ -305,6 +397,67 @@ mod tests {
         let agent = json!("Mozilla/5.0 (Windows NT 10.0) Firefox/158.0");
         let broken = break_("/page/agent", agent);
         assert_eq!(broken, [Aspect::Browser, Aspect::Frame, Aspect::Worker]);
+    }
+
+    /// What Chrome tells beyond Firefox. A site puts it side by side.
+    #[test]
+    fn a_browser_that_contradicts_itself_is_found() {
+        let device = |kind| {
+            let mut identity = identity_of(kind);
+            identity.machine = Machine::ALIASMODE;
+            "11".clone_into(&mut identity.os.version);
+            if let Some(device) = &mut identity.device {
+                (device.density, device.battery) = (12_500, Some(40));
+            }
+            identity
+        };
+        let wrong = |identity: &Identity, monitor: Option<Monitor>, seen: Value| -> Vec<Aspect> {
+            let stand = Stand { monitor, ..stand() };
+            let findings = compare(identity, &stand, &seen).into_iter();
+            let own = [
+                Aspect::System,
+                Aspect::Density,
+                Aspect::Headers,
+                Aspect::Battery,
+            ];
+            let wrong = findings.filter(|found| found.outcome != Outcome::Fine);
+            let wrong = wrong.map(|found| found.aspect);
+            wrong.filter(|aspect| own.contains(aspect)).collect()
+        };
+        let told = |version: &str, density: f64, header: &str, charge: u8| {
+            let level = f64::from(charge) / 100.;
+            json!({ "page": { "platform": "Win32" }, "version": version, "density": density,
+                "asked": { "sec-ch-dpr": header },
+                "battery": { "charging": charge == Device::FULL, "level": level } })
+        };
+        let windows = device(DeviceKind::Windows);
+        let good = told("19.0.0", 1.25, "1.25", 40);
+        assert_eq!(wrong(&windows, None, good), []);
+        let bad = told("10.0.0", 1.25, "1", 87);
+        let all = [Aspect::System, Aspect::Headers, Aspect::Battery];
+        assert_eq!(wrong(&windows, None, bad), all);
+        let bad = told("19.0.0", 1.5, "1.25", 40);
+        assert_eq!(wrong(&windows, None, bad), [Aspect::Density]);
+
+        // This computer shows its own scale, except where the engine has drawn one.
+        let real = Monitor {
+            width: 2880,
+            height: 1620,
+            scale_percent: 150,
+        };
+        let mut this = device(DeviceKind::This);
+        assert!(this.is_drawn());
+        let drawn = told("19.0.0", 1.25, "1.5", 100);
+        assert_eq!(wrong(&this, Some(real), drawn.clone()), [Aspect::Density]);
+        this.machine = Machine::AliasMode {
+            cores: None,
+            memory: None,
+            fonts: vec!["Arial".to_owned()],
+        };
+        assert_eq!(wrong(&this, Some(real), drawn), []);
+        let frozen = told("10.0.0", 1.5, "1.5", 62);
+        let both = [Aspect::System, Aspect::Battery];
+        assert_eq!(wrong(&this, Some(real), frozen), both);
     }
 
     #[test]

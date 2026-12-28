@@ -41,6 +41,15 @@
   }));
   const location = within(2000, (async () =>
     (await navigator.permissions.query({ name: 'geolocation' })).state)());
+  // The version of the system, for the browsers that tell it.
+  const version = within(2000, (async () => {
+    const told = await navigator.userAgentData?.getHighEntropyValues(['platformVersion']);
+    return told?.platformVersion ?? null;
+  })());
+  const battery = within(2000, (async () => {
+    const battery = await navigator.getBattery?.();
+    return battery ? { charging: battery.charging, level: battery.level } : null;
+  })());
   const gpu = within(3000, (async () => {
     const context = document.createElement('canvas').getContext('webgl');
     const words = context.getExtension('WEBGL_debug_renderer_info');
@@ -61,6 +70,11 @@
     frame: facts(frame.contentWindow),
     worker: await worker,
     screen: [screen.width, screen.height],
+    // What the bars of the system leave of it.
+    free: [screen.availTop, screen.availHeight],
+    density: devicePixelRatio,
+    version: await version,
+    battery: await battery,
     driven: navigator.webdriver ?? false,
     calls: await calls,
     location: await location,

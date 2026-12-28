@@ -501,6 +501,11 @@ pub enum Aspect {
     Gpu,
     /// Whether it answers to fingers as a phone does.
     Touch,
+    /// The points of the screen in one CSS pixel.
+    Density,
+    Battery,
+    /// The headers of a page tell the same scale as the page itself.
+    Headers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -503,19 +503,21 @@ fn platform(identity: &Identity) -> Value {
         "form_factors": [if is_phone { "Mobile" } else { "Desktop" }],
         "wow64": false,
     });
+    // Three numbers, however many people say.
+    let whole = || {
+        let parts = version.split('.').chain(["0"; 2]).take(3);
+        parts.collect::<Vec<_>>().join(".")
+    };
     // Those of this computer the browser finds out by itself.
     if let Some(device) = &identity.device {
         let (architecture, bitness, version) = match family {
             // The number Windows gives itself inside.
             OsFamily::Windows if version == "10" => ("x86", "64", "10.0.0".to_owned()),
             OsFamily::Windows => ("x86", "64", "19.0.0".to_owned()),
-            OsFamily::Macos if has_chip_of_apple(&device.gpu) => {
-                ("arm", "64", format!("{version}.0"))
-            }
-            OsFamily::Macos => ("x86", "64", format!("{version}.0")),
+            OsFamily::Macos if has_chip_of_apple(&device.gpu) => ("arm", "64", whole()),
+            OsFamily::Macos => ("x86", "64", whole()),
             OsFamily::Linux => ("x86", "64", String::new()),
-            OsFamily::Android => ("", "", format!("{version}.0.0")),
-            OsFamily::Ios => ("", "", format!("{version}.0")),
+            OsFamily::Android | OsFamily::Ios => ("", "", whole()),
         };
         platform["architecture"] = json!(architecture);
         platform["bitness"] = json!(bitness);
@@ -1230,6 +1232,15 @@ mod tests {
         assert!(!labels(&mac).iter().any(|label| label.contains("FaceTime")));
         let phone = device(DeviceKind::Android, "Pixel 8", "Mali-G715");
         assert_eq!(labels(&phone)[1], "camera-0 camera 1, facing front");
+    }
+
+    #[test]
+    fn a_system_has_the_three_numbers_of_its_version() {
+        let mut mac = device(DeviceKind::Mac, "", "x");
+        for (version, wanted) in [("26.2", "26.2.0"), ("15.8.4", "15.8.4"), ("27", "27.0.0")] {
+            version.clone_into(&mut mac.os.version);
+            assert_eq!(platform(&mac)["version"], wanted);
+        }
     }
 
     /// Colours of ten bits and brightness beyond white go together there.

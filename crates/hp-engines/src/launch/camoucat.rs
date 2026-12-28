@@ -482,11 +482,7 @@ mod tests {
         let config = Value::Object(config(&launch, 8, &[]));
         assert_eq!(config["screen.width"], 1920);
         // Without the bar of Windows or that of macOS.
-        let free = if cfg!(target_os = "macos") {
-            971
-        } else {
-            1032
-        };
+        let free = if cfg!(target_os = "macos") { 971 } else { 1032 };
         assert_eq!(config["screen.availHeight"], free);
         assert_eq!(config["geolocation:latitude"], 52.52);
         assert_eq!(config["geolocation:accuracy"], 90.);

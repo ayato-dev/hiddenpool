@@ -1,6 +1,7 @@
 //! Checks of proxies (03 §8): on demand, before a launch, and what is remembered of them.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,9 +51,10 @@ struct Inner {
     /// and its address in its own network. `None`: there has been none since the program began.
     computer: Mutex<Option<(Option<Proxy>, Option<IpAddr>)>>,
     /// One check of a route at a time: whoever comes second finds the result of the first.
-    turns: Mutex<HashMap<RouteId, Arc<AsyncMutex<()>>>>,
-    /// The last look at every way open profiles lead out by.
-    looks: Mutex<HashMap<Uuid, Look>>,
+    turns: Turns<RouteId, ()>,
+    /// The last look at every way open profiles lead out by, with the moment it has begun: the
+    /// clock of the computer may be set back meanwhile.
+    looks: Turns<Uuid, Option<(Instant, CheckReport)>>,
     own: AsyncMutex<Option<Own>>,
 }
 
@@ -65,8 +67,16 @@ struct Own {
     here: Option<IpAddr>,
 }
 
-/// With the moment it has begun. The clock of the computer may be set back meanwhile.
-type Look = Arc<AsyncMutex<Option<(Instant, CheckReport)>>>;
+/// A lock for every key somebody works with now, and what they leave to the next one.
+struct Turns<K, T>(Mutex<HashMap<K, Arc<AsyncMutex<T>>>>);
+
+impl<K: Copy + Eq + Hash, T: Default> Turns<K, T> {
+    fn of(&self, key: K) -> Arc<AsyncMutex<T>> {
+        let mut all = lock(&self.0);
+        all.retain(|other, turn| *other == key || Arc::strong_count(turn) > 1);
+        Arc::clone(all.entry(key).or_default())
+    }
+}
 
 /// A cheap handle; clones share one state.
 #[derive(Clone)]
@@ -96,8 +106,8 @@ impl ChecksService {
                 slots: OnceCell::new(),
                 running: Mutex::default(),
                 computer: Mutex::default(),
-                turns: Mutex::default(),
-                looks: Mutex::default(),
+                turns: Turns(Mutex::default()),
+                looks: Turns(Mutex::default()),
                 own: AsyncMutex::default(),
             }),
         }
@@ -118,7 +128,7 @@ impl ChecksService {
             let this = self.clone();
             tokio::spawn(async move {
                 let slot = this.slots().await.acquire().await;
-                let turn = this.turn(id);
+                let turn = this.inner.turns.of(id);
                 let turn = turn.lock().await;
                 let checked = this.check(id, CheckDepth::Full, Uuid::nil(), false).await;
                 drop((turn, slot));
@@ -150,7 +160,7 @@ impl ChecksService {
         is_vouched: bool,
     ) -> Result<CheckReport, LaunchProblem> {
         self.bring_places();
-        let turn = self.turn(id);
+        let turn = self.inner.turns.of(id);
         let _turn = turn.lock().await;
         let last = self.inner.store.routes().get(id).await.map_err(|error| {
             tracing::error!(%error, route = %id, "a route cannot be read");
@@ -247,11 +257,7 @@ impl ChecksService {
         let is_alone = is_tor || route_id == RouteId::DIRECT;
         let way_id = entrance.record.way_id;
         let key = if is_alone { listener_id } else { way_id };
-        let look = {
-            let mut looks = lock(&self.inner.looks);
-            looks.retain(|other, look| *other == key || Arc::strong_count(look) > 1);
-            Arc::clone(looks.entry(key).or_default())
-        };
+        let look = self.inner.looks.of(key);
         let mut last = look.lock().await;
         if let Some((begun, report)) = &*last
             && *begun >= since
@@ -387,7 +393,7 @@ impl ChecksService {
         };
         for card in cards {
             // A check that goes on now writes its own report.
-            let turn = self.turn(card.id);
+            let turn = self.inner.turns.of(card.id);
             let _turn = turn.lock().await;
             // A route removed meanwhile needs no place.
             let Ok(card) = routes.get(card.id).await else {
@@ -455,12 +461,6 @@ impl ChecksService {
         if let Err(error) = routes.note_check(id, report.clone()).await {
             tracing::info!(%error, route = %id, "a check is not remembered");
         }
-    }
-
-    fn turn(&self, id: RouteId) -> Arc<AsyncMutex<()>> {
-        let mut turns = lock(&self.inner.turns);
-        turns.retain(|other, turn| *other == id || Arc::strong_count(turn) > 1);
-        Arc::clone(turns.entry(id).or_default())
     }
 
     fn tell(&self) {

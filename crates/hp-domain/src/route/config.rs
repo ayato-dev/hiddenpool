@@ -1059,7 +1059,8 @@ proxies:
 
     #[test]
     fn a_list_may_hide_in_base64() {
-        let list = format!("vless://{ID}@h.example:443#a\ntrojan://b@h.example:443#b\n");
+        let list =
+            format!("vless://{ID}@h.example:443?security=tls#a\ntrojan://b@h.example:443#b\n");
         let hidden = base64::engine::general_purpose::STANDARD.encode(list);
         let folded = hidden
             .as_bytes()
@@ -1072,7 +1073,7 @@ proxies:
         assert_eq!(
             told,
             [
-                "a, h.example:443, vless false open",
+                "a, h.example:443, vless false tls",
                 "b, h.example:443, trojan tls"
             ]
         );

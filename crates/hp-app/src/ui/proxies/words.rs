@@ -190,6 +190,7 @@ pub fn problem_of(problem: HopProblem, chain: bool, cx: &App) -> SharedString {
 
 pub fn net_problem(problem: NetProblem, cx: &App) -> SharedString {
     let key = match problem {
+        NetProblem::Open => return server_problem(ServerProblem::Open, cx),
         NetProblem::ServerNotFound => "server_not_found",
         NetProblem::ServerRefused => "server_refused",
         NetProblem::ServerSilent => "server_silent",
@@ -235,6 +236,18 @@ pub fn exit(report: &CheckReport, cx: &App) -> Option<SharedString> {
     }
 }
 
+/// What is wrong with a server of Xray.
+pub fn server_problem(problem: ServerProblem, cx: &App) -> SharedString {
+    let key = match problem {
+        ServerProblem::Key => "server_key",
+        ServerProblem::Settings => "server_settings",
+        ServerProblem::Old => "server_old",
+        ServerProblem::Insecure => "server_insecure",
+        ServerProblem::Open => "server_open",
+    };
+    i18n::text(&format!("proxies.line.{key}"), cx)
+}
+
 /// What is wrong with a line of a list.
 pub fn line_problem(problem: &LineProblem, cx: &App) -> SharedString {
     let with = |key: &str, name: &str, value: &str| {
@@ -250,15 +263,7 @@ pub fn line_problem(problem: &LineProblem, cx: &App) -> SharedString {
         LineProblem::Proxy { reason } => proxy_problem(*reason, cx),
         LineProblem::Tunnel { reason } => file_problem(reason, cx),
         LineProblem::Carrier { name } => with("carrier", "name", name),
-        LineProblem::Server { reason } => {
-            let key = match reason {
-                ServerProblem::Key => "proxies.line.server_key",
-                ServerProblem::Settings => "proxies.line.server_settings",
-                ServerProblem::Old => "proxies.line.server_old",
-                ServerProblem::Insecure => "proxies.line.server_insecure",
-            };
-            i18n::text(key, cx)
-        }
+        LineProblem::Server { reason } => server_problem(*reason, cx),
     }
 }
 

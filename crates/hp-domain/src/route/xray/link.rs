@@ -166,8 +166,8 @@ pub fn server(
         "" if is_hysteria || kind == "trojan" => "tls",
         told => told,
     };
-    let cover = cover(security, &params, &carrier)?;
-    let server = Server {
+    let cover = cover(security, &params)?;
+    let mut server = Server {
         speech,
         host,
         port,
@@ -178,7 +178,7 @@ pub fn server(
         main: Password::new(secret.to_owned()),
         mask: Password::new(mask),
     };
-    server.check(&keys)?;
+    server.finish(&keys)?;
     Ok(Listed {
         name,
         way: Way::Xray(Box::new(server)),
@@ -267,17 +267,9 @@ fn extra(text: &str) -> Result<Extra, ServerProblem> {
     serde_json::from_str(text).map_err(|_| ServerProblem::Settings)
 }
 
-fn cover(security: &str, params: &Params, carrier: &Carrier) -> Result<Cover, LineProblem> {
+fn cover(security: &str, params: &Params) -> Result<Cover, LineProblem> {
     let browser = Browser::from_name(params.get("fp"));
-    let name = match (params.text("sni"), carrier) {
-        // The site it pretends to be is the name others would see.
-        (name, Carrier::Ws(web) | Carrier::Httpupgrade(web) | Carrier::Xhttp { web, .. })
-            if name.is_empty() =>
-        {
-            web.host.clone()
-        }
-        (name, _) => name,
-    };
+    let name = params.text("sni");
     let list = |text: &str| -> Vec<String> {
         let parts = text.split(',').map(str::trim);
         parts
@@ -652,6 +644,19 @@ mod tests {
     }
 
     #[test]
+    fn a_server_without_a_cover_is_only_for_the_home_network() {
+        for host in ["192.168.1.2", "127.0.0.1", "nas.local"] {
+            let (_, server, _) = read(&format!("vless://{ID}@{host}:80?security=none"));
+            assert!(!server.is_open(), "{host}");
+        }
+        let encrypted = "encryption=mlkem768x25519plus.native.1rtt.a&flow=xtls-rprx-vision";
+        let (_, server, _) = read(&format!("vless://{ID}@h.example:443?{encrypted}"));
+        assert!(!server.is_open());
+        // VMess has a cipher of its own.
+        assert!(!read(&format!("vmess://{ID}@h.example:80")).1.is_open());
+    }
+
+    #[test]
     fn a_mask_the_server_has_to_wear_is_not_passed_over() {
         let masked = |masks: Value| {
             let masks = utf8_percent_encode(&masks.to_string(), ESCAPED).to_string();
@@ -716,6 +721,10 @@ mod tests {
             (
                 format!("vless://{ID}@h.example:443?flow=xtls-rprx-vision"),
                 server(ServerProblem::Settings),
+            ),
+            (
+                format!("vless://{ID}@cdn.example.com:80?encryption=none&security=none&type=ws"),
+                server(ServerProblem::Open),
             ),
             (
                 "trojan://a@h.example:443?pcs=abab".into(),

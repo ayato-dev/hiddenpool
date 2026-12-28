@@ -144,6 +144,9 @@ impl Route {
         keys: &ServerKeys,
         dialer: Arc<dyn Dialer>,
     ) -> Result<Self, NetProblem> {
+        if server.is_open() {
+            return Err(NetProblem::Open);
+        }
         let started = Program::start(path, avoid, |door| Ok(xray::start(server, keys, door)));
         let (program, hop) = started.await?;
         Self::behind(Inner::xray(program), hop, dialer)

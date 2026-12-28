@@ -271,9 +271,52 @@ pub enum ServerProblem {
     Old,
     #[error("nobody would look at the certificate of the server")]
     Insecure,
+    #[error("nothing hides what goes to the server")]
+    Open,
+}
+
+impl Speech {
+    /// Whether VLESS may have the flow `xtls-rprx-vision`: only right under its cover, or with an
+    /// encryption of its own.
+    #[must_use]
+    pub fn takes_vision(is_encrypted: bool, is_bare: bool, is_covered: bool) -> bool {
+        is_encrypted || is_bare && is_covered
+    }
 }
 
 impl Server {
+    /// To be called when somebody has written a server down: adds what goes without saying and
+    /// refuses what cannot work.
+    pub fn finish(&mut self, keys: &ServerKeys) -> Result<(), ServerProblem> {
+        if let Carrier::Ws(web) | Carrier::Httpupgrade(web) | Carrier::Xhttp { web, .. } =
+            &self.carrier
+            && let Cover::Tls { name, .. } | Cover::Reality { name, .. } = &mut self.cover
+            && name.is_empty()
+        {
+            // The site it pretends to be is the name others would see.
+            name.clone_from(&web.host);
+        }
+        self.check(keys)?;
+        if self.is_open() {
+            return Err(ServerProblem::Open);
+        }
+        Ok(())
+    }
+
+    /// Whether everybody on the way could read along. VLESS hides nothing by itself, and Xray goes
+    /// to such a server only in the home network. Earlier versions have saved others as well.
+    #[must_use]
+    pub fn is_open(&self) -> bool {
+        let is_bare = matches!(
+            self.speech,
+            Speech::Vless {
+                encryption: None,
+                ..
+            }
+        );
+        is_bare && self.cover == Cover::None && !self.host.is_near()
+    }
+
     /// A link for another program. Without `keys` there are none in it.
     #[must_use]
     pub fn link(&self, name: &str, keys: Option<&ServerKeys>) -> String {
@@ -345,9 +388,10 @@ impl Server {
         }
         fits &= match &self.speech {
             Speech::Vless { vision, encryption } => {
-                let is_covered = self.cover != Cover::None || encryption.is_some();
-                let is_plain = self.carrier == Carrier::Raw || encryption.is_some();
-                encryption.as_deref().is_none_or(is_text) && (!vision || is_covered && is_plain)
+                let is_bare = self.carrier == Carrier::Raw;
+                let is_covered = self.cover != Cover::None;
+                encryption.as_deref().is_none_or(is_text)
+                    && (!vision || Speech::takes_vision(encryption.is_some(), is_bare, is_covered))
             }
             Speech::Vmess { .. } => true,
             // Without a cover the password goes over the network as it is.

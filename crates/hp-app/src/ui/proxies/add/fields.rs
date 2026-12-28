@@ -13,6 +13,7 @@ use hp_domain::RouteId;
 use hp_domain::command::routes::RouteCreate;
 use hp_domain::profile::RouteName;
 use hp_domain::route::tor::Bridges;
+use hp_domain::route::xray::ServerProblem;
 use hp_domain::route::{LineProblem, is_conf};
 use hp_domain::subscription::address_of;
 use hp_ui::components::action::{Action, ActionLook};
@@ -329,6 +330,7 @@ impl Fields {
             Reason::Bridge => return i18n::text("refusals.tor_bridge", cx),
             Reason::Proxy(problem) => return words::proxy_problem(*problem, cx),
             Reason::File(problem) => return words::file_problem(problem, cx),
+            Reason::Open => return words::server_problem(ServerProblem::Open, cx),
             Reason::Settings => "settings",
         };
         i18n::text(&format!("proxies.refused.{key}"), cx)

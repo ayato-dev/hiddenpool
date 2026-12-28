@@ -258,6 +258,9 @@ pub enum NetProblem {
     ProgramBlocked,
     #[error("the program that speaks to the server does not work")]
     ProgramFailed,
+    /// Xray does not go to such a server.
+    #[error("nothing hides what goes to the server")]
+    Open,
     #[error("Tor does not get into its network")]
     TorSilent,
     /// Only without a proxy. A VPN of the computer has broken off, or another one has begun.

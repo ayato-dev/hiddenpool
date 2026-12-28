@@ -233,6 +233,8 @@ pub enum Reason {
     File(ConfProblem),
     /// The settings do not fit together.
     Settings,
+    /// Nothing hides what goes to the server.
+    Open,
 }
 
 pub type Refusal = (Slot, Reason);
@@ -320,9 +322,19 @@ impl Draft {
         }
     }
 
-    /// The flow goes only with a bare connection under a shield.
     pub fn can_have_vision(&self) -> bool {
-        self.kind == Kind::Vless && self.transport == Transport::Tcp && self.shield != Shield::Open
+        let is_encrypted = self.encryption().is_some();
+        let is_bare = self.transport == Transport::Tcp;
+        let is_covered = self.shield != Shield::Open;
+        self.kind == Kind::Vless && Speech::takes_vision(is_encrypted, is_bare, is_covered)
+    }
+
+    /// The layer of its own a link of VLESS has told of.
+    fn encryption(&self) -> Option<&String> {
+        match &self.base.as_ref()?.speech {
+            Speech::Vless { encryption, .. } => encryption.as_ref(),
+            _ => None,
+        }
     }
 
     /// The fields to fill in, in their order.
@@ -549,13 +561,9 @@ impl Draft {
         let main = self.needed(main_slot)?;
         let known = self.base.as_ref();
         let speech = match (self.kind, known.map(|server| server.speech.clone())) {
-            (Kind::Vless, Some(Speech::Vless { encryption, .. })) => Speech::Vless {
-                vision: self.vision && self.can_have_vision(),
-                encryption,
-            },
             (Kind::Vless, _) => Speech::Vless {
                 vision: self.vision && self.can_have_vision(),
-                encryption: None,
+                encryption: self.encryption().cloned(),
             },
             (Kind::Vmess, Some(speech @ Speech::Vmess { .. })) => speech,
             (Kind::Vmess, _) => Speech::Vmess {
@@ -575,7 +583,7 @@ impl Draft {
                 }
             }
         };
-        let server = Server {
+        let mut server = Server {
             speech,
             host,
             port,
@@ -591,9 +599,10 @@ impl Draft {
             main: Password::new(main.to_owned()),
             mask: Password::new(mask.to_owned()),
         };
-        match server.check(&keys) {
+        match server.finish(&keys) {
             Ok(()) => Ok((Way::Xray(Box::new(server)), keys.write())),
             Err(ServerProblem::Key) => Err(Self::wrong_key(server, &keys)),
+            Err(ServerProblem::Open) => Err((Slot::Host, Reason::Open)),
             Err(_) if self.kind == Kind::Hysteria2 => Err((Slot::Ports, Reason::Ports)),
             Err(_) => Err((main_slot, Reason::Settings)),
         }
@@ -1048,6 +1057,10 @@ mod tests {
             "https://alice:s3cret@203.0.113.5:8443",
             "trojan://secret@203.0.113.5:443?security=tls&sni=a.example&type=ws&path=%2Fws",
             "hysteria2://secret@203.0.113.5:443?sni=a.example&obfs=salamander&obfs-password=x",
+            "vless://id@203.0.113.5:443?encryption=mlkem768x25519plus.native.1rtt.a&security=none\
+             &flow=xtls-rprx-vision&type=tcp",
+            "vless://id@203.0.113.5:443?encryption=mlkem768x25519plus.native.1rtt.a&security=tls\
+             &flow=xtls-rprx-vision&type=xhttp&vcn=b.example",
             reality,
             &file,
         ] {
@@ -1088,6 +1101,34 @@ mod tests {
         }
         let plain = pasted("203.0.113.5:1080:alice:s3cret").unwrap();
         assert_eq!((plain.kind, plain.text(Slot::Login)), (Kind::Any, "alice"));
+    }
+
+    #[test]
+    fn a_server_without_a_cover_is_only_for_the_home_network() {
+        let mut open = filled(Kind::Vless, &[(Slot::Id, "id")]);
+        open.hide_behind(Shield::Open);
+        assert_eq!(open.build().unwrap_err(), (Slot::Host, Reason::Open));
+        open.put(Slot::Host, "192.168.1.2");
+        assert!(open.build().is_ok());
+    }
+
+    #[test]
+    fn a_server_behind_a_site_is_asked_for_the_site() {
+        let mut draft = filled(
+            Kind::Trojan,
+            &[(Slot::Password, "a"), (Slot::WebHost, "cdn.example")],
+        );
+        draft.transport = Transport::WebSocket;
+        let name = |draft: &Draft| match draft.build().unwrap().0 {
+            Way::Xray(server) => match server.cover {
+                Cover::Tls { name, .. } => name,
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        assert_eq!(name(&draft), "cdn.example");
+        draft.put(Slot::Site, "other.example");
+        assert_eq!(name(&draft), "other.example");
     }
 
     #[test]

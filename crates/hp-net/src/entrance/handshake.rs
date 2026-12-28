@@ -56,6 +56,7 @@ impl From<NetProblem> for Reply {
             | NetProblem::ProgramMissing
             | NetProblem::ProgramBlocked
             | NetProblem::ProgramFailed
+            | NetProblem::Open
             | NetProblem::TorSilent
             | NetProblem::Moved
             | NetProblem::Unreachable => Self::Failed,

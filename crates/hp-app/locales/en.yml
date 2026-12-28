@@ -993,6 +993,7 @@ proxies:
     server_settings: "The settings in the link are not compatible with each other."
     server_old: "The old VMess format with alterId is not supported."
     server_insecure: "The server requires certificate verification to be turned off, which is not safe. Ask for a link with the certificate fingerprint."
+    server_open: "VLESS without TLS or Reality works only with servers on the local network."
   vpn:
     server: "Server"
     own: "Address"

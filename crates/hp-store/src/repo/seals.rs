@@ -651,7 +651,8 @@ impl SealsRepo {
                 .execute([id.to_string()])?;
                 Ok(())
             })
-            .await
+            .await?;
+        self.store.wipe_journal().await
     }
 
     /// The new archive counts from now on, and the old one no more.
@@ -673,7 +674,8 @@ impl SealsRepo {
                 ))?;
                 Ok(())
             })
-            .await
+            .await?;
+        self.store.wipe_journal().await
     }
 
     /// Gives the profile this key: the first one, or another in the place of the one it had.

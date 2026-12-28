@@ -3,6 +3,12 @@
 This file follows [Keep a Changelog](https://keepachangelog.com), and versions follow
 [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Fixed
+
+- A profile whose proxy does not work did not open and only its row said why. A window tells the reason now: try again, or choose another proxy, and the profile opens with it.
+
 ## 0.3.0 - 2026-12-28
 
 ### Added

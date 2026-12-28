@@ -25,6 +25,7 @@ use hp_domain::identity::{Computer, DeviceKind, DeviceParts, Monitor, Os, OsFami
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, ProfileKind, ProfileName, Shape, StageName,
 };
+use hp_domain::route::NetProblem;
 use hp_domain::session::{LaunchProblem, NetworkState, Session, SessionState};
 use hp_domain::settings::{DirectPolicy, ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
@@ -646,15 +647,56 @@ fn a_question_that_comes_back_at_once_is_asked_again(cx: &mut TestAppContext) {
     assert!(page.has_dialog());
 }
 
+/// A new profile with a proxy, and that proxy.
+fn behind_a_proxy(page: &mut Page) -> (ProfileId, RouteId) {
+    let id = page.create("Shop", 1)[0].id;
+    let proxy = json!({ "kind": "proxy", "protocol": "socks5", "host": "127.0.0.1", "port": 1080 });
+    let proxy = serde_json::from_value::<RouteCreate>(proxy).unwrap();
+    let route_id = page.ask(proxy).id;
+    let patch = json!({ "profile_id": id, "patch": { "route_id": route_id } });
+    page.ask(serde_json::from_value::<ProfileUpdate>(patch).unwrap());
+    (id, route_id)
+}
+
+/// Its browser has not started, so there is no stopped traffic to tell of either.
+#[gpui_kit::test]
+fn a_profile_whose_proxy_does_not_work_gets_another_and_opens(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let (id, broken) = behind_a_proxy(&mut page);
+    let reason = NetProblem::ServerSilent;
+    let problems = [
+        LaunchProblem::Proxy { hop: 0, reason },
+        LaunchProblem::ExitUnknown,
+    ];
+    let [silent, unknown] =
+        problems.map(|problem| vec![session(id, SessionState::Failed(problem))]);
+    let waits = SessionState::AwaitsBrowser;
+    page.press("home");
+    page.press("secondary-enter");
+    page.click("browser-yes");
+    page.hear(silent);
+    page.click("gate-again");
+    assert_eq!(page.lists().session(id), Some(&waits));
+    page.hear(unknown.clone());
+    page.click("gate-choose");
+    page.write("socks5://198.51.100.1:1080");
+    page.press("enter");
+    let given = page.lists().profiles[0].route_id;
+    assert!(given != broken && given != RouteId::DIRECT);
+    assert_eq!(page.lists().session(id), Some(&waits));
+
+    // This computer is offline, and no proxy would help.
+    let patch = json!({ "profile_id": id, "patch": { "route_id": RouteId::DIRECT } });
+    page.ask(serde_json::from_value::<ProfileUpdate>(patch).unwrap());
+    page.hear(unknown);
+    assert!(!page.has_dialog());
+}
+
 /// Whoever has forbidden to go without a proxy is offered no way around that.
 #[gpui_kit::test]
 fn a_proxy_that_is_switched_off_is_asked_about(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
-    let id = page.create("Shop", 1)[0].id;
-    let proxy = json!({ "kind": "proxy", "protocol": "socks5", "host": "127.0.0.1", "port": 1080 });
-    let proxy = serde_json::from_value::<RouteCreate>(proxy).unwrap();
-    let patch = json!({ "profile_id": id, "patch": { "route_id": page.ask(proxy).id } });
-    page.ask(serde_json::from_value::<ProfileUpdate>(patch).unwrap());
+    let (id, _) = behind_a_proxy(&mut page);
     let asks = |is_sure| {
         let problem = LaunchProblem::Bare {
             is_sure,

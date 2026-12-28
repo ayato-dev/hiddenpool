@@ -24,6 +24,7 @@ use hp_domain::session::{
 };
 use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
+use super::gate;
 use super::undo::{self, Undo};
 use crate::ui::core_link::CoreLink;
 use crate::ui::exchange::{self, Reading, Reads};
@@ -469,10 +470,10 @@ impl ProfilesStore {
 
 impl ProfilesStore {
     fn newly_asked(&self, new: &HashMap<ProfileId, SessionState>) -> Vec<ProfileId> {
-        let is_asked = |state| super::gate::is_asked(state);
-        let asked = new
-            .iter()
-            .filter(|(id, state)| is_asked(Some(*state)) && !is_asked(self.lists.sessions.get(id)));
+        let is_asked = |id: &ProfileId, state| gate::is_asked(self.lists.profile(*id), state);
+        let asked = new.iter().filter(|(id, state)| {
+            is_asked(id, Some(*state)) && !is_asked(id, self.lists.sessions.get(id))
+        });
         asked.map(|(id, _)| *id).collect()
     }
 

@@ -14,7 +14,7 @@ use hp_domain::command::transfer::{FileContents, FilePart, FileProfile};
 use hp_domain::engine::EngineState;
 use hp_domain::identity::{ComputerChange, DeviceKind, ScreenSize};
 use hp_domain::profile::{EngineId, ProfileCard};
-use hp_domain::route::Place;
+use hp_domain::route::{NetProblem, Place};
 use hp_domain::session::{CutReason, LaunchProblem};
 use hp_domain::settings::{Language, Theme};
 use hp_domain::update::{Release, UpdateState};
@@ -84,6 +84,7 @@ pub enum Scene {
     DirectQuestion,
     PlaceQuestion,
     ComputerQuestion,
+    ProxyQuestion,
     BareQuestion,
     ForeignQuestion,
     ProfilesLocked,
@@ -186,6 +187,7 @@ impl Scene {
             Self::DirectQuestion,
             Self::PlaceQuestion,
             Self::ComputerQuestion,
+            Self::ProxyQuestion,
             Self::BareQuestion,
             Self::ForeignQuestion,
             Self::ProfilesLocked,
@@ -438,6 +440,10 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::FingerprintPaste => super::profiles::pretend_paste(window, cx),
         Scene::ComputerQuestion => {
             ask_about(smaller_computer(), window, cx);
+        }
+        Scene::ProxyQuestion => {
+            let reason = NetProblem::ServerSilent;
+            ask_about(LaunchProblem::Proxy { hop: 0, reason }, window, cx);
         }
         Scene::BareQuestion => {
             let (is_sure, place) = (false, Some(warsaw()));

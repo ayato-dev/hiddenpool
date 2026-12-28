@@ -1129,6 +1129,12 @@ gate:
     never_again_one: "Do not ask again for these profiles"
     never_again_few: "Do not ask again for these profiles"
     never_again_many: "Do not ask again for these profiles"
+  proxy:
+    title_single: "The profile did not open"
+    title_one: "%{count}\u00a0profile did not open"
+    title_few: "%{count}\u00a0profiles did not open"
+    title_many: "%{count}\u00a0profiles did not open"
+    text_many: "Their proxies do not work. The row of each profile says why."
   bare:
     title: "The proxy does not hide the IP address"
     text: "It is switched off or lets traffic through directly. Sites will see the real IP address of this computer."

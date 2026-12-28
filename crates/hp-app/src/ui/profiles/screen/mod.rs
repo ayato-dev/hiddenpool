@@ -461,7 +461,8 @@ impl ProfilesScreen {
     fn ask_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lists = self.lists(cx);
         // Somebody may have answered already, or closed the profile.
-        self.unasked.retain(|id| gate::is_asked(lists.session(*id)));
+        let is_asked = |id| gate::is_asked(lists.profile(id), lists.session(id));
+        self.unasked.retain(|id| is_asked(*id));
         if !self.unasked.is_empty() && !window.has_active_dialog(cx) {
             let asked = gate::ask(&self.unasked, window, cx);
             self.unasked.retain(|id| !asked.contains(id));

@@ -265,6 +265,6 @@ A new version may bring newer browsers. Your profiles stay on the one they have 
 | Smart App Control blocks the program | There is no way to add an exception. HiddenPool runs only with Smart App Control turned off |
 | macOS won't open the program | Click **Done**, then go to **System Settings** → **Privacy & Security** and click **Open Anyway** at the bottom |
 | HiddenPool asks to be moved to Applications | It was opened from inside the `.dmg` file. Drag it to Applications and open it there |
-| A profile won't open | The reason is shown in its row |
+| A profile won't open | The reason is shown in its row. If it is the proxy, HiddenPool offers to try again or to choose another one |
 | A proxy doesn't respond | Click **Check** on the **Proxies** page to see which step failed |
 | Support asks for details | Settings, **Diagnostics**, **Support information**. It contains no passwords or profile names |

@@ -1,5 +1,6 @@
 //! Questions before a profile goes online (07 §12): without its browser, without a proxy, behind
-//! one that hides nothing, or with a fingerprint that tells of another place than the proxy does.
+//! one that does not work or hides nothing, or with a fingerprint that tells of another place than
+//! the proxy does.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -27,7 +28,7 @@ use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::metrics;
 
 use super::broken::{self, Answer};
-use super::{entries, fingerprint, password, send, undo};
+use super::{entries, fingerprint, opening, password, send, undo};
 use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::card::{cancel, trouble};
 use crate::ui::confirm::{self, Question};
@@ -354,33 +355,45 @@ pub fn question_of(state: Option<&SessionState>) -> Option<&GeoQuestion> {
 enum Kind {
     Foreign,
     Computer,
+    Proxy,
     Bare { is_sure: bool },
     Place,
 }
 
-fn kind_of(state: Option<&SessionState>) -> Option<Kind> {
-    match state {
-        Some(SessionState::Failed(problem)) => match problem {
-            LaunchProblem::ForeignExtensions { .. } => Some(Kind::Foreign),
-            LaunchProblem::Computer { .. } => Some(Kind::Computer),
-            LaunchProblem::Bare { is_sure, .. } => Some(Kind::Bare { is_sure: *is_sure }),
-            LaunchProblem::Geo(_) => Some(Kind::Place),
-            _ => None,
-        },
+fn kind_of(card: Option<&ProfileCard>, state: Option<&SessionState>) -> Option<Kind> {
+    let Some(SessionState::Failed(problem)) = state else {
+        return None;
+    };
+    match problem {
+        LaunchProblem::ForeignExtensions { .. } => Some(Kind::Foreign),
+        LaunchProblem::Computer { .. } => Some(Kind::Computer),
+        // Another proxy would help.
+        LaunchProblem::Proxy { .. }
+        | LaunchProblem::NoProgram { .. }
+        | LaunchProblem::PasswordLost
+        | LaunchProblem::KeyRefused
+        | LaunchProblem::ExitUnknown
+        | LaunchProblem::ExitChanging
+        | LaunchProblem::PlaceUnknown { .. }
+        | LaunchProblem::NoRoute => card
+            .is_some_and(|card| card.route_id != RouteId::DIRECT)
+            .then_some(Kind::Proxy),
+        LaunchProblem::Bare { is_sure, .. } => Some(Kind::Bare { is_sure: *is_sure }),
+        LaunchProblem::Geo(_) => Some(Kind::Place),
         _ => None,
     }
 }
 
-/// Whether the profile waits for a word of the person.
-pub fn is_asked(state: Option<&SessionState>) -> bool {
-    kind_of(state).is_some()
+/// Whether a profile in this state waits for a word of the person.
+pub fn is_asked(card: Option<&ProfileCard>, state: Option<&SessionState>) -> bool {
+    kind_of(card, state).is_some()
 }
 
 /// Asks about what has kept these profiles from opening, about one kind of it at a time. Answers
 /// with those it has asked about; the others are still to be asked.
 pub fn ask(ids: &[ProfileId], window: &mut Window, cx: &mut App) -> Vec<ProfileId> {
     let lists = entries::lists(cx);
-    let kind_of = |id: &ProfileId| kind_of(lists.session(*id));
+    let kind_of = |id: &ProfileId| kind_of(lists.profile(*id), lists.session(*id));
     let Some(kind) = ids.iter().filter_map(kind_of).min() else {
         return Vec::new();
     };
@@ -389,6 +402,7 @@ pub fn ask(ids: &[ProfileId], window: &mut Window, cx: &mut App) -> Vec<ProfileI
     match kind {
         Kind::Foreign => ask_about_foreign(same.clone(), window, cx),
         Kind::Computer => ask_about_computer(same.clone(), window, cx),
+        Kind::Proxy => ask_about_proxy(same.clone(), window, cx),
         Kind::Bare { is_sure } => ask_about_bare(same.clone(), is_sure, window, cx),
         Kind::Place => ask_about_place(same.clone(), window, cx),
     }
@@ -489,6 +503,46 @@ fn change_row(change: &ComputerChange, cx: &App) -> FormRow {
     let text = i18n::locale(cx).fill("gate.place.change", &values);
     let name = i18n::text(&format!("profiles.fingerprint.{key}"), cx);
     FormRow::told(name, text)
+}
+
+/// Nothing gets through the proxy, so the browser has not even started.
+fn ask_about_proxy(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let lists = entries::lists(cx);
+        let mut ways = ids.iter().filter_map(|id| lists.profile(*id));
+        let first = ways.next().map_or(RouteId::DIRECT, |card| card.route_id);
+        let has_one_way = ways.all(|card| card.route_id == first);
+        let proxy = has_one_way.then(|| {
+            let label = i18n::text("proxies.what.proxy", cx);
+            FormRow::told(label, proxies::words::name(first, cx))
+        });
+        let mut problems = ids.iter().filter_map(|id| match lists.session(*id) {
+            Some(SessionState::Failed(problem)) => Some(opening::explain(problem, cx)),
+            _ => None,
+        });
+        let problem = problems.next().unwrap_or_default();
+        let text = if problems.all(|other| other == problem) {
+            problem
+        } else {
+            i18n::text("gate.proxy.text_many", cx)
+        };
+        let again = {
+            let ids = ids.clone();
+            let label = i18n::text("profiles.try_again", cx);
+            Action::new("gate-again", label, ActionLook::Quiet, move |window, cx| {
+                window.close_dialog(cx);
+                go(ids.clone(), OnMismatch::Ask, false, cx);
+            })
+        };
+        let choose = choose_proxy(first, ids.clone(), ids.clone(), cx);
+        let title = i18n::text_counted("gate.proxy.title", ids.len(), cx);
+        dialog::titled(dialog, title, metrics::WINDOW, cx).child(
+            Contents::new()
+                .about(text)
+                .children(FormGroup::some(proxy))
+                .buttons([cancel("gate-cancel", cx), again, choose]),
+        )
+    });
 }
 
 /// Where a proxy comes out of which nobody can tell whether it is switched off.

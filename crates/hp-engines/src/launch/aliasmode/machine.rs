@@ -89,7 +89,7 @@ const FEATURES: [&str; 14] = [
 /// phones and at Macs with a processor of Intel.
 const ON_COMPUTERS: [&str; 2] = ["primitive-index", "timestamp-query"];
 /// The drivers of NVIDIA for Linux do not have it.
-const NOT_WITH_VULKAN: &str = "shader-f16";
+const NO_FEATURE_OF_VULKAN: &str = "shader-f16";
 /// What it can do with threads that go side by side; the first without the second where nobody can
 /// choose how many.
 const SUBGROUPS: [&str; 2] = ["subgroups", "subgroup-size-control"];
@@ -98,9 +98,9 @@ const PACKED: [&str; 2] = ["texture-compression-bc", "texture-compression-bc-sli
 const PACKED_FOR_PHONES: [&str; 2] = ["texture-compression-astc", "texture-compression-etc2"];
 const PACKED_BY_APPLE: [&str; 1] = ["texture-compression-astc-sliced-3d"];
 
-/// What `WebGL` can do on a computer with Windows or Linux, and the numbers in which a Mac
-/// differs from it. Without `WEBGL_debug_shaders`, here and for phones: it would show the shaders
-/// of a page in the language of the system here.
+/// What `WebGL` can do on a computer with Windows, and the numbers in which a Mac differs from it. They
+/// stand for Linux with Mesa as well: nobody has looked at that. Without `WEBGL_debug_shaders`, here
+/// and for phones: it would show the shaders of a page in the language of the system here.
 const COMPUTER_EXTENSIONS: [&str; 47] = [
     "ANGLE_instanced_arrays",
     "EXT_blend_minmax",
@@ -165,6 +165,48 @@ const COMPUTER_LIMITS: [(&str, u32); 12] = [
     ("MAX_VIEWPORT_DIMS_WIDTH", 32_767),
     ("UNIFORM_BUFFER_OFFSET_ALIGNMENT", 256),
 ];
+
+/// Chrome for Linux draws with a card of NVIDIA through Vulkan. This it cannot do then, and in these
+/// numbers it differs from Windows or a Mac.
+const NOT_WITH_VULKAN: [&str; 3] = [
+    "KHR_parallel_shader_compile",
+    "WEBGL_clip_cull_distance",
+    "WEBGL_provoking_vertex",
+];
+const VULKAN_LIMITS: [(&str, u32); 30] = [
+    ("ALIASED_LINE_WIDTH_RANGE_MAX", 64),
+    ("ALIASED_LINE_WIDTH_RANGE_MIN", 1),
+    ("ALIASED_POINT_SIZE_RANGE_MIN", 1),
+    ("MAX_3D_TEXTURE_SIZE", 16_384),
+    ("MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS", 2_147_483_647),
+    ("MAX_COMBINED_TEXTURE_IMAGE_UNITS", 64),
+    ("MAX_COMBINED_UNIFORM_BLOCKS", 60),
+    ("MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS", 2_147_483_647),
+    ("MAX_CUBE_MAP_TEXTURE_SIZE", 32_768),
+    ("MAX_ELEMENT_INDEX", 1_073_741_823),
+    ("MAX_FRAGMENT_INPUT_COMPONENTS", 128),
+    ("MAX_FRAGMENT_UNIFORM_BLOCKS", 16),
+    ("MAX_FRAGMENT_UNIFORM_COMPONENTS", 16_384),
+    ("MAX_FRAGMENT_UNIFORM_VECTORS", 4096),
+    ("MAX_RENDERBUFFER_SIZE", 32_768),
+    ("MAX_SAMPLES", 8),
+    ("MAX_TEXTURE_IMAGE_UNITS", 32),
+    ("MAX_TEXTURE_LOD_BIAS", 15),
+    ("MAX_TEXTURE_SIZE", 32_768),
+    ("MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS", 128),
+    ("MAX_UNIFORM_BLOCK_SIZE", 65_536),
+    ("MAX_UNIFORM_BUFFER_BINDINGS", 72),
+    ("MAX_VERTEX_OUTPUT_COMPONENTS", 124),
+    ("MAX_VERTEX_TEXTURE_IMAGE_UNITS", 32),
+    ("MAX_VERTEX_UNIFORM_BLOCKS", 16),
+    ("MAX_VERTEX_UNIFORM_COMPONENTS", 16_384),
+    ("MAX_VERTEX_UNIFORM_VECTORS", 4096),
+    ("MAX_VIEWPORT_DIMS_HEIGHT", 32_768),
+    ("MAX_VIEWPORT_DIMS_WIDTH", 32_768),
+    ("UNIFORM_BUFFER_OFFSET_ALIGNMENT", 64),
+];
+/// The only one of them that is not whole.
+const LARGEST_POINT_OF_VULKAN: (&str, f64) = ("ALIASED_POINT_SIZE_RANGE_MAX", 2047.9375);
 
 /// What only a computer with Windows can do, and what only a Mac has of the numbers. It counts for
 /// Macs with a processor of Intel: those are what such a computer passes for.
@@ -367,7 +409,7 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
         .chain(can)
         .chain(own.iter().copied().flatten())
         .copied()
-        .filter(|name| !is_vulkan || *name != NOT_WITH_VULKAN)
+        .filter(|name| !is_vulkan || *name != NO_FEATURE_OF_VULKAN)
         .collect();
     let info = json!({
         "vendor": vendor,
@@ -384,33 +426,49 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
         ("webgpu", json!({ "info": info, "features": features })),
     ];
     let is_on_mac = here == OsFamily::Macos;
-    let extensions: Vec<&str> = match kind {
-        DeviceKind::Android | DeviceKind::Iphone => PHONE_EXTENSIONS.to_vec(),
-        DeviceKind::Linux => COMPUTER_EXTENSIONS.to_vec(),
-        DeviceKind::Windows if is_on_mac => COMPUTER_EXTENSIONS.to_vec(),
-        DeviceKind::Mac if !is_on_mac => {
-            let mut some = COMPUTER_EXTENSIONS.to_vec();
-            some.retain(|name| !NOT_ON_MACS.contains(name));
-            some
+    let (missing, limits): (&[&str], &[(&str, u32)]) = match kind {
+        DeviceKind::Android | DeviceKind::Iphone => {
+            told.push(("gl_extensions", json!(PHONE_EXTENSIONS)));
+            if gpu.name().starts_with("Mali") {
+                told.push(("gl_limits", json!({ "MAX_TEXTURE_SIZE": 8192 })));
+            }
+            return told;
         }
-        _ => return told,
+        DeviceKind::Linux if is_vulkan => (&NOT_WITH_VULKAN, &VULKAN_LIMITS),
+        DeviceKind::Linux => (&[], &COMPUTER_LIMITS),
+        DeviceKind::Windows if is_on_mac => (&[], &COMPUTER_LIMITS),
+        DeviceKind::Mac if !is_on_mac => (&NOT_ON_MACS, &MAC_LIMITS),
+        DeviceKind::This | DeviceKind::Windows | DeviceKind::Mac => return told,
     };
+    let mut extensions = COMPUTER_EXTENSIONS.to_vec();
+    extensions.retain(|name| !missing.contains(name));
     told.push(("gl_extensions", json!(extensions)));
-    if !kind.is_phone() {
-        let limits: &[(&str, u32)] = if kind == DeviceKind::Mac {
-            &MAC_LIMITS
-        } else {
-            &COMPUTER_LIMITS
-        };
-        let limits: Map<_, _> = limits
-            .iter()
-            .map(|(name, limit)| ((*name).to_owned(), json!(limit)))
-            .collect();
-        told.push(("gl_limits", Value::Object(limits)));
-    } else if gpu.name().starts_with("Mali") {
-        told.push(("gl_limits", json!({ "MAX_TEXTURE_SIZE": 8192 })));
+    let whole = limits.iter();
+    let whole = whole.map(|(name, limit)| ((*name).to_owned(), json!(limit)));
+    let mut limits: Map<_, _> = whole.collect();
+    if is_vulkan {
+        let (name, limit) = LARGEST_POINT_OF_VULKAN;
+        limits.insert(name.to_owned(), json!(limit));
+        told.push(("gl_precisions", precisions_of_vulkan()));
     }
+    told.push(("gl_limits", Value::Object(limits)));
     told
+}
+
+/// There the smaller numbers of a shader are really smaller. Elsewhere all are as the largest.
+fn precisions_of_vulkan() -> Value {
+    let mut told = Map::new();
+    for shader in ["VERTEX_SHADER", "FRAGMENT_SHADER"] {
+        for size in ["LOW", "MEDIUM"] {
+            for (kind, most, precision) in [("FLOAT", 15, 10), ("INT", 14, 0)] {
+                told.insert(
+                    format!("{shader}.{size}_{kind}"),
+                    json!({ "rangeMin": 15, "rangeMax": most, "precision": precision }),
+                );
+            }
+        }
+    }
+    Value::Object(told)
 }
 
 /// What the headers `Sec-CH-UA-*` tell too.
@@ -862,6 +920,21 @@ mod tests {
         assert_eq!(processor(amd), (json!("x86"), json!("")));
         let apple = "ANGLE (Apple, ANGLE Metal Renderer: Apple M3, Unspecified Version)";
         assert_eq!(processor(apple).0, "arm");
+
+        // A card of NVIDIA has other numbers with Linux than with Windows, wherever the browser runs.
+        let vulkan =
+            "ANGLE (NVIDIA, Vulkan 1.4.312 (NVIDIA NVIDIA GeForce RTX 3060 (0x00002504)), NVIDIA)";
+        for here in [OsFamily::Windows, OsFamily::Macos] {
+            let linux = on(here, DeviceKind::Linux, vulkan);
+            let limits = &linux["gl_limits"];
+            assert_eq!(limits["MAX_VERTEX_UNIFORM_VECTORS"], 4096);
+            assert_eq!(limits["ALIASED_POINT_SIZE_RANGE_MAX"], 2047.9375);
+            let medium = &linux["gl_precisions"]["FRAGMENT_SHADER.MEDIUM_FLOAT"];
+            assert_eq!(medium["precision"], 10);
+            let extensions = &linux["gl_extensions"];
+            assert!(!has(extensions, "KHR_parallel_shader_compile"));
+            assert!(has(extensions, "WEBGL_polygon_mode"));
+        }
 
         let phone = on(OsFamily::Macos, DeviceKind::Android, "Mali-G715");
         let renderer = "ANGLE (ARM, Mali-G715, OpenGL ES 3.2)";

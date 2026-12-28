@@ -39,10 +39,22 @@ pub struct Network {
 /// The task bar of Windows 11 and that of Windows 10, in CSS pixels.
 const TASK_BAR: u32 = 48;
 const TASK_BAR_10: u32 = 40;
-/// The menu bar of a Mac, in CSS pixels, and of those with a notch in the screen.
-const MENU_BAR: u32 = 25;
-const NOTCH_BAR: u32 = 38;
-const NOTCHED: [(u32, u32); 4] = [(1470, 956), (1512, 982), (1710, 1112), (1728, 1117)];
+/// The menu bar of a Mac, in CSS pixels, since macOS 26 and before, and the same around a notch in the
+/// screen.
+const MENU_BAR: u32 = 31;
+const MENU_BAR_15: u32 = 25;
+const NOTCH_BAR: u32 = 33;
+const NOTCH_BAR_15: u32 = 38;
+const NOTCHED: [(u32, u32); 5] = [
+    (1470, 956),
+    (1512, 982),
+    (1710, 1107),
+    (1710, 1112),
+    (1728, 1117),
+];
+/// The Dock of a Mac nobody has changed, and how much more it takes on some.
+const DOCK: u32 = 78;
+const DOCKS: usize = 9;
 /// The bar at the top of a desktop with Ubuntu.
 const TOP_BAR: u32 = 32;
 /// What Android and its Chrome keep of the screen for themselves, in CSS pixels.
@@ -135,7 +147,17 @@ impl Launch<'_> {
                 let screen = self.identity.screen;
                 let size = screen.map(|screen| (screen.width, screen.height));
                 let has_notch = size.is_some_and(|size| NOTCHED.contains(&size));
-                (if has_notch { NOTCH_BAR } else { MENU_BAR }, 0)
+                let version = self.identity.os.version.split('.').next();
+                let version = version.and_then(|version| version.parse::<u16>().ok());
+                let is_new = version.is_some_and(|version| version >= 26);
+                let menu = match (has_notch, is_new) {
+                    (false, false) => MENU_BAR_15,
+                    (false, true) => MENU_BAR,
+                    (true, false) => NOTCH_BAR_15,
+                    (true, true) => NOTCH_BAR,
+                };
+                let more = (self.chance)(&self.identity.seed, "dock", DOCKS);
+                (menu, DOCK + u32::try_from(more).unwrap_or_default())
             }
             DeviceKind::Linux => (TOP_BAR, 0),
             DeviceKind::Android | DeviceKind::Iphone => (0, 0),
@@ -381,6 +403,37 @@ mod tests {
             version.clone_into(&mut identity.os.version);
             let window = launch(&identity, &options).window().unwrap();
             assert_eq!((window.y, window.height), (0, height), "{version}");
+        }
+    }
+
+    #[test]
+    fn a_mac_has_the_menu_bar_of_its_system_and_a_dock() {
+        let mut identity = identity(Machine::ALIASMODE);
+        identity.os.family = OsFamily::Macos;
+        identity.device = Some(Device {
+            kind: DeviceKind::Mac,
+            model: "pro-16-m4-max".to_owned(),
+            gpu: Gpu {
+                vendor: String::new(),
+                renderer: String::new(),
+            },
+            density: 20_000,
+            battery: None,
+            cameras: 1,
+            microphones: 1,
+        });
+        let options = LaunchOptions::default();
+        for (version, width, height, top) in [
+            ("26.7.4", 1728, 1117, 33),
+            ("15.8.4", 1728, 1117, 38),
+            ("27.3", 1920, 1080, 31),
+            ("14.8.8", 1920, 1080, 25),
+        ] {
+            version.clone_into(&mut identity.os.version);
+            identity.screen = Some(ScreenSize { width, height });
+            let window = launch(&identity, &options).window().unwrap();
+            let free = height - u32::try_from(top).unwrap() - 82;
+            assert_eq!((window.y, window.height), (top, free), "{version}");
         }
     }
 

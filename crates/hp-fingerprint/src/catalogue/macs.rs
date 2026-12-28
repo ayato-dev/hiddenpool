@@ -19,7 +19,7 @@ const STUDIO: &str = "Mac Studio";
 /// As macOS sets them up.
 const RETINA_13: Shown = Shown::new(1440, 900, 20_000);
 const AIR_13: Shown = Shown::new(1470, 956, 20_000);
-const AIR_15: Shown = Shown::new(1710, 1112, 20_000);
+const AIR_15: Shown = Shown::new(1710, 1107, 20_000);
 const PRO_14: Shown = Shown::new(1512, 982, 20_000);
 const PRO_15: Shown = Shown::new(1680, 1050, 20_000);
 const PRO_16: Shown = Shown::new(1728, 1117, 20_000);

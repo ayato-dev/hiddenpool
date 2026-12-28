@@ -329,12 +329,17 @@ fn screen(launch: &Launch<'_>) -> Value {
         screen["avail_top"] = json!(top);
     }
     if let Some(device) = &identity.device {
-        let is_mac = device.kind == DeviceKind::Mac;
-        let is_wide = is_mac || device.kind == DeviceKind::Iphone;
+        // Beside a Mac there may stand a monitor like any other, and only those have the scale 1.
+        let is_of_apple = device.kind == DeviceKind::Mac && device.density > 10_000;
+        let is_wide = is_of_apple || device.kind == DeviceKind::Iphone;
         screen["device_pixel_ratio"] = json!(f64::from(device.density) / 10_000.);
-        screen["color_depth"] = json!(if is_mac { 30 } else { 24 });
+        screen["color_depth"] = json!(if is_of_apple { 30 } else { 24 });
         screen["color_gamut"] = json!(if is_wide { "p3" } else { "srgb" });
-        screen["hdr"] = json!(false);
+        // The screens of the MacBook Pro since 2021.
+        let is_bright = ["pro-14-", "pro-16-"]
+            .iter()
+            .any(|name| device.model.starts_with(name));
+        screen["hdr"] = json!(is_of_apple && is_bright && has_chip_of_apple(&device.gpu));
     }
     screen
 }
@@ -1225,6 +1230,33 @@ mod tests {
         assert!(!labels(&mac).iter().any(|label| label.contains("FaceTime")));
         let phone = device(DeviceKind::Android, "Pixel 8", "Mali-G715");
         assert_eq!(labels(&phone)[1], "camera-0 camera 1, facing front");
+    }
+
+    /// Colours of ten bits and brightness beyond white go together there.
+    #[test]
+    fn only_the_macbook_pro_of_today_is_brighter_than_white() {
+        let options = LaunchOptions::default();
+        let apple = "ANGLE (Apple, ANGLE Metal Renderer: Apple M4, Unspecified Version)";
+        let amd = "ANGLE (AMD, ANGLE Metal Renderer: AMD Radeon Pro 5300M, Unspecified Version)";
+        for (model, renderer, wanted) in [
+            ("pro-16-m4-max", apple, true),
+            ("pro-13-m2", apple, false),
+            ("mini-m4", apple, false),
+            ("pro-16-2019", amd, false),
+        ] {
+            let mac = device(DeviceKind::Mac, model, renderer);
+            let screen = screen(&launch(&mac, &options));
+            assert_eq!(screen["hdr"], wanted, "{model}");
+        }
+        let mut beside = device(DeviceKind::Mac, "pro-16-m4-max", apple);
+        beside.device.as_mut().unwrap().density = 10_000;
+        let screen = screen(&launch(&beside, &options));
+        let told = (
+            &screen["hdr"],
+            &screen["color_depth"],
+            &screen["color_gamut"],
+        );
+        assert_eq!(told, (&json!(false), &json!(24), &json!("srgb")));
     }
 
     #[test]

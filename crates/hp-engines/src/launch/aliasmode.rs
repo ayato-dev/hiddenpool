@@ -345,7 +345,7 @@ mod tests {
             #[cfg(not(target_os = "macos"))]
             "--window-size=1920,1032",
             #[cfg(target_os = "macos")]
-            "--window-size=1920,1055",
+            "--window-size=1920,973",
         ] {
             assert!(
                 args.iter().any(|arg| arg == wanted),

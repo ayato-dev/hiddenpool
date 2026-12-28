@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(config["screen.width"], 1920);
         // Without the bar of Windows or that of macOS.
         let free = if cfg!(target_os = "macos") {
-            1055
+            971
         } else {
             1032
         };

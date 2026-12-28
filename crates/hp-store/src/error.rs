@@ -6,7 +6,7 @@ use hp_domain::profile::{MAX_STAGES, MAX_TAGS};
 use hp_domain::route::tor::TorProblem;
 use hp_domain::route::tunnel::TunnelProblem;
 use hp_domain::route::xray::ServerProblem;
-use hp_domain::route::{LONGEST_CHAIN, ProxyProblem, WayProblem};
+use hp_domain::route::{LONGEST_CHAIN, WayProblem};
 use hp_domain::settings::SettingsError;
 use hp_domain::{
     AgentId, ErrorCode, GroupId, HasErrorCode, ProfileId, RouteId, StageId, SubscriptionId,
@@ -135,14 +135,7 @@ fn sqlite_code(code: SqliteCode) -> ErrorCode {
 
 fn reason_of(problem: WayProblem) -> &'static str {
     match problem {
-        WayProblem::Proxy(problem) => match problem {
-            ProxyProblem::Login => "proxy_login",
-            ProxyProblem::LoginNotUsed => "proxy_login_not_used",
-            ProxyProblem::Password => "proxy_password",
-            ProxyProblem::PasswordNotUsed => "proxy_password_not_used",
-            ProxyProblem::PasswordMissing => "proxy_password_missing",
-            ProxyProblem::Key(_) => "proxy_key",
-        },
+        WayProblem::Proxy(problem) => problem.name(),
         WayProblem::Tunnel(TunnelProblem::Key) | WayProblem::Server(ServerProblem::Key) => {
             "vpn_key"
         }

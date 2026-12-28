@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hp_domain::extension::Family;
-use hp_platform::files::{remove, replace};
+use hp_platform::files::{patiently, remove, replace};
 use serde_json::Value;
 
 use crate::archive::{self, Entry};
@@ -95,7 +95,7 @@ fn for_chromium(folder: &Path, wanted: &[Installed]) -> io::Result<Vec<PathBuf>>
             } else {
                 link_all(from, &half)?;
             }
-            std::fs::rename(&half, ours)?;
+            patiently(|| std::fs::rename(&half, ours))?;
         }
     }
     Ok(there.iter().flat_map(|(ours, _)| parts(ours)).collect())
@@ -501,6 +501,30 @@ mod tests {
             Vec::<PathBuf>::new()
         );
         assert!(!now[0].exists());
+    }
+
+    /// As an antivirus does it: Windows gives a folder no other name while a file in it is open.
+    #[cfg(windows)]
+    #[test]
+    fn files_somebody_looks_at_do_not_keep_an_extension_out() {
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let one = library(root.path(), "one", "v1", "1");
+        let folder = profile.join(UNPACKED_HERE);
+        let (new, ours) = (folder.join("new"), own_folder(&folder, &one));
+        let looks = std::thread::spawn(move || {
+            while !ours.exists() {
+                if let Ok(held) = std::fs::File::open(new.join(manifest::NAME)) {
+                    std::thread::sleep(Duration::from_secs(1));
+                    drop(held);
+                    return;
+                }
+            }
+        });
+        install(&profile, Family::Chromium, &[one]).unwrap();
+        looks.join().unwrap();
     }
 
     #[test]

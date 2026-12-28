@@ -26,7 +26,8 @@ use crate::engines::EnginesService;
 use crate::error::CoreError;
 use crate::extensions::ExtensionsService;
 use crate::profiles::ProfileFolders;
-use crate::seal::{Hears, SealService, files};
+use crate::seal::files::{self, blocking};
+use crate::seal::{Hears, SealService};
 use crate::sessions::SessionsService;
 
 /// No profile has been sealed that often: whoever says so has made the number up.
@@ -47,18 +48,6 @@ pub(crate) struct TransferParts {
 /// A cheap handle; clones share one state.
 #[derive(Clone)]
 pub(crate) struct TransferService(Arc<TransferParts>);
-
-/// Runs blocking work with files; a panic in it is a fault of the disk for whoever asks.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, TransferProblem> + Send + 'static,
-) -> Result<T, TransferProblem> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, "work with a file of profiles fell over");
-            Err(TransferProblem::Disk)
-        })
-}
 
 impl TransferService {
     pub fn new(parts: TransferParts) -> Self {
@@ -161,7 +150,7 @@ impl TransferService {
             };
             let lock = lock.as_ref().map(|(envelope, key)| (envelope.clone(), key));
             let bytes = file::write(Path::new(&path), lock, &about, &sources, &hears)?;
-            Ok((bytes, lost.into_iter().collect()))
+            Ok::<_, TransferProblem>((bytes, lost.into_iter().collect()))
         });
         let (bytes, lost_extensions) = written.await?;
         Ok(ProfileExportOutput {
@@ -335,7 +324,7 @@ impl TransferService {
         let placed = blocking(move || {
             let mut placed = Placed::new(folders);
             placed.take(&brought, &luggage, &data)?;
-            Ok((placed, luggage))
+            Ok::<_, TransferProblem>((placed, luggage))
         });
         let (placed, luggage) = self.or_give_back(&extensions, placed.await)?;
         let transfer = parts.store.transfer();
@@ -345,7 +334,7 @@ impl TransferService {
         let profile_ids = self.or_give_back(&extensions, unpacked)?;
         blocking(move || {
             placed.stay();
-            Ok(())
+            Ok::<_, TransferProblem>(())
         })
         .await?;
         parts.extensions.tell();
@@ -420,7 +409,8 @@ impl Placed {
                 }
                 std::fs::create_dir_all(aside.archives(id))?;
                 files::mark_foreign(&aside, id, generation)?;
-                std::fs::rename(from, aside.archive(id, generation, files::WHOLE))?;
+                let archive = aside.archive(id, generation, files::WHOLE);
+                patiently(|| std::fs::rename(&from, &archive))?;
                 let found = files::find(&aside, id, sealed.envelope.key_id);
                 if found != Some(generation) {
                     return Err(TransferProblem::Damaged);
@@ -434,7 +424,7 @@ impl Placed {
             if let Some(key) = &data.cookie_key {
                 hp_engines::bind_cookie_key(&from, key)?;
             }
-            std::fs::rename(from, aside.path(id))?;
+            patiently(|| std::fs::rename(&from, aside.path(id)))?;
         }
         Ok(())
     }

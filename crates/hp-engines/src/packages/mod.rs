@@ -743,8 +743,8 @@ fn make_sure_it_fits(
     for_version: Option<u64>,
 ) -> Result<(), Failure> {
     let archive = file.size.saturating_sub(arrived) + RESERVE;
-    // Both folders are on one disk unless the person has moved one of them; then a little more than
-    // necessary is asked for.
+    // Both folders are on one disk unless a link leads elsewhere; then a little more than necessary
+    // is asked for.
     let whole = archive + file.unpacked_size;
     for (free, needed) in [(for_version, whole), (for_download, archive)] {
         if free.is_some_and(|free| free < needed) {

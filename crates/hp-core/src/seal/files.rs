@@ -25,30 +25,23 @@ use crate::profiles::ProfileFolders;
 /// The disk must not be filled to the last byte: Windows and the browsers need some too.
 const SPARE: u64 = 256 << 20;
 
+/// Runs blocking work with files; a panic in it is an error of the disk for whoever asks.
+pub async fn blocking<T, E>(work: impl FnOnce() -> Result<T, E> + Send + 'static) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: From<io::Error> + Send + 'static,
+{
+    let done = tokio::task::spawn_blocking(work).await;
+    done.unwrap_or_else(|fallen| Err(io::Error::from(fallen).into()))
+}
+
 /// Hears how much is done of how much, and answers whether to go on.
 pub type Progress<'a> = &'a mut dyn FnMut(u64, u64) -> bool;
 
-fn problem(error: &io::Error) -> SealProblem {
-    match archive::problem_in(error) {
-        Some(ArchiveProblem::Newer) => return SealProblem::Newer,
-        Some(_) => return SealProblem::Damaged,
-        None => {}
-    }
-    match error.kind() {
-        io::ErrorKind::NotFound => SealProblem::Missing,
-        io::ErrorKind::StorageFull => SealProblem::NoRoom,
-        io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy => SealProblem::Busy,
-        _ if tells_of_holder(error) => SealProblem::Busy,
-        _ => {
-            tracing::error!(%error, "the data of a profile are neither sealed nor opened");
-            SealProblem::Disk
-        }
-    }
-}
-
-fn of_folder(error: FolderProblem) -> SealProblem {
-    match error {
-        FolderProblem::Io(error) => problem(&error),
+/// What an error in the work with files means for the person.
+pub fn told(problem: impl Into<FolderProblem>) -> SealProblem {
+    match problem.into() {
+        FolderProblem::Io(error) => of_disk(&error),
         FolderProblem::Busy => SealProblem::Busy,
         FolderProblem::Stopped => SealProblem::Stopped,
         FolderProblem::Name => SealProblem::Name,
@@ -56,10 +49,27 @@ fn of_folder(error: FolderProblem) -> SealProblem {
     }
 }
 
-pub fn make_sure_of_room(at: &Path, wanted: u64) -> Result<(), SealProblem> {
+fn of_disk(error: &io::Error) -> SealProblem {
+    match archive::problem_in(error) {
+        Some(ArchiveProblem::Newer) => return SealProblem::Newer,
+        Some(_) => return SealProblem::Damaged,
+        None => {}
+    }
+    let problem = match error.kind() {
+        io::ErrorKind::StorageFull => return SealProblem::NoRoom,
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy => return SealProblem::Busy,
+        _ if tells_of_holder(error) => return SealProblem::Busy,
+        io::ErrorKind::NotFound => SealProblem::Missing,
+        _ => SealProblem::Disk,
+    };
+    tracing::error!(%error, "the files of a profile cannot be worked with");
+    problem
+}
+
+pub fn make_sure_of_room(at: &Path, wanted: u64) -> io::Result<()> {
     let free = hp_platform::os::free_space(at);
     match free {
-        Some(free) if free < wanted.saturating_add(SPARE) => Err(SealProblem::NoRoom),
+        Some(free) if free < wanted.saturating_add(SPARE) => Err(io::ErrorKind::StorageFull.into()),
         _ => Ok(()),
     }
 }
@@ -109,15 +119,15 @@ pub fn pack(
     key: &DataKey,
     contents: &Contents<'_>,
     progress: Progress<'_>,
-) -> Result<Written, SealProblem> {
+) -> Result<Written, FolderProblem> {
     let folder = folders.path(id);
-    let open_bytes = folder::weigh(&folder, contents.is_left_out).map_err(of_folder)?;
+    let open_bytes = folder::weigh(&folder, contents.is_left_out)?;
     let settings = with_cookie_key(contents.settings, &folder);
     // Writing is a half of the work, reading it again the other.
     let whole = open_bytes * 2;
     let archive_bytes = write_new(folders, id, key, contents, open_bytes, |writer| {
         let mut half = |done| progress(done, whole);
-        folder::pack(&settings, &folder, contents.is_left_out, writer, &mut half).map_err(of_folder)
+        folder::pack(&settings, &folder, contents.is_left_out, writer, &mut half)
     })?;
     let mut half = |done: u64| progress(open_bytes + done.min(open_bytes), whole);
     settle(folders, id, contents.generation, key, &mut half)?;
@@ -136,31 +146,29 @@ pub fn change_key(
     new: &DataKey,
     contents: &Contents<'_>,
     progress: Progress<'_>,
-) -> Result<Written, SealProblem> {
+) -> Result<Written, FolderProblem> {
     let (generation, old_key) = old;
-    let old = File::open(folders.archive(id, generation, WHOLE)).map_err(|e| problem(&e))?;
-    let size = old.metadata().map_err(|e| problem(&e))?.len();
-    let (_, mut old) = Reader::new(BufReader::new(old), old_key).map_err(|e| problem(&e))?;
+    let old = File::open(folders.archive(id, generation, WHOLE))?;
+    let size = old.metadata()?.len();
+    let (_, mut old) = Reader::new(BufReader::new(old), old_key)?;
     let whole = size * 2;
     let mut open_bytes = 0;
     let archive_bytes = write_new(folders, id, new, contents, size, |mut writer| {
         let mut piece = Zeroizing::new(vec![0; 256 * 1024]);
         loop {
-            let length = old.read(&mut piece).map_err(|e| problem(&e))?;
+            let length = old.read(&mut piece)?;
             if length == 0 {
                 return Ok(writer);
             }
-            writer
-                .write_all(&piece[..length])
-                .map_err(|e| problem(&e))?;
+            writer.write_all(&piece[..length])?;
             open_bytes += length as u64;
             if !progress(open_bytes, whole) {
-                return Err(SealProblem::Stopped);
+                return Err(FolderProblem::Stopped);
             }
         }
     })?;
     if is_foreign(folders, id, generation) {
-        mark_foreign(folders, id, contents.generation).map_err(|e| problem(&e))?;
+        mark_foreign(folders, id, contents.generation)?;
     }
     let mut half = |done: u64| progress(size + done.min(size), whole);
     settle(folders, id, contents.generation, new, &mut half)?;
@@ -198,26 +206,26 @@ fn write_new(
     key: &DataKey,
     contents: &Contents<'_>,
     expected: u64,
-    fill: impl FnOnce(Sink) -> Result<Sink, SealProblem>,
-) -> Result<u64, SealProblem> {
+    fill: impl FnOnce(Sink) -> Result<Sink, FolderProblem>,
+) -> Result<u64, FolderProblem> {
     let archives = folders.archives(id);
-    fs::create_dir_all(&archives).map_err(|e| problem(&e))?;
+    fs::create_dir_all(&archives)?;
     make_sure_of_room(&archives, expected + expected / 64)?;
     let path = folders.archive(id, contents.generation, NEW);
     // Of another archive that had this number.
-    remove(&folders.archive(id, contents.generation, FOREIGN)).map_err(|e| problem(&e))?;
+    remove(&folders.archive(id, contents.generation, FOREIGN))?;
     let written = (|| {
-        let file = File::create(&path).map_err(|e| problem(&e))?;
+        let file = File::create(&path)?;
         let header = Header {
             envelope: contents.envelope.clone(),
             generation: contents.generation,
             sealed_at: contents.now,
         };
-        let writer = Writer::new(BufWriter::new(file), &header, key).map_err(|e| problem(&e))?;
-        let file = fill(writer)?.finish().map_err(|e| problem(&e))?;
-        let file = file.into_inner().map_err(|e| problem(e.error()))?;
-        file.sync_all().map_err(|e| problem(&e))?;
-        Ok(file.metadata().map_err(|e| problem(&e))?.len())
+        let writer = Writer::new(BufWriter::new(file), &header, key)?;
+        let file = fill(writer)?.finish()?;
+        let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
+        file.sync_all()?;
+        Ok(file.metadata()?.len())
     })();
     if written.is_err() {
         // What is half written only takes the room.
@@ -231,19 +239,19 @@ fn check(
     path: &Path,
     key: &DataKey,
     progress: &mut dyn FnMut(u64) -> bool,
-) -> Result<(), SealProblem> {
-    let file = File::open(path).map_err(|e| problem(&e))?;
-    let (_, mut reader) = Reader::new(BufReader::new(file), key).map_err(|e| problem(&e))?;
+) -> Result<(), FolderProblem> {
+    let file = File::open(path)?;
+    let (_, mut reader) = Reader::new(BufReader::new(file), key)?;
     let mut piece = Zeroizing::new(vec![0; 256 * 1024]);
     let mut done = 0;
     loop {
-        let length = reader.read(&mut piece).map_err(|e| problem(&e))?;
+        let length = reader.read(&mut piece)?;
         if length == 0 {
             return Ok(());
         }
         done += length as u64;
         if !progress(done) {
-            return Err(SealProblem::Stopped);
+            return Err(FolderProblem::Stopped);
         }
     }
 }
@@ -256,13 +264,12 @@ fn settle(
     generation: u64,
     key: &DataKey,
     progress: &mut dyn FnMut(u64) -> bool,
-) -> Result<(), SealProblem> {
+) -> Result<(), FolderProblem> {
     let [new, whole] = [NEW, WHOLE].map(|ending| folders.archive(id, generation, ending));
     let settled = check(&new, key, progress).and_then(|()| {
-        patiently(|| fs::rename(&new, &whole))
-            // The name has to reach the disk as well, before the database speaks of it.
-            .and_then(|()| flush(&whole))
-            .map_err(|e| problem(&e))
+        patiently(|| fs::rename(&new, &whole))?;
+        // The name has to reach the disk as well, before the database speaks of it.
+        Ok(flush(&whole)?)
     });
     if settled.is_err() {
         for archive in [new, whole] {
@@ -280,27 +287,26 @@ pub fn unpack(
     key: &DataKey,
     open_bytes: u64,
     progress: Progress<'_>,
-) -> Result<(), SealProblem> {
+) -> Result<(), FolderProblem> {
     let half = folders.opening(id);
-    remove_folder(&half).map_err(|e| problem(&e))?;
+    remove_folder(&half)?;
     let unpacked = (|| {
-        fs::create_dir_all(&half).map_err(|e| problem(&e))?;
+        fs::create_dir_all(&half)?;
         // A profile nobody has opened yet has no archive.
         if generation > 0 {
             make_sure_of_room(&half, open_bytes)?;
-            let file = File::open(folders.archive(id, generation, WHOLE));
-            let file = BufReader::new(file.map_err(|e| problem(&e))?);
-            let (_, reader) = Reader::new(file, key).map_err(|e| problem(&e))?;
+            let file = File::open(folders.archive(id, generation, WHOLE))?;
+            let (_, reader) = Reader::new(BufReader::new(file), key)?;
             let mut done = |done| progress(done, open_bytes);
-            let settings = folder::unpack(reader, &half, &mut done).map_err(of_folder)?;
+            let settings = folder::unpack(reader, &half, &mut done)?;
             if is_foreign(folders, id, generation) {
-                hp_engines::keep_only_data(&half).map_err(|e| problem(&e))?;
+                hp_engines::keep_only_data(&half)?;
             }
-            bind_cookies(&settings, &half).map_err(|e| problem(&e))?;
+            bind_cookies(&settings, &half)?;
             // From now on they count instead of the archive, even when the power fails.
-            flush(&half).map_err(|e| problem(&e))?;
+            flush(&half)?;
         }
-        patiently(|| fs::rename(&half, folders.path(id))).map_err(|e| problem(&e))
+        Ok(patiently(|| fs::rename(&half, folders.path(id)))?)
     })();
     if unpacked.is_err()
         && let Err(error) = patiently(|| remove_folder(&half))
@@ -311,8 +317,8 @@ pub fn unpack(
 }
 
 /// Waits until what lies in the open is on the disk, whatever it is that has written it.
-pub fn flush_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
-    flush(&folders.path(id)).map_err(|e| problem(&e))
+pub fn flush_open(folders: &ProfileFolders, id: ProfileId) -> io::Result<()> {
+    flush(&folders.path(id))
 }
 
 /// What an archive says of itself, and its size.
@@ -349,12 +355,12 @@ pub fn to_open(
     id: ProfileId,
     known: u64,
     key: KeyId,
-) -> Result<u64, SealProblem> {
+) -> Result<u64, FolderProblem> {
     match find(folders, id, key) {
         Some(newest) => Ok(newest),
         None if known == 0 && unknown(folders, id, None)?.is_none() => Ok(0),
         // An empty profile in the place of data would hide that they are gone.
-        None => Err(SealProblem::Missing),
+        None => Err(io::Error::from(io::ErrorKind::NotFound).into()),
     }
 }
 
@@ -365,12 +371,12 @@ pub fn unknown(
     folders: &ProfileFolders,
     id: ProfileId,
     known: Option<KeyId>,
-) -> Result<Option<(Header, u64)>, SealProblem> {
+) -> Result<Option<(Header, u64)>, FolderProblem> {
     let numbers = numbers(folders, id);
     let Some(newest) = numbers.first().filter(|_| !folders.path(id).exists()) else {
         return Ok(None);
     };
-    let (header, size) = header(folders, id, *newest).map_err(|e| problem(&e))?;
+    let (header, size) = header(folders, id, *newest)?;
     Ok((Some(header.envelope.key_id) != known).then_some((header, size)))
 }
 
@@ -380,10 +386,10 @@ pub fn settings(
     id: ProfileId,
     generation: u64,
     key: &DataKey,
-) -> Result<Zeroizing<Vec<u8>>, SealProblem> {
-    let file = File::open(folders.archive(id, generation, WHOLE)).map_err(|e| problem(&e))?;
-    let (_, reader) = Reader::new(BufReader::new(file), key).map_err(|e| problem(&e))?;
-    folder::settings(reader).map_err(of_folder)
+) -> Result<Zeroizing<Vec<u8>>, FolderProblem> {
+    let file = File::open(folders.archive(id, generation, WHOLE))?;
+    let (_, reader) = Reader::new(BufReader::new(file), key)?;
+    folder::settings(reader)
 }
 
 /// Of all whole archives, the newest first.
@@ -407,11 +413,11 @@ pub fn next(folders: &ProfileFolders, id: ProfileId, known: u64) -> u64 {
 
 /// Archives beside a profile without a password are from a time its database does not remember, and
 /// may have what is nowhere else. Out of the way of the next ones they stay as long as the profile.
-pub fn spare(folders: &ProfileFolders, id: ProfileId, now: i64) -> Result<(), SealProblem> {
+pub fn spare(folders: &ProfileFolders, id: ProfileId, now: i64) -> io::Result<()> {
     for generation in numbers(folders, id) {
         let archive = folders.archive(id, generation, WHOLE);
         let spared = archive.with_file_name(format!("{generation}-{now}.{SPARED}"));
-        fs::rename(archive, spared).map_err(|e| problem(&e))?;
+        fs::rename(archive, spared)?;
         tracing::warn!(profile = %id, "an archive nobody knows of is put aside");
     }
     Ok(())
@@ -441,21 +447,20 @@ pub fn keep_only(folders: &ProfileFolders, id: ProfileId, numbers: &[u64]) {
 }
 
 /// Takes the open data away. What is held in one place does not keep what lies in the other.
-pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
+pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> io::Result<()> {
     let dropped = folders.throw_away(&folders.path(id));
-    let dropped = dropped.map_err(|e| problem(&e));
     drop_half(folders, id).and(dropped)
 }
 
 /// Takes away what was not unpacked to its end. All of it is in the archive.
-pub fn drop_half(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
-    patiently(|| remove_folder(&folders.opening(id))).map_err(|e| problem(&e))
+pub fn drop_half(folders: &ProfileFolders, id: ProfileId) -> io::Result<()> {
+    patiently(|| remove_folder(&folders.opening(id)))
 }
 
 /// All archives of a profile whose data lie in the open for good.
-pub fn drop_archives(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
+pub fn drop_archives(folders: &ProfileFolders, id: ProfileId) -> io::Result<()> {
     for archive in others(folders, id, &[]) {
-        patiently(|| fs::remove_file(&archive)).map_err(|e| problem(&e))?;
+        patiently(|| fs::remove_file(&archive))?;
     }
     // It stays while something is in it.
     let _ = fs::remove_dir(folders.archives(id));
@@ -512,20 +517,21 @@ mod tests {
 
         fn pack(&self, generation: u64) -> Result<Written, SealProblem> {
             let contents = self.contents(generation);
-            pack(&self.folders, self.id, &self.key, &contents, &mut |_, _| {
-                true
-            })
+            let mut goes_on = |_, _| true;
+            pack(&self.folders, self.id, &self.key, &contents, &mut goes_on).map_err(told)
         }
 
         fn unpack(&self, generation: u64) -> Result<(), SealProblem> {
+            let mut goes_on = |_, _| true;
             unpack(
                 &self.folders,
                 self.id,
                 generation,
                 &self.key,
                 0,
-                &mut |_, _| true,
+                &mut goes_on,
             )
+            .map_err(told)
         }
     }
 
@@ -691,7 +697,7 @@ mod tests {
         let stopped = pack(&desk.folders, desk.id, &desk.key, &contents, &mut |_, _| {
             false
         });
-        assert_eq!(stopped, Err(SealProblem::Stopped));
+        assert_eq!(stopped.map_err(told), Err(SealProblem::Stopped));
         assert_eq!(numbers(&desk.folders, desk.id), [] as [u64; 0]);
         assert_eq!(
             fs::read_dir(desk.folders.archives(desk.id))

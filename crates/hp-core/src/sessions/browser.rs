@@ -7,7 +7,6 @@ use hp_engines::refusal;
 use hp_platform::PlatformError;
 use hp_platform::pipe::ServerEnd;
 use hp_platform::process::{self, Child, Identity, Job, Process};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::sync::oneshot;
 
 use super::windows::Windows;
@@ -24,8 +23,6 @@ const TAIL: usize = 20;
 const GLANCES_EVERY: Duration = Duration::from_secs(1);
 #[cfg(target_os = "macos")]
 const STAYS_WITHOUT_WINDOWS: Duration = Duration::from_secs(2);
-/// A page may print a line of any length.
-const LINE: u64 = 4096;
 
 pub struct Browser {
     main: Process,
@@ -153,33 +150,25 @@ impl Browser {
 
 /// Reads what the browser prints to its end, so that it never waits for a reader.
 async fn listen(output: ServerEnd, tell: oneshot::Sender<String>) {
-    let mut output = BufReader::new(output);
     let mut tell = Some(tell);
     let mut tail = VecDeque::new();
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        // On Windows a pipe whose writers are gone ends with an error.
-        match (&mut output).take(LINE).read_until(b'\n', &mut line).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
+    let each = |line: &str| {
         if tell.is_none() {
-            continue;
+            return;
         }
-        let text = String::from_utf8_lossy(&line);
-        if let Some(reason) = refusal(&text) {
+        if let Some(reason) = refusal(line) {
             for line in &tail {
                 tracing::info!(line, "a browser before it refused");
             }
             if let Some(tell) = tell.take() {
                 let _ = tell.send(reason.to_owned());
             }
-            continue;
+            return;
         }
         if tail.len() == TAIL {
             tail.pop_front();
         }
-        tail.push_back(text.trim_end().to_owned());
-    }
+        tail.push_back(line.to_owned());
+    };
+    process::hear(output, each).await;
 }

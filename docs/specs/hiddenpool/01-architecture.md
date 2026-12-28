@@ -564,9 +564,9 @@ pub trait CommandBus: Send + Sync {
 
 ### 4.4 Долгие операции
 
-- Команда вида `Operation` сразу отвечает `Reply::Started { op_id }`. Дальше идут события `OperationEvent::{Started, Progress, Finished}`.
+- Команда вида `Operation` сразу отвечает `Reply::Started { op_id }`. Дальше события `Operation` говорят, как далеко она продвинулась.
 - `CommandBus::wait(op_id, timeout)` ждёт завершения. MCP-инструменты с `wait: true` и `hiddenpool cli ... --wait` используют именно его.
-- **Реестр операций** в `hp-core`. Это актор, он хранит `op_id`, вид, цель, вызывающего, время начала, последний прогресс, `CancellationToken` и результат. Результат хранится 10 минут после завершения, затем удаляется. Одновременно в реестре не больше 20 000 записей, при переполнении старейшие завершённые удаляются первыми.
+- **Реестр операций** в `hp-core` хранит `op_id`, команду, время начала, последний прогресс, `CancellationToken` и результат. Результат хранится 10 минут после завершения, затем удаляется.
 - **Прогресс:**
   ```rust
   pub struct OperationProgress {
@@ -578,8 +578,8 @@ pub trait CommandBus: Send + Sync {
       pub detail: ProgressDetail,      // QueuePosition(u32) | TorBootstrap(u8) | Bytes { done, total } | None
   }
   ```
-  На одну операцию приходится не больше 10 событий прогресса в секунду: промежуточные значения сливаются, последнее значение каждого шага отправляется всегда.
-- **Отмена.** `operation_cancel` срабатывает через `CancellationToken`. У каждого шага есть дочерний токен, и шаг сам убирает то, что успел создать (§5.3). Отмена через событие приходит как `OperationEvent::Finished { outcome: Cancelled }`, а вызывающий `wait` получает `CANCELLED`. Отмена с точки зрения отменяющего не ошибка: `operation_cancel` отвечает успехом.
+  На одну операцию приходится не больше 10 событий прогресса в секунду: промежуточные значения сливаются, последнее отправляется всегда.
+- **Отмена.** `operation_cancel` срабатывает через `CancellationToken`. У каждого шага есть дочерний токен, и шаг сам убирает то, что успел создать (§5.3). Вызывающий `wait` получает `CANCELLED`. Отмена с точки зрения отменяющего не ошибка: `operation_cancel` отвечает успехом.
 
 ### 4.5 Идемпотентность и однопоточность по цели
 
@@ -613,7 +613,7 @@ pub enum CoreEvent {
     ProfileRuntime { id: ProfileId, state: ProfileRuntimeState, revision: u64 },
     RoutesChanged { ids: Vec<RouteId>, revision: u64 },
     RouteRuntime { id: RouteId, worker: WorkerStateView, revision: u64 },
-    Operation(OperationEvent),
+    Operation(OperationProgress),
     ApprovalRequested(ApprovalView), ApprovalResolved { id: ApprovalId },
     Notification { level: Level, message: UserMessage, profile_id: Option<ProfileId> },
     Update(UpdateStateView),
@@ -980,7 +980,7 @@ pub enum CoreEvent {
 | `route.state` | `{ state: "starting" \| "ready" \| "degraded" \| "failed", reason? }` |
 | `listener.state` | `{ listener_id, state: "open" \| "closed", reason? }` |
 | `holder.exited` | `{ listener_id, pid }` |
-| `stats.tick` | `{ listeners: [{ listener_id, up_bytes, down_bytes, active_conns, udp_assocs, rejected }] }` (накопленные с открытия; `rejected` — отказы по лимитам спецификации 03 §2.9) |
+| `stats.tick` | `{ listeners: [{ listener_id, up_bytes, down_bytes }] }` (накопленные с открытия) |
 | `route.problem` | `{ code, detail }`: ошибка уровня маршрута (отказ авторизации, сайдкар упал), не чаще раза в 10 с на один код (спецификация 03) |
 | `route.exit_changed` | `{ old: {v4, v6}, new: {v4, v6} }`: периодическая сверка выхода увидела новый IP (спецификация 03 §8.6) |
 
@@ -1499,7 +1499,7 @@ level = "info"             # error | warn | info | debug | trace
 - Идемпотентность: `launch` на `Running` и на `Unsealing`, `stop` на `Stopped` и на `Sealing`, `launch` во время `Stopping`.
 - Лимитеры: при пакете из 100 запусков одиночный запуск из интерфейса получает слот не позже, чем освободится первый пакетный. Изменение лимита на лету. `Seal`: третья расшифровка или запечатывание ждёт, пока освободится один из двух слотов; ожидающий `Unsealing` не держит слоты `RouteStart` и `Launch`.
 - Шина: команды с `ui_only` (все команды с билетом и шесть команд шифрования из §4.2) не видны и не разбираются для `Caller::Mcp` и `Caller::Cli` (`bus.list`, `Command::from_json`); билет в аудите заменён на `"<ticket>"`; повторное использование билета и билет старше 30 с дают `PASSWORD_TICKET_EXPIRED`. Строка-маркер, введённая как пароль, не встречается ни в логах, ни в аудите, ни в кадрах каналов.
-- События: слияние прогресса не чаще 10 в секунду, при этом последнее значение шага доходит. `Lagged` ведёт к `system_snapshot`.
+- События: слияние прогресса не чаще 10 в секунду, при этом последнее значение доходит. `Lagged` ведёт к `system_snapshot`.
 - Реестр портов: `avoid_ports` при `port: 0`; порт не освобождается, пока жив держатель; резерв портов сирот.
 - Файл состояния: прямое и обратное преобразование, в том числе список `memfs` и файл без него. Повреждённый файл переименовывается. Запись перед запуском (`phase = launching` без PID, `memfs` без PID) делается синхронно до `spawn`. Ключей данных в файле нет (поиск их байтов в тексте файла).
 - Подхват: тест-матрица по таблице §8.2 (браузер × режим × воркер × слушатель × PID записан) на фейке `ProcessApi`. Отдельная матрица шага 2а: фаза `memfs` × браузер жив, мёртв или не запускался × `memfs` жив или мёртв. Порядок шага 3б: восстановление зашифрованного профиля начинается только после поиска сирот, а сирота-браузер на `work\` закрыт раньше, чем копию начнут запечатывать.

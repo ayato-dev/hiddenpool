@@ -23,6 +23,11 @@ impl AppMode {
     }
 }
 
+/// What tells another start of the program that its data are in this folder.
+pub fn data_dir_arguments<T: From<&'static str>>(folder: T) -> [T; 2] {
+    ["--data-dir".into(), folder]
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataRoots {
     pub data: PathBuf,

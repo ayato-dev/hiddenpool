@@ -258,6 +258,31 @@ async fn a_profile_moves_with_everything_it_has() {
     assert_eq!(left.unwrap().count(), 0);
 }
 
+/// As an antivirus does it: Windows gives a folder no other name while a file in it is open.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn files_somebody_looks_at_do_not_keep_a_profile_out() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    shop.export(PASSWORD).await;
+    let purge = there.dir.path().join("profiles/.purge");
+    let inside = format!("data/{}/browser/Default/Network/Cookies", shop.id);
+    let inside = inside.replace('"', "");
+    let looks = std::thread::spawn(move || {
+        loop {
+            let brought = std::fs::read_dir(&purge).into_iter().flatten().flatten();
+            let mut files = brought.map(|folder| folder.path().join(&inside));
+            if let Some(held) = files.find_map(|file| std::fs::File::open(file).ok()) {
+                std::thread::sleep(Duration::from_secs(2));
+                return drop(held);
+            }
+        }
+    });
+    shop.import(&there, PASSWORD).await.unwrap();
+    looks.join().unwrap();
+    let cookies = kept(&there, &shop.id, "Default/Network/Cookies");
+    assert_eq!(cookies.unwrap(), b"cookies of the shop");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_file_tells_nothing_without_its_password() {
     let (shop, there) = (Shop::new().await, computer().await);

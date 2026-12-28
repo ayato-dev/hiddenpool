@@ -32,7 +32,7 @@ use super::words;
 use crate::ui::actions::{EXTENSIONS, NewExtension, is_delete};
 use crate::ui::card::{OpensCards, card};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{Cursor, has_keyboard, island, widest};
+use crate::ui::list_page::{Cursor, has_keyboard, island, nothing_found, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::{Ui, i18n, profiles};
@@ -135,6 +135,13 @@ impl ExtensionsScreen {
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search
             .update(cx, |search, cx| search.focus(window, cx));
+    }
+
+    fn end_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.choose_rows(cx);
+        window.focus(&self.list, cx);
     }
 
     fn choose_rows(&mut self, cx: &mut Context<Self>) {
@@ -348,19 +355,10 @@ impl ExtensionsScreen {
             return instead;
         }
         if !self.store.read(cx).cards().is_empty() {
-            return EmptyState::new(i18n::text("profiles.not_found", cx), "")
-                .action(
-                    Icon::Undo,
-                    i18n::text("profiles.show_all", cx),
-                    move |window, cx| {
-                        this.update(cx, |this, cx| {
-                            this.search
-                                .update(cx, |search, cx| search.set_value("", window, cx));
-                            this.choose_rows(cx);
-                        });
-                    },
-                )
-                .into_any_element();
+            let show_all = move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.end_search(window, cx));
+            };
+            return nothing_found(show_all, cx);
         }
         let ready = this.clone();
         EmptyState::new(

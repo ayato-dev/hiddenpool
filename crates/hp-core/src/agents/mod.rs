@@ -26,11 +26,11 @@ use hp_platform::sync::lock;
 use hp_store::{KeyMark, Store};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use tokio::sync::broadcast;
 
 use crate::app_env::AppEnv;
 use crate::bus::{Core, WeakCore};
 use crate::error::{CoreError, command_error};
+use crate::events::Events;
 use crate::settings::SettingsService;
 use asks::{Asks, Mark, Told};
 
@@ -43,7 +43,7 @@ const THINKS_FOR: Duration = Duration::from_mins(2);
 struct Inner {
     store: Store,
     clock: Arc<dyn Clock>,
-    events: broadcast::Sender<CoreEvent>,
+    events: Events,
     pipe: String,
     version: &'static str,
     /// What the program is called for others that start it, and where its data are.
@@ -64,9 +64,8 @@ struct Calls {
     last_end: Option<Instant>,
 }
 
-fn tell(events: &broadcast::Sender<CoreEvent>) {
-    // No subscriber is not an error: events are for whoever listens.
-    let _ = events.send(CoreEvent::AgentsChanged);
+fn tell(events: &Events) {
+    events.tell(CoreEvent::AgentsChanged);
 }
 
 /// The program for the standard streams. On Windows the other one is without a console.
@@ -89,7 +88,7 @@ impl AgentsService {
     pub fn new(
         store: Store,
         clock: Arc<dyn Clock>,
-        events: broadcast::Sender<CoreEvent>,
+        events: Events,
         env: &AppEnv,
         instance: &str,
     ) -> Self {

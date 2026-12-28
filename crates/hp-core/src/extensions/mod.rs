@@ -19,6 +19,7 @@ use hp_domain::extension::{
     Description, ExtensionCard, ExtensionSet, Family, Origin, PackageProblem, Waiting,
     compare_versions,
 };
+use hp_domain::identity::{Os, OsFamily, user_agent};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::subscription::FetchProblem;
 use hp_domain::{Clock, ExtensionId, ExtensionSetId};
@@ -26,13 +27,15 @@ use hp_engines::{Packages, WayOut, load};
 use hp_extensions::catalogue::{Catalogue, Package};
 use hp_extensions::store::{Newer, Stores, Wanted, read_chrome_versions, read_mozilla};
 use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, is_picture, prepare};
+use hp_platform::digits;
 use hp_store::{Store, Stored, Version};
-use tokio::sync::{Mutex, broadcast};
+use sha2::{Digest as _, Sha256};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::again::again;
 use crate::error::CoreError;
-use crate::updates::is_hash;
+use crate::events::Events;
 
 const LARGEST: usize = 128 << 20;
 const LONGEST_ANSWER: usize = 4 << 20;
@@ -61,7 +64,7 @@ struct Inner {
     packages: Packages,
     way_out: Arc<dyn WayOut>,
     clock: Arc<dyn Clock>,
-    events: broadcast::Sender<CoreEvent>,
+    events: Events,
     sources: Sources,
     /// With a folder for each version.
     root: PathBuf,
@@ -141,13 +144,19 @@ fn version_in(folder: Uuid, prepared: Prepared) -> Version {
     }
 }
 
+/// `expected`: SHA-256 in hexadecimal digits.
+fn is_hash(expected: &str, content: &[u8]) -> bool {
+    let hash = Sha256::digest(content);
+    expected.eq_ignore_ascii_case(&digits::hex(&hash))
+}
+
 impl ExtensionsService {
     pub fn new(
         store: Store,
         packages: Packages,
         way_out: Arc<dyn WayOut>,
         clock: Arc<dyn Clock>,
-        events: broadcast::Sender<CoreEvent>,
+        events: Events,
         sources: Sources,
         root: PathBuf,
     ) -> Self {
@@ -186,8 +195,7 @@ impl ExtensionsService {
     }
 
     pub fn tell(&self) {
-        // No subscriber is not an error: events are for whoever listens.
-        let _ = self.inner.events.send(CoreEvent::ExtensionsChanged);
+        self.inner.events.tell(CoreEvent::ExtensionsChanged);
     }
 
     pub fn folder(&self, version: Uuid) -> PathBuf {
@@ -434,12 +442,11 @@ impl ExtensionsService {
 
     /// The stores are to see a browser, not a program for many profiles.
     fn agent(&self) -> String {
-        let version = self.chromium();
-        let major = version.split('.').next().unwrap_or("159");
-        format!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
-             Chrome/{major}.0.0.0 Safari/537.36"
-        )
+        let windows = Os {
+            family: OsFamily::Windows,
+            version: String::new(),
+        };
+        user_agent(None, &windows, &EngineId::ALIASMODE, &self.chromium())
     }
 
     async fn package(

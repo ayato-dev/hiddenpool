@@ -245,22 +245,19 @@ fn should_close(window: &mut Window, cx: &mut App) -> bool {
     }
 }
 
-/// The text of a refusal of the core. A refused value comes with a reason that has words of
-/// its own, and what one of many profiles has stopped with that profile.
+/// The text of a refusal of the core. What one of many profiles has stopped comes with that profile.
 pub fn explain(error: &CommandError, cx: &App) -> SharedString {
-    let args = &error.message.args;
-    let problem = match args.get("reason") {
-        Some(reason) => i18n::text(&format!("refusals.{reason}"), cx),
-        None => i18n::text(&error.message.key, cx),
-    };
+    let locale = i18n::locale(cx);
+    let problem = locale.explain(error);
     let lists = entries::lists(cx);
-    let profile = args.get("profile_id").and_then(|id| id.parse().ok());
+    let profile = error.message.args.get("profile_id");
+    let profile = profile.and_then(|id| id.parse().ok());
     let profile = profile.and_then(|id| lists.profile(id).or_else(|| lists.bin.card(id)));
     let Some(profile) = profile else {
-        return problem;
+        return problem.into();
     };
     let values = [("name", profile.name.as_str()), ("problem", &*problem)];
-    i18n::locale(cx).fill("errors.of_profile", &values).into()
+    locale.fill("errors.of_profile", &values).into()
 }
 
 #[cfg(test)]

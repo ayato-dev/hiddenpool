@@ -36,6 +36,7 @@ use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
 use crate::error::command_error;
+use crate::events::Events;
 use crate::extensions::ExtensionsService;
 use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
@@ -78,7 +79,7 @@ struct Inner {
     shutdown: ShutdownSignal,
     /// The running `app_quit`, so a second call joins it instead of starting another.
     quit_op: AsyncMutex<Option<OperationId>>,
-    events: broadcast::Sender<CoreEvent>,
+    events: Events,
     cli_slots: Arc<Semaphore>,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
@@ -115,13 +116,6 @@ fn unknown_operation(op_id: OperationId) -> CommandError {
     )
 }
 
-fn unknown_command(name: &str) -> CommandError {
-    CommandError::new(
-        ErrorCode::ValidationError,
-        [("field", "command"), ("value", name)],
-    )
-}
-
 /// Checks that depend only on the command and who calls it (01 §4.3, steps 3 and 4).
 fn gate(
     meta: CommandMeta,
@@ -130,7 +124,7 @@ fn gate(
     confirmed: bool,
 ) -> Result<(), CommandError> {
     if meta.ui_only && *caller != Caller::Ui {
-        return Err(unknown_command(name.as_str()));
+        return Err(CommandError::unknown_command(name.as_str()));
     }
     let may_proceed = match caller {
         // The interface confirms before it calls; the core does not ask twice.
@@ -330,8 +324,7 @@ impl Core {
     }
 
     pub(crate) fn publish(&self, event: CoreEvent) {
-        // No subscriber is not an error: events are for whoever listens.
-        let _ = self.inner.events.send(event);
+        self.inner.events.tell(event);
     }
 }
 

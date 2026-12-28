@@ -12,7 +12,7 @@ use hp_domain::command::{
     Caller, Command, CommandBus, Envelope, OperationOutcome, OperationRef, Reply, Request,
 };
 use hp_domain::error::{CommandError, ErrorCode};
-use hp_domain::event::{CoreEvent, OperationEvent};
+use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
@@ -219,9 +219,7 @@ async fn follow(
                 bus.dispatch(self::envelope(OperationCancel { op_id })).await?;
             }
             event = events.recv(), if is_told => match event {
-                Ok(CoreEvent::Operation(OperationEvent::Progress(progress)))
-                    if progress.op_id == op_id =>
-                {
+                Ok(CoreEvent::Operation(progress)) if progress.op_id == op_id => {
                     share.send_replace(progress.fraction);
                 }
                 // What was missed is made up for by the next one.

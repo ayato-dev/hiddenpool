@@ -53,6 +53,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - One agent can no longer close a profile another agent is working in, or change its proxy.
 - The window of an agent and the guide say what its permissions do not cover: an agent that runs commands on your computer can use the command line.
 - In the command line, the file for `cookie_export` and `cookie_import` needs its full path.
+- In the command line an error is told in words. Before, it showed the internal name of a text.
 
 ### Fixed
 
@@ -95,6 +96,8 @@ Extensions:
 - Updates from the Chrome Web Store are taken only with the signature of the store, and an extension from any store has to be the version the store has promised.
 - Deleting an extension left its data in the profiles. They go the next time a profile opens.
 - The Extensions page waited for the stores before it added or deleted anything.
+- On Windows, a Chrome profile with an extension did not open when an antivirus was looking at the files of the extension.
+- On the Extensions page the arrows and Enter did nothing after a search that found nothing and "Show all".
 
 Fingerprints:
 
@@ -171,6 +174,7 @@ Passwords and data:
 - A profile could go into a file without its data and be called exported.
 - Closing a profile that could not be encrypted hid the warning about it.
 - An import asked for room for the whole file, even for a single small profile.
+- On Windows, importing profiles failed as a whole when an antivirus was looking at the files just written. HiddenPool waits for it now.
 
 Open profiles:
 
@@ -226,6 +230,7 @@ Window and installer:
 - The search found extensions by one of their names only, minded capitals in values such as `state:Running`, and missed profiles created around midnight in the other half of the year. Removing one filter took every condition about the same field away.
 - The list of profiles could fail to load at the moment a profile was being locked.
 - The import window tells when a profile from the file is in the Trash.
+- An update of HiddenPool goes on from where its download broke off. Before, every break began it again from the start.
 
 ## 0.2.2 - 2026-12-27
 

@@ -1,5 +1,4 @@
-//! Thin wrappers over the libraries of macOS. All `unsafe` of the workspace lives here and in
-//! the same folder for Windows.
+//! Thin wrappers over the libraries of macOS. All `unsafe` of the workspace lives in this crate.
 #![allow(unsafe_code, reason = "FFI to the OS")]
 
 pub mod autostart;

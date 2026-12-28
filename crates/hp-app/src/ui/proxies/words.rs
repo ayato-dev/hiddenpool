@@ -282,15 +282,7 @@ pub fn line_problem(problem: &LineProblem, cx: &App) -> SharedString {
 }
 
 pub fn proxy_problem(problem: ProxyProblem, cx: &App) -> SharedString {
-    let key = match problem {
-        ProxyProblem::Login => "proxy_login",
-        ProxyProblem::LoginNotUsed => "proxy_login_not_used",
-        ProxyProblem::Password => "proxy_password",
-        ProxyProblem::PasswordNotUsed => "proxy_password_not_used",
-        ProxyProblem::PasswordMissing => "proxy_password_missing",
-        ProxyProblem::Key(_) => "proxy_key",
-    };
-    i18n::text(&format!("refusals.{key}"), cx)
+    i18n::text(&format!("refusals.{}", problem.name()), cx)
 }
 
 /// What is wrong with the file of a VPN.

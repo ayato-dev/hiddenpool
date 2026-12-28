@@ -12,7 +12,7 @@ use common::{cli_env, test_core, test_core_with_events, ui_env};
 use hp_core::Core;
 use hp_domain::command::{Caller, CommandBus, OperationOutcome, Reply};
 use hp_domain::error::ErrorCode;
-use hp_domain::event::{CoreEvent, OperationEvent, OperationProgress, ProgressDetail, StepKind};
+use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::OperationId;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -28,18 +28,17 @@ fn step(op_id: OperationId, i: u8) -> OperationProgress {
     }
 }
 
-async fn finished_op(core: &Core) -> OperationId {
-    let (op, _token) = core.registry().start("test", &Caller::Ui).await.unwrap();
+fn finished_op(core: &Core) -> OperationId {
+    let (op, _token) = core.registry().start("test", &Caller::Ui);
     core.registry()
-        .finish(op, OperationOutcome::Succeeded(Value::Null))
-        .await;
+        .finish(op, OperationOutcome::Succeeded(Value::Null));
     op
 }
 
 fn drain_progress(events: &mut broadcast::Receiver<CoreEvent>) -> Vec<OperationProgress> {
     let mut out = Vec::new();
     while let Ok(event) = events.try_recv() {
-        if let CoreEvent::Operation(OperationEvent::Progress(p)) = event {
+        if let CoreEvent::Operation(p) = event {
             out.push(p);
         }
     }
@@ -49,9 +48,9 @@ fn drain_progress(events: &mut broadcast::Receiver<CoreEvent>) -> Vec<OperationP
 #[tokio::test(start_paused = true)]
 async fn progress_is_throttled_to_10_per_second_but_last_value_arrives() {
     let (core, mut events) = test_core_with_events().await;
-    let (op, _token) = core.registry().start("test", &Caller::Ui).await.unwrap();
+    let (op, _token) = core.registry().start("test", &Caller::Ui);
     for i in 0..100 {
-        core.registry().progress(step(op, i)).await;
+        core.registry().progress(step(op, i));
     }
     tokio::time::advance(Duration::from_secs(1)).await;
     // Let the registry's timer run before looking at the channel.
@@ -61,54 +60,42 @@ async fn progress_is_throttled_to_10_per_second_but_last_value_arrives() {
     assert_eq!(progress.last().unwrap().fraction, step(op, 99).fraction);
 }
 
+/// The end may come sooner than the turn of the next event.
 #[tokio::test(start_paused = true)]
-async fn finishing_flushes_the_held_progress_before_the_outcome() {
+async fn the_last_progress_arrives_when_the_operation_ends_at_once() {
     let (core, mut events) = test_core_with_events().await;
-    let (op, _token) = core.registry().start("test", &Caller::Ui).await.unwrap();
-    core.registry().progress(step(op, 1)).await;
-    core.registry().progress(step(op, 2)).await;
-    core.registry()
-        .finish(op, OperationOutcome::Cancelled)
-        .await;
-    let mut seen = Vec::new();
-    while let Ok(CoreEvent::Operation(event)) = events.try_recv() {
-        seen.push(event);
-    }
-    let kinds: Vec<_> = seen
-        .iter()
-        .map(|e| match e {
-            OperationEvent::Started { .. } => "started",
-            OperationEvent::Progress(_) => "progress",
-            OperationEvent::Finished { .. } => "finished",
-        })
-        .collect();
-    assert_eq!(kinds, ["started", "progress", "progress", "finished"]);
+    let (op, _token) = core.registry().start("test", &Caller::Ui);
+    core.registry().progress(step(op, 1));
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    core.registry().progress(step(op, 2));
+    core.registry().finish(op, OperationOutcome::Cancelled);
+    core.registry().progress(step(op, 3));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(drain_progress(&mut events), [step(op, 1), step(op, 2)]);
 }
 
 #[tokio::test]
 async fn cancelling_finished_operation_succeeds_without_effect() {
     let core = test_core().await;
-    let op = finished_op(&core).await;
+    let op = finished_op(&core);
     assert!(
         core.dispatch(cli_env("operation_cancel", json!({"op_id": op})))
             .await
             .is_ok()
     );
-    let info = core.registry().get(op).await.unwrap();
+    let info = core.registry().get(op).unwrap();
     assert_eq!(info.outcome, Some(OperationOutcome::Succeeded(Value::Null)));
 }
 
 #[tokio::test]
 async fn cancelling_a_running_operation_cancels_its_token() {
     let core = test_core().await;
-    let (op, token) = core.registry().start("test", &Caller::Ui).await.unwrap();
+    let (op, token) = core.registry().start("test", &Caller::Ui);
     core.dispatch(cli_env("operation_cancel", json!({"op_id": op})))
         .await
         .unwrap();
     assert!(token.is_cancelled());
-    core.registry()
-        .finish(op, OperationOutcome::Cancelled)
-        .await;
+    core.registry().finish(op, OperationOutcome::Cancelled);
     let outcome = core.wait(op, Duration::from_secs(1)).await.unwrap();
     assert_eq!(outcome, OperationOutcome::Cancelled);
 }
@@ -116,11 +103,11 @@ async fn cancelling_a_running_operation_cancels_its_token() {
 #[tokio::test(start_paused = true)]
 async fn finished_results_expire_after_10_minutes() {
     let core = test_core().await;
-    let op = finished_op(&core).await;
+    let op = finished_op(&core);
     tokio::time::advance(Duration::from_secs(599)).await;
-    assert!(core.registry().get(op).await.is_some());
+    assert!(core.registry().get(op).is_some());
     tokio::time::advance(Duration::from_secs(2)).await;
-    assert!(core.registry().get(op).await.is_none());
+    assert!(core.registry().get(op).is_none());
     let err = core
         .dispatch(cli_env("operation_get", json!({"op_id": op})))
         .await
@@ -131,7 +118,7 @@ async fn finished_results_expire_after_10_minutes() {
 #[tokio::test]
 async fn wait_times_out_and_reports_unknown_operations() {
     let core = test_core().await;
-    let (op, _token) = core.registry().start("test", &Caller::Ui).await.unwrap();
+    let (op, _token) = core.registry().start("test", &Caller::Ui);
     let err = core.wait(op, Duration::from_millis(50)).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Timeout);
     let err = core
@@ -144,7 +131,7 @@ async fn wait_times_out_and_reports_unknown_operations() {
 #[tokio::test]
 async fn snapshot_lists_operations() {
     let core = test_core().await;
-    let op = finished_op(&core).await;
+    let op = finished_op(&core);
     let Reply::Done(v) = core
         .dispatch(ui_env("system_snapshot", json!({})))
         .await
@@ -177,19 +164,14 @@ async fn app_quit_closes_store_and_fires_shutdown() {
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::StorageError);
-    // Started, progress and Finished all reached the event channel.
-    let mut finished = false;
-    while let Ok(event) = events.try_recv() {
-        finished |= matches!(event, CoreEvent::Operation(OperationEvent::Finished { .. }));
-    }
-    assert!(finished);
+    assert_ne!(drain_progress(&mut events), []);
 }
 
 /// What is half done is taken back before the database closes.
 #[tokio::test]
 async fn app_quit_breaks_off_what_goes_on_and_waits_for_it() {
     let core = test_core().await;
-    let (op, token) = core.registry().start("test", &Caller::Ui).await.unwrap();
+    let (op, token) = core.registry().start("test", &Caller::Ui);
     let copy = json!({ "name": "daily/none.db" });
     let refused = core.dispatch(ui_env("backup_restore", copy)).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::Busy);
@@ -202,9 +184,7 @@ async fn app_quit_breaks_off_what_goes_on_and_waits_for_it() {
     core.dispatch(ui_env("group_create", json!({ "name": "Last" })))
         .await
         .unwrap();
-    core.registry()
-        .finish(op, OperationOutcome::Cancelled)
-        .await;
+    core.registry().finish(op, OperationOutcome::Cancelled);
     let ended = core.wait(quit.op_id, Duration::from_secs(5)).await;
     assert!(matches!(ended, Ok(OperationOutcome::Succeeded(_))));
 }

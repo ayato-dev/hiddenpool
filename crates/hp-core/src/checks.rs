@@ -17,10 +17,11 @@ use hp_ipc::worker::{CheckDepth, RouteCheck};
 use hp_platform::net::{is_virtual, own_ipv6, way_out};
 use hp_platform::sync::lock;
 use hp_store::Store;
-use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore};
 use tokio::time::{Instant, timeout};
 use uuid::Uuid;
 
+use crate::events::Events;
 use crate::network::{Entrance, NetworkService};
 use crate::places::Places;
 use crate::settings::SettingsService;
@@ -44,7 +45,7 @@ struct Inner {
     places: Places,
     tools: ToolsService,
     clock: Arc<dyn Clock>,
-    events: broadcast::Sender<CoreEvent>,
+    events: Events,
     settings: SettingsService,
     /// As many at once as the settings allow.
     slots: OnceCell<Semaphore>,
@@ -93,7 +94,7 @@ impl ChecksService {
         places: Places,
         tools: ToolsService,
         clock: Arc<dyn Clock>,
-        events: broadcast::Sender<CoreEvent>,
+        events: Events,
         settings: SettingsService,
     ) -> Self {
         Self {
@@ -511,7 +512,7 @@ impl ChecksService {
     }
 
     fn tell(&self) {
-        let _ = self.inner.events.send(CoreEvent::RoutesChanged);
+        self.inner.events.tell(CoreEvent::RoutesChanged);
     }
 
     /// Tells what a check has found.
@@ -521,7 +522,7 @@ impl ChecksService {
             return self.tell();
         };
         let is_checking = lock(&self.inner.running).contains(&id);
-        let _ = self.inner.events.send(CoreEvent::RouteChecked {
+        self.inner.events.tell(CoreEvent::RouteChecked {
             card: Box::new(card),
             is_checking,
         });

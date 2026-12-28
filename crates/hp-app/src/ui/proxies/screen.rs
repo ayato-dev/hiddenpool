@@ -44,7 +44,7 @@ use crate::ui::actions::{
 use crate::ui::card::{OpensCards, card};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{ChoosesRows, chosen_bar, island, widest};
+use crate::ui::list_page::{ChoosesRows, chosen_bar, island, nothing_found, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::Selection;
@@ -670,15 +670,10 @@ impl ProxiesScreen {
             return instead;
         }
         if !self.store.read(cx).cards().is_empty() {
-            return EmptyState::new(i18n::text("profiles.not_found", cx), "")
-                .action(
-                    Icon::Undo,
-                    i18n::text("profiles.show_all", cx),
-                    move |window, cx| {
-                        this.update(cx, |this, cx| this.end_search(window, cx));
-                    },
-                )
-                .into_any_element();
+            let show_all = move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.end_search(window, cx));
+            };
+            return nothing_found(show_all, cx);
         }
         EmptyState::new(
             i18n::text("empty.routes", cx),

@@ -1,5 +1,5 @@
 //! The application core: the command bus pipeline, the services behind it and
-//! what they keep running. Windows only until stage 2.
+//! what they keep running.
 
 mod again;
 mod agents;
@@ -9,6 +9,7 @@ mod checks;
 pub mod control_server;
 mod engines;
 mod error;
+mod events;
 mod extensions;
 mod network;
 mod operations;

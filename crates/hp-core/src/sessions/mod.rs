@@ -33,13 +33,14 @@ use hp_platform::PlatformError;
 use hp_platform::process::Process;
 use hp_platform::sync::lock;
 use hp_store::{Store, StoreError};
-use tokio::sync::{OnceCell, Semaphore, broadcast};
+use tokio::sync::{OnceCell, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
 use crate::error::CoreError;
+use crate::events::Events;
 use crate::extensions::ExtensionsService;
 use crate::network::{Entrance, NetworkService, Watch};
 use crate::pages::{Pages, PagesError, Task, Worker};
@@ -48,7 +49,7 @@ use crate::profiles::{ProfileFolders, ProfilesService};
 use crate::run_state::{SessionRecord, StateFile};
 use crate::seal::SealService;
 use crate::settings::SettingsService;
-use browser::{Browser, LOOK_EVERY};
+use browser::Browser;
 pub(crate) use cookies::{CookieWork, CookiesDone};
 pub(crate) use guard::Seen;
 use held::Place;
@@ -190,7 +191,7 @@ pub(crate) struct Parts {
     pub checks: ChecksService,
     pub places: Places,
     pub state: Arc<StateFile>,
-    pub events: broadcast::Sender<CoreEvent>,
+    pub events: Events,
     /// Browsers work without windows: for tests.
     pub are_unseen: bool,
 }
@@ -567,8 +568,10 @@ impl SessionsService {
     }
 
     async fn wait_while(&self, ids: &[ProfileId], is_so: impl Fn(&SessionState) -> bool) {
+        let mut news = self.inner.parts.events.subscribe();
         while self.any(ids, &is_so) {
-            tokio::time::sleep(LOOK_EVERY).await;
+            // Whatever has passed unheard, the next look tells.
+            let _ = news.recv().await;
         }
     }
 
@@ -800,15 +803,14 @@ impl SessionsService {
     }
 
     fn tell(&self) {
-        // No subscriber is not an error: events are for whoever listens.
-        let _ = self.inner.parts.events.send(CoreEvent::SessionsChanged);
+        self.inner.parts.events.tell(CoreEvent::SessionsChanged);
     }
 
     /// The cards of the profiles are not what they were.
     pub fn tell_of_profiles(&self) {
         let parts = &self.inner.parts;
         let revision = parts.profiles.bump();
-        let _ = parts.events.send(CoreEvent::ProfilesChanged { revision });
+        parts.events.tell(CoreEvent::ProfilesChanged { revision });
     }
 
     fn checks(&self) -> MutexGuard<'_, HashMap<ProfileId, Checking>> {

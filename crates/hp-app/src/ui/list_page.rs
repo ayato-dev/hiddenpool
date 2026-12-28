@@ -9,6 +9,7 @@ use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollStrategy,
     SharedString, UniformListScrollHandle, Window, div, px,
 };
+use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::list_row::RowState;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, motion, tokens};
@@ -173,6 +174,14 @@ pub fn low_island(
         .min_h_0()
         .overflow_y_scroll()
         .child(island)
+}
+
+/// Instead of the rows when a search has found none of them.
+pub fn nothing_found(show_all: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
+    let label = i18n::text("profiles.show_all", cx);
+    EmptyState::new(i18n::text("profiles.not_found", cx), "")
+        .action(Icon::Undo, label, show_all)
+        .into_any_element()
 }
 
 /// The width of a column: as wide as the widest value in it, so that the room between the columns

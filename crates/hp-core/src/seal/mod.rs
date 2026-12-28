@@ -6,10 +6,12 @@ pub(crate) mod files;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hp_crypto::envelope::{DataKey, Envelope};
+use hp_crypto::folder::FolderProblem;
 use hp_crypto::password::Effort;
 use hp_crypto::{CryptoError, Key};
 use hp_domain::profile::{ProfileCard, ProfileKind};
@@ -109,16 +111,15 @@ fn of_store(id: ProfileId, error: &StoreError) -> SealProblem {
     SealProblem::Disk
 }
 
-/// Runs blocking work with files; a panic in it is a fault of the disk for whoever asks.
-async fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, SealProblem> + Send + 'static,
-) -> Result<T, SealProblem> {
-    tokio::task::spawn_blocking(work)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, "work with an archive fell over");
-            Err(SealProblem::Disk)
-        })
+/// [`files::blocking`], told as a problem of a sealed profile.
+async fn blocking<T, E>(
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, SealProblem>
+where
+    T: Send + 'static,
+    E: From<io::Error> + Into<FolderProblem> + Send + 'static,
+{
+    files::blocking(work).await.map_err(files::told)
 }
 
 impl SealService {
@@ -505,7 +506,8 @@ impl SealService {
         }
         let _slot = self.inner.slots.acquire().await;
         let (envelope, unlocked) = with.new_key(id)?;
-        files::spare(&self.inner.folders, id, self.inner.clock.now_ms())?;
+        let spared = files::spare(&self.inner.folders, id, self.inner.clock.now_ms());
+        spared.map_err(files::told)?;
         let generation = files::next(&self.inner.folders, id, 0);
         let packed = self.pack(
             id,
@@ -544,7 +546,7 @@ impl SealService {
         let known = if folders.path(id).exists() {
             0
         } else {
-            files::to_open(&folders, id, row.generation, old.key.id)?
+            files::to_open(&folders, id, row.generation, old.key.id).map_err(files::told)?
         };
         let written = match known {
             0 => {

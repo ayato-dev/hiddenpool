@@ -6,11 +6,11 @@ use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass as _, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType,
-    NSWindow, NSWindowStyleMask,
+    NSApplicationTerminateReply, NSBackingStoreType, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 
+use super::event_loop;
 use crate::PlatformError;
 
 const FAR_AWAY: f64 = -32_000.0;
@@ -32,24 +32,9 @@ define_class!(
     // SAFETY: the method has the signature of the protocol.
     unsafe impl NSApplicationDelegate for Delegate {
         #[unsafe(method(applicationShouldTerminate:))]
-        fn should_terminate(&self, app: &NSApplication) -> NSApplicationTerminateReply {
+        fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             if !self.ivars().is_stubborn {
-                app.stop(None);
-                // The loop looks whether it has to stop only after an event.
-                let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
-                    NSEventType::ApplicationDefined,
-                    NSPoint::ZERO,
-                    NSEventModifierFlags::empty(),
-                    0.0,
-                    0,
-                    None,
-                    0,
-                    0,
-                    0,
-                );
-                if let Some(event) = event {
-                    app.postEvent_atStart(&event, true);
-                }
+                event_loop::end();
             }
             // The loop ends by itself: this way the caller goes on instead of the process ending.
             NSApplicationTerminateReply::TerminateCancel

@@ -18,7 +18,7 @@ use hp_platform::net::{own_ipv4, own_ipv6};
 use crate::dial::{Dialer, System, prepared};
 use crate::names::Names;
 
-/// How long an answer of Windows about our address is good for.
+/// How long an answer of the system about our address is good for.
 const FRESH: Duration = Duration::from_millis(200);
 
 #[derive(Debug)]
@@ -41,7 +41,7 @@ enum Seen {
 }
 
 impl Here {
-    /// Sends nothing: Windows only tells where it would send from.
+    /// Sends nothing: the system only tells where it would send from.
     pub fn now() -> Self {
         let (four, six) = (own_ipv4(), own_ipv6());
         // Many a VPN carries only IPv4, and IPv6 goes past it from the real address.

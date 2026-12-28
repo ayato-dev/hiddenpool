@@ -5,6 +5,8 @@ use hp_domain::profile::EngineId;
 
 /// The two files of a base of places.
 pub(crate) const BASES: [&str; 2] = ["dbip-city-lite", "dbip-asn-lite"];
+/// How the package of a newer version of the program itself begins.
+pub(crate) const PROGRAM: &str = "hiddenpool";
 /// The ending of a file on its way.
 pub(crate) const PART: &str = ".part";
 /// How the folder of a version is called before it is one, and after that.
@@ -25,7 +27,8 @@ fn is_of(name: &str, ours: &[&str]) -> bool {
 pub fn is_download(name: &str) -> bool {
     let engines = EngineId::ALL;
     let engines: Vec<&str> = engines.iter().map(EngineId::as_str).collect();
-    name.ends_with(PART) && (is_of(name, &engines) || is_of(name, &BASES))
+    let is_ours = [&engines[..], &BASES, &[PROGRAM]];
+    name.ends_with(PART) && is_ours.iter().any(|ours| is_of(name, ours))
 }
 
 /// A file with places, whole or not. A crash on a Mac may leave a copy of one with a longer name.
@@ -48,6 +51,7 @@ mod tests {
         for name in [
             "aliasmode-159.0.1.zip.part",
             "dbip-asn-lite-2026-11.mmdb.gz.part",
+            "hiddenpool-0a1b.part",
         ] {
             assert!(is_download(name), "{name}");
         }

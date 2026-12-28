@@ -733,10 +733,10 @@ mod tests {
     use hp_platform::paths::{AppMode, DataRoots};
     use hp_platform::test_support::MemoryKeychain;
     use hp_store::{Store, Vault};
-    use tokio::sync::broadcast;
 
     use super::*;
     use crate::app_env::AppEnv;
+    use crate::events::Events;
     use crate::network::NetworkService;
     use crate::routes::RoutesService;
     use crate::run_state::StateFile;
@@ -748,7 +748,7 @@ mod tests {
         let store = Store::open(dir.path(), Arc::new(SystemClock)).await;
         let store = store.unwrap();
         let vault = Vault::new(store.clone(), Arc::new(MemoryKeychain::default()), "0123");
-        let events = broadcast::Sender::new(16);
+        let events = Events::new();
         let roots = DataRoots::new(dir.path().to_path_buf(), AppMode::Portable);
         let env = AppEnv {
             exe: dir.path().join("nobody"),

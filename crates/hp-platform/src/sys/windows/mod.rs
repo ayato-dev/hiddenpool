@@ -1,4 +1,4 @@
-//! Thin wrappers over Win32. All `unsafe` of the workspace lives here.
+//! Thin wrappers over Win32. All `unsafe` of the workspace lives in this crate.
 #![allow(unsafe_code, reason = "FFI to the OS")]
 
 pub mod autostart;

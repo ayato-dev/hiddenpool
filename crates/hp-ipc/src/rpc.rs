@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::{SinkExt, StreamExt};
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value, json};
+use serde::ser::SerializeMap as _;
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, WriteHalf};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -20,7 +20,12 @@ use crate::{FrameCodec, IpcError};
 /// Requests in flight on one connection; more are answered `Busy` without being sent.
 pub const MAX_IN_FLIGHT: usize = 64;
 
-const VERSION: &str = "2.0";
+/// Every message says which version of the protocol it is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Version {
+    #[serde(rename = "2.0")]
+    Two,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RpcError {
@@ -63,10 +68,13 @@ impl std::fmt::Display for RpcError {
 impl std::error::Error for RpcError {}
 
 /// A request, or a notification when `id` is `None`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RpcRequest {
+    jsonrpc: Version,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
     pub method: String,
+    #[serde(default)]
     pub params: Value,
 }
 
@@ -74,6 +82,7 @@ impl RpcRequest {
     #[must_use]
     pub fn call(id: u64, method: &str, params: Value) -> Self {
         Self {
+            jsonrpc: Version::Two,
             id: Some(id),
             method: method.to_owned(),
             params,
@@ -83,6 +92,7 @@ impl RpcRequest {
     #[must_use]
     pub fn notification(method: &str, params: Value) -> Self {
         Self {
+            jsonrpc: Version::Two,
             id: None,
             method: method.to_owned(),
             params,
@@ -90,44 +100,8 @@ impl RpcRequest {
     }
 }
 
-impl Serialize for RpcRequest {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = Map::new();
-        map.insert("jsonrpc".to_owned(), json!(VERSION));
-        if let Some(id) = self.id {
-            map.insert("id".to_owned(), json!(id));
-        }
-        map.insert("method".to_owned(), json!(self.method));
-        map.insert("params".to_owned(), self.params.clone());
-        Value::Object(map).serialize(serializer)
-    }
-}
-
-#[derive(Deserialize)]
-struct RequestWire {
-    jsonrpc: String,
-    #[serde(default)]
-    id: Option<u64>,
-    method: String,
-    #[serde(default)]
-    params: Value,
-}
-
-impl<'de> Deserialize<'de> for RpcRequest {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = RequestWire::deserialize(deserializer)?;
-        if wire.jsonrpc != VERSION {
-            return Err(D::Error::custom("jsonrpc must be \"2.0\""));
-        }
-        Ok(Self {
-            id: wire.id,
-            method: wire.method,
-            params: wire.params,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(try_from = "ResponseWire")]
 pub struct RpcResponse {
     pub id: u64,
     pub result: Result<Value, RpcError>,
@@ -153,44 +127,35 @@ impl RpcResponse {
 
 impl Serialize for RpcResponse {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = Map::new();
-        map.insert("jsonrpc".to_owned(), json!(VERSION));
-        map.insert("id".to_owned(), json!(self.id));
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("jsonrpc", &Version::Two)?;
+        map.serialize_entry("id", &self.id)?;
         match &self.result {
-            Ok(value) => map.insert("result".to_owned(), value.clone()),
-            Err(error) => map.insert(
-                "error".to_owned(),
-                serde_json::to_value(error).map_err(serde::ser::Error::custom)?,
-            ),
-        };
-        Value::Object(map).serialize(serializer)
+            Ok(value) => map.serialize_entry("result", value)?,
+            Err(error) => map.serialize_entry("error", error)?,
+        }
+        map.end()
     }
 }
 
 #[derive(Deserialize)]
 struct ResponseWire {
-    jsonrpc: String,
+    #[serde(rename = "jsonrpc")]
+    _version: Version,
     id: u64,
-    #[serde(default)]
+    /// `None` for `"result": null` too.
     result: Option<Value>,
-    #[serde(default)]
     error: Option<RpcError>,
 }
 
-impl<'de> Deserialize<'de> for RpcResponse {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = ResponseWire::deserialize(deserializer)?;
-        if wire.jsonrpc != VERSION {
-            return Err(D::Error::custom("jsonrpc must be \"2.0\""));
-        }
+impl TryFrom<ResponseWire> for RpcResponse {
+    type Error = &'static str;
+
+    fn try_from(wire: ResponseWire) -> Result<Self, Self::Error> {
         let result = match (wire.result, wire.error) {
-            (Some(value), None) => Ok(value),
-            // `"result": null` deserializes to `None` for `Option<Value>`.
-            (None, None) => Ok(Value::Null),
-            (None, Some(error)) => Err(error),
-            (Some(_), Some(_)) => {
-                return Err(D::Error::custom("both result and error are present"));
-            }
+            (Some(_), Some(_)) => return Err("both result and error are present"),
+            (_, Some(error)) => Err(error),
+            (value, None) => Ok(value.unwrap_or_default()),
         };
         Ok(Self {
             id: wire.id,

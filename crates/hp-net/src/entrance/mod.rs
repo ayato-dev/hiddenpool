@@ -9,7 +9,7 @@ mod wire;
 
 use std::io;
 use std::net::{IpAddr, TcpListener as StdListener};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Once};
 use std::time::Duration;
 
 use hp_domain::route::{HopProblem, NetProblem};
@@ -99,6 +99,8 @@ struct Gate {
     associations: Semaphore,
     everywhere: Arc<Semaphore>,
     meter: Meter,
+    /// The log has heard that nobody more fits in.
+    is_full: Once,
     /// What is wrong with a proxy, not with a site, until a connection succeeds.
     trouble: watch::Sender<Option<HopProblem>>,
     /// Ends whatever goes through. `None`: the entrance is shut.
@@ -179,6 +181,7 @@ impl Entrance {
             associations: Semaphore::new(limits.associations),
             everywhere: limits.everywhere,
             meter: Meter::default(),
+            is_full: Once::new(),
             trouble: watch::Sender::new(None),
             passage: Mutex::new((!is_shut).then(CancellationToken::new)),
             held: watch::Sender::new(is_held.then(Instant::now)),
@@ -362,9 +365,15 @@ impl Gate {
         }
     }
 
+    /// One line is enough: a page may knock for ever.
+    fn tell_that_it_is_full(&self) {
+        self.is_full
+            .call_once(|| tracing::warn!("an entrance takes no more connections"));
+    }
+
     async fn serve(&self, mut stream: TcpStream) {
         let Ok(_everywhere) = self.everywhere.try_acquire() else {
-            self.meter.turn_away();
+            self.tell_that_it_is_full();
             return;
         };
         // Whoever does not speak SOCKS5 gets no answer at all: a page that knocks on the ports
@@ -387,10 +396,9 @@ impl Gate {
             return handshake::answer(&mut stream, Reply::Forbidden).await;
         }
         let Ok(_here) = self.connections.try_acquire() else {
-            self.meter.turn_away();
+            self.tell_that_it_is_full();
             return handshake::answer(&mut stream, Reply::Failed).await;
         };
-        let _open = self.meter.connection();
         let before = self.meter.counts().down;
         let patience = Instant::now() + CONNECTED;
         let site = self.beyond(|| self.visit(target));
@@ -444,7 +452,7 @@ impl Gate {
 
     async fn associate(&self, mut stream: TcpStream, port: u16) -> io::Result<()> {
         let Ok(_here) = self.associations.try_acquire() else {
-            self.meter.turn_away();
+            self.tell_that_it_is_full();
             return handshake::answer(&mut stream, Reply::Failed).await;
         };
         let way = async {
@@ -468,7 +476,6 @@ impl Gate {
         address::put(&mut answer, &relay.local_addr()?.into());
         stream.write_all(&answer).await?;
 
-        let _open = self.meter.association();
         association::serve(stream, &relay, port, way, self).await;
         Ok(())
     }

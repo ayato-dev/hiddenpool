@@ -8,7 +8,7 @@ use hp_domain::command::settings::SettingsGeneralSet;
 use hp_domain::command::{
     Caller, Command, CommandKind, CommandName, OperationOutcome, OperationRef, Reply, Request,
 };
-use hp_domain::event::{CoreEvent, OperationEvent, OperationProgress, ProgressDetail, StepKind};
+use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::{AgentId, OperationId};
 use serde_json::json;
 
@@ -176,14 +176,14 @@ fn replies_and_events_survive_json() {
     assert_eq!(back, reply);
 
     let op_id = OperationId::new();
-    let event = CoreEvent::Operation(OperationEvent::Progress(OperationProgress {
+    let event = CoreEvent::Operation(OperationProgress {
         op_id,
         step: StepKind::Shutdown,
         step_index: 1,
         step_count: 2,
         fraction: Some(0.5),
         detail: ProgressDetail::None,
-    }));
+    });
     let back: CoreEvent = serde_json::from_value(serde_json::to_value(&event).unwrap()).unwrap();
     assert_eq!(back, event);
 

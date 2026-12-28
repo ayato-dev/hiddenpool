@@ -46,7 +46,7 @@ pub struct OperationInfo {
     pub outcome: Option<OperationOutcome>,
 }
 
-/// Runtime state with revisions (01 §4.7); profiles and routes join it in later milestones.
+/// For scripts: the long operations, and the revision of the settings (01 §4.7).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SystemSnapshotOutput {
     pub operations: Vec<OperationInfo>,
@@ -99,7 +99,6 @@ pub enum FolderKind {
     /// Settings, the database and the logs.
     Data,
     Profiles,
-    Components,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

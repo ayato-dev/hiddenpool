@@ -11,13 +11,11 @@ use hp_engines::{GeoFiles, GeoPaths};
 use hp_fingerprint::{GeoBase, GeoError};
 use hp_platform::mapped::MappedFile;
 use hp_platform::sync::lock;
-use tokio::time::sleep;
 
 use crate::again::is_due;
 
 /// An old base serves well: a newer one is asked for no more often than this.
 const ASK_AGAIN: Duration = Duration::from_hours(12);
-const LOOK_EVERY: Duration = Duration::from_millis(300);
 
 /// There is no base to ask yet.
 #[derive(Debug)]
@@ -68,10 +66,7 @@ impl Places {
     /// Waits for the base that is on its way and tells whether it has come.
     pub async fn wait(&self) -> bool {
         self.load().await;
-        while matches!(self.state(), GeoBaseState::Downloading { .. }) {
-            sleep(LOOK_EVERY).await;
-        }
-        matches!(self.state(), GeoBaseState::Ready { .. })
+        matches!(self.files.arrived().await, GeoBaseState::Ready { .. })
     }
 
     /// Goes on to its end even if nobody waits any more.

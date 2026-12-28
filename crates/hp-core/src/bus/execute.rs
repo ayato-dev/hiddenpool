@@ -27,7 +27,6 @@ use hp_domain::session::SessionState;
 use hp_domain::{ProfileId, RouteId};
 use hp_store::StoreError;
 use serde::Serialize;
-use tokio::sync::watch;
 
 use super::{Core, unknown_operation};
 use crate::app_env::AppEnv;
@@ -119,16 +118,14 @@ impl Core {
                 done(&self.inner.settings.view().await)
             }
             Command::SettingsGeneralSet(request) => self.settings_set(request).await,
-            Command::OperationGet(OperationGet { op_id }) => {
-                match self.inner.registry.get(op_id).await {
-                    Some(info) => done(&info),
-                    None => Err(unknown_operation(op_id)),
-                }
-            }
+            Command::OperationGet(OperationGet { op_id }) => match self.inner.registry.get(op_id) {
+                Some(info) => done(&info),
+                None => Err(unknown_operation(op_id)),
+            },
             Command::OperationCancel(OperationCancel { op_id }) => {
                 // A finished, expired or unknown operation is not an error for the one who
                 // cancels: the wanted state is reached.
-                self.inner.registry.cancel(op_id).await;
+                self.inner.registry.cancel(op_id);
                 done(&Ack {})
             }
             Command::SystemReport(_) => {
@@ -158,8 +155,7 @@ impl Core {
                 answer(acked(store.back_up(data, CopyKind::Daily))).await
             }
             Command::BackupRestore(request) => {
-                let idle = self.make_sure_idle().await;
-                idle.map_err(|e| command_error(&e))?;
+                self.make_sure_idle().map_err(|e| command_error(&e))?;
                 let wanted =
                     self.with_env(move |env| hp_store::want_back(&env.roots.data, &request.name));
                 wanted.await?.map_err(|e| command_error(&e))?;
@@ -170,10 +166,7 @@ impl Core {
             Command::UpdateCheck(_) => done(&Box::pin(self.inner.updates.check()).await),
             Command::UpdateInstall(_) => {
                 let (looks, ends) = (self.weak(), self.weak());
-                let needed_by = move || {
-                    let core = looks.upgrade();
-                    async move { core?.needed_by().await }
-                };
+                let needed_by = move || looks.upgrade()?.needed_by();
                 self.inner.updates.install(needed_by, move |after| {
                     if let Some(core) = ends.upgrade() {
                         core.end_with(after);
@@ -336,7 +329,7 @@ impl Core {
             Command::ProfileExport(request) => {
                 let transfer = self.inner.transfer.clone();
                 let export = async move |hears| transfer.export(request, hears).await;
-                self.begin(name, caller, export).await
+                Ok(self.begin(name, caller, export))
             }
             Command::ProfileImportLook(request) => {
                 answer(Box::pin(self.inner.transfer.look(request))).await
@@ -350,7 +343,7 @@ impl Core {
                     core.publish_profiles();
                     Ok(done)
                 };
-                self.begin(name, caller, import).await
+                Ok(self.begin(name, caller, import))
             }
             Command::CookieList(request) => {
                 answer(Box::pin(sessions.cookie_list(request, caller))).await
@@ -636,35 +629,26 @@ impl Core {
 
     /// Starts something long and answers with its number at once. The events and
     /// `operation_get` tell how far it is.
-    async fn begin<T, W>(
+    fn begin<T, W>(
         &self,
         name: CommandName,
         caller: &Caller,
         work: impl FnOnce(Hears) -> W,
-    ) -> Result<Reply, CommandError>
+    ) -> Reply
     where
         T: Serialize + Send + 'static,
         W: Future<Output = Result<T, CoreError>> + Send + 'static,
     {
         let registry = self.inner.registry.clone();
-        let started = registry.start(name.as_str(), caller).await;
-        let (op_id, stop) = started.map_err(|e| command_error(&e))?;
-        let (far, mut heard) = watch::channel((0, 0));
-        let hears = move |done, whole| {
-            far.send_replace((done, whole));
+        let (op_id, stop) = registry.start(name.as_str(), caller);
+        let far = registry.clone();
+        let hears = move |done, total| {
+            far.progress(moved(op_id, done, total));
             !stop.is_cancelled()
         };
-        let mut work = tokio::spawn(work(Arc::new(hears)));
+        let work = tokio::spawn(work(Arc::new(hears)));
         tokio::spawn(async move {
-            let ended = loop {
-                tokio::select! {
-                    ended = &mut work => break ended,
-                    Ok(()) = heard.changed() => {
-                        let (done, total) = *heard.borrow_and_update();
-                        registry.progress(moved(op_id, done, total)).await;
-                    }
-                }
-            };
+            let ended = work.await;
             let outcome = match ended.map_err(CoreError::from).flatten() {
                 Err(CoreError::Transfer(TransferProblem::Stopped)) => OperationOutcome::Cancelled,
                 Ok(output) => match serde_json::to_value(output) {
@@ -673,12 +657,12 @@ impl Core {
                 },
                 Err(error) => OperationOutcome::Failed(command_error(&error)),
             };
-            registry.finish(op_id, outcome).await;
+            registry.finish(op_id, outcome);
         });
-        Ok(Reply::Started(OperationRef {
+        Reply::Started(OperationRef {
             op_id,
             already_running: false,
-        }))
+        })
     }
 
     async fn system_status(&self) -> Result<Reply, CommandError> {
@@ -690,7 +674,7 @@ impl Core {
 
     async fn system_snapshot(&self) -> Result<Reply, CommandError> {
         done(&SystemSnapshotOutput {
-            operations: self.inner.registry.list().await,
+            operations: self.inner.registry.list(),
             settings_revision: self.inner.settings.view().await.revision,
         })
     }

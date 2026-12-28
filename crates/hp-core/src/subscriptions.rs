@@ -12,12 +12,13 @@ use hp_domain::{Clock, SubscriptionId};
 use hp_engines::{Page, WayOut};
 use hp_platform::sync::lock;
 use hp_store::{Fetched, Store, Vault};
-use tokio::sync::{Semaphore, broadcast};
+use tokio::sync::Semaphore;
 use tokio::time::{MissedTickBehavior, interval};
 
 use crate::again;
 use crate::bus::WeakCore;
 use crate::error::CoreError;
+use crate::events::Events;
 
 /// How often somebody looks whether it is time.
 const LOOK_EVERY: Duration = Duration::from_mins(10);
@@ -30,7 +31,7 @@ struct Inner {
     vault: Vault,
     way_out: Arc<dyn WayOut>,
     clock: Arc<dyn Clock>,
-    events: broadcast::Sender<CoreEvent>,
+    events: Events,
     /// Hears which servers have other settings. Known a little after the start.
     core: OnceLock<WeakCore>,
     slots: Semaphore,
@@ -49,7 +50,7 @@ impl SubscriptionsService {
         vault: Vault,
         way_out: Arc<dyn WayOut>,
         clock: Arc<dyn Clock>,
-        events: broadcast::Sender<CoreEvent>,
+        events: Events,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -184,7 +185,7 @@ impl SubscriptionsService {
     }
 
     fn tell(&self) {
-        let _ = self.inner.events.send(CoreEvent::RoutesChanged);
+        self.inner.events.tell(CoreEvent::RoutesChanged);
     }
 }
 

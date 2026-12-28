@@ -274,9 +274,6 @@ pub struct ListenerState {
     /// Bytes since the entrance opened.
     pub up_bytes: u64,
     pub down_bytes: u64,
-    pub active_conns: u32,
-    pub udp_assocs: u32,
-    pub rejected: u64,
     /// Nothing goes through until `listener.shut` says otherwise.
     #[serde(default)]
     pub is_shut: bool,

@@ -14,11 +14,9 @@ use std::time::Duration;
 use hp_domain::Secret;
 use hp_domain::host::Host;
 use hp_domain::route::{Hop, NetProblem, Protocol, Proxy};
-use hp_platform::pipe::ServerEnd;
 use hp_platform::process::{
-    Job, Process, SpawnError, SpawnSpec, environment_without, spawn_with_input,
+    Job, Process, SpawnError, SpawnSpec, environment_without, hear, spawn_with_input,
 };
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::{Instant, sleep, timeout};
@@ -35,7 +33,6 @@ const LOOK_EVERY: Duration = Duration::from_millis(50);
 const LETS_IN: Duration = Duration::from_secs(2);
 /// Somebody may take a port between the moment we choose it and the moment the program opens it.
 const PORTS: usize = 3;
-const LINE: u64 = 4096;
 /// All that a program needs of our environment. The proxies written there are not for it.
 const ENVIRONMENT: [&str; 4] = ["SYSTEMROOT", "TEMP", "TMP", "TMPDIR"];
 
@@ -120,7 +117,13 @@ impl Program {
                 Ready::Says { words, .. } => (Some(words), watch::Sender::new(false)),
             };
             let mut is_said = said.subscribe();
-            tokio::spawn(listen_to(child.output, words, said));
+            // The words tell what sites are visited, so only a log for finding mistakes has them.
+            tokio::spawn(hear(child.output, move |line| {
+                tracing::debug!(line, "a program says");
+                if words.is_some_and(|words| line.contains(words)) {
+                    said.send_replace(true);
+                }
+            }));
             let program = Self {
                 process: child.process,
                 _job: child.job,
@@ -194,22 +197,6 @@ impl Door {
             },
             password: Secret::new(self.password),
         }
-    }
-}
-
-/// A program whose words nobody reads stops at the first one that does not fit. They tell what
-/// sites are visited, so only a log for finding mistakes has them.
-async fn listen_to(output: ServerEnd, words: Option<&str>, said: watch::Sender<bool>) {
-    let mut output = BufReader::new(output);
-    let mut line = Vec::new();
-    // On Windows a pipe whose writers are gone ends with an error.
-    while let Ok(1..) = (&mut output).take(LINE).read_until(b'\n', &mut line).await {
-        let text = String::from_utf8_lossy(&line);
-        tracing::debug!(line = text.trim_end(), "a program says");
-        if words.is_some_and(|words| text.contains(words)) {
-            said.send_replace(true);
-        }
-        line.clear();
     }
 }
 

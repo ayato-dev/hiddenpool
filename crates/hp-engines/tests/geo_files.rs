@@ -140,6 +140,23 @@ async fn the_newest_month_that_is_out_is_brought() {
     );
 }
 
+/// Every profile that opens waits for the one base.
+#[tokio::test]
+async fn whoever_waits_hears_of_the_base_that_has_come() {
+    let setup = setup(&serve(month("2026-12", "cities of December")).await);
+    let waits = async {
+        while !matches!(setup.files.state(), GeoBaseState::Downloading { .. }) {
+            tokio::task::yield_now().await;
+        }
+        setup.files.arrived().await
+    };
+    let (state, ()) = tokio::join!(waits, setup.files.bring(TODAY, is_good));
+    let ready = GeoBaseState::Ready {
+        month: "2026-12".to_owned(),
+    };
+    assert_eq!(state, ready);
+}
+
 #[tokio::test]
 async fn what_is_not_a_base_is_not_kept() {
     let setup = setup(&serve(month("2026-12", "<html>please pay</html>")).await);

@@ -20,7 +20,7 @@ use crate::ui::actions::{
     ChooseAll, CopyProfile, CopyProfileId, LaunchProfile, PROFILE_LIST, PinProfile, RenameProfile,
     TrashProfile,
 };
-use crate::ui::list_page::{ChoosesRows, chosen_bar, island};
+use crate::ui::list_page::{ChoosesRows, chosen_bar, island, nothing_found};
 use crate::ui::profiles::opening::{self, Press};
 use crate::ui::profiles::rows::Tab;
 use crate::ui::profiles::store::ProfilesStore;
@@ -257,15 +257,10 @@ impl ProfilesScreen {
             return instead;
         }
         if !self.query.is_empty() {
-            return EmptyState::new(i18n::text("profiles.not_found", cx), "")
-                .action(
-                    Icon::Undo,
-                    i18n::text("profiles.show_all", cx),
-                    move |window, cx| {
-                        this.update(cx, |this, cx| this.end_search(window, cx));
-                    },
-                )
-                .into_any_element();
+            let show_all = move |window: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.end_search(window, cx));
+            };
+            return nothing_found(show_all, cx);
         }
         if self.tab == Tab::Bin {
             return EmptyState::new(i18n::text("profiles.bin_empty", cx), "").into_any_element();

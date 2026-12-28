@@ -3,15 +3,16 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Read as _, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
 
 use flate2::bufread::GzDecoder;
 use hp_domain::clock::format_utc_date;
 use hp_domain::engine::InstallProblem;
 use hp_domain::geo::GeoBaseState;
-use hp_platform::sync::lock;
+use hp_platform::files::patiently;
 use reqwest::StatusCode;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::ours::{BASES, PART, is_geo_file};
@@ -40,7 +41,7 @@ struct Inner {
     source: String,
     folder: PathBuf,
     downloads: PathBuf,
-    state: Mutex<GeoBaseState>,
+    state: watch::Sender<GeoBaseState>,
     changed: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -75,7 +76,7 @@ impl GeoFiles {
                 source: source.to_owned(),
                 folder,
                 downloads,
-                state: Mutex::new(state),
+                state: watch::Sender::new(state),
                 changed: Box::new(changed),
             }),
         }
@@ -83,7 +84,15 @@ impl GeoFiles {
 
     #[must_use]
     pub fn state(&self) -> GeoBaseState {
-        self.lock().clone()
+        self.inner.state.borrow().clone()
+    }
+
+    /// The state as soon as no base is on its way.
+    pub async fn arrived(&self) -> GeoBaseState {
+        let mut state = self.inner.state.subscribe();
+        let is_there = |state: &GeoBaseState| !matches!(state, GeoBaseState::Downloading { .. });
+        let arrived = state.wait_for(is_there).await;
+        arrived.map_or(GeoBaseState::Missing, |state| state.clone())
     }
 
     /// The newest files that are here. Looks at the disk.
@@ -103,12 +112,15 @@ impl GeoFiles {
         if here.as_ref() == Some(&months[0]) {
             return;
         }
-        {
-            let mut state = self.lock();
-            if matches!(*state, GeoBaseState::Downloading { .. }) {
-                return;
+        let begins = self.inner.state.send_if_modified(|state| {
+            let begins = !matches!(state, GeoBaseState::Downloading { .. });
+            if begins {
+                *state = GeoBaseState::Downloading { done: 0, total: 0 };
             }
-            *state = GeoBaseState::Downloading { done: 0, total: 0 };
+            begins
+        });
+        if !begins {
+            return;
         }
         (self.inner.changed)();
         let brought = self.bring_one_of(&months, here.as_deref(), is_good).await;
@@ -206,12 +218,8 @@ impl GeoFiles {
     }
 
     fn set(&self, state: GeoBaseState) {
-        *self.lock() = state;
+        self.inner.state.send_replace(state);
         (self.inner.changed)();
-    }
-
-    fn lock(&self) -> MutexGuard<'_, GeoBaseState> {
-        lock(&self.inner.state)
     }
 }
 
@@ -283,8 +291,8 @@ fn put_in_place(folder: &Path, month: &str, is_good: fn(&GeoPaths) -> bool) -> R
     }
     let place = paths(folder, month, file);
     // The cities come last: the base is here as soon as they are.
-    std::fs::rename(&new.networks, &place.networks)?;
-    std::fs::rename(&new.cities, &place.cities)?;
+    patiently(|| std::fs::rename(&new.networks, &place.networks))?;
+    patiently(|| std::fs::rename(&new.cities, &place.cities))?;
     for entry in std::fs::read_dir(folder)?.filter_map(Result::ok) {
         let path = entry.path();
         let is_ours = entry.file_name().to_str().is_some_and(is_geo_file);

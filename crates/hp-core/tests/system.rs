@@ -92,6 +92,4 @@ async fn storage_counts_every_folder_once_and_leaves_out_missing_ones() {
         .unwrap()
         .bytes;
     assert!(data > 0 && data_again < data + 50_000);
-    // By default the components live in the data folder itself.
-    assert_eq!(bytes(FolderKind::Components), None);
 }

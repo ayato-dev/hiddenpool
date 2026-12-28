@@ -99,17 +99,23 @@ impl Failure {
             Self::BadJson(e) => locale.fill("cli.bad_json", &[("error", &e.to_string())]),
             Self::BadAnswer(e) => locale.fill("cli.bad_answer", &[("error", &e.to_string())]),
             Self::Connection(cause) => locale.fill("cli.connection", &[("error", cause)]),
-            Self::Command(error) if error.code == ErrorCode::ConfirmationRequired => {
-                format!("{}\n{}", in_full(error), locale.text("cli.needs_yes"))
+            Self::Command(error) => {
+                let told = in_full(error, locale);
+                if error.code == ErrorCode::ConfirmationRequired {
+                    format!("{told}\n{}", locale.text("cli.needs_yes"))
+                } else {
+                    told
+                }
             }
-            Self::Command(error) => in_full(error),
             Self::Call(cause) => cause.clone(),
         }
     }
 }
 
 /// The error of a command with its arguments, for people and scripts alike.
-fn in_full(error: &CommandError) -> String {
+fn in_full(error: &CommandError, locale: Locale) -> String {
+    let told = locale.explain(error);
+    let told = format!("{}: {told} ({})", error.code, error.error_id);
     let args: Vec<String> = error
         .message
         .args
@@ -117,9 +123,9 @@ fn in_full(error: &CommandError) -> String {
         .map(|(key, value)| format!("{key}={value}"))
         .collect();
     if args.is_empty() {
-        error.to_string()
+        told
     } else {
-        format!("{error} [{}]", args.join(", "))
+        format!("{told} [{}]", args.join(", "))
     }
 }
 
@@ -355,6 +361,21 @@ mod tests {
         let failure = Failure::Command(CommandError::new(ErrorCode::ConfirmationRequired, []));
         assert_eq!(failure.exit(), Exit::NeedsConfirmation);
         assert!(failure.explain(Locale::Ru).contains("--yes"));
+    }
+
+    #[test]
+    fn an_error_is_told_in_words() {
+        for (reason, words) in [
+            ("transfer_wrong_password", "Wrong password."),
+            // Only for whoever reads the arguments.
+            ("unknown or expired operation", "Invalid value."),
+        ] {
+            let error = CommandError::new(ErrorCode::ValidationError, [("reason", reason)]);
+            let id = error.error_id.clone();
+            let told = Failure::Command(error).explain(Locale::En);
+            let wanted = format!("VALIDATION_ERROR: {words} ({id}) [reason={reason}]");
+            assert_eq!(told, wanted);
+        }
     }
 
     #[test]

@@ -28,6 +28,12 @@ pub struct Accepted {
     pub time_zone: String,
 }
 
+impl Accepted {
+    fn is_same_place(&self, other: &Self) -> bool {
+        self.country == other.country && is_same_zone(&self.time_zone, &other.time_zone)
+    }
+}
+
 /// The place all addresses of the exit are in.
 pub async fn place_of(report: &CheckReport, places: &Places) -> Result<Place, LaunchProblem> {
     let mut found = places_of(report, places).await?.into_iter();
@@ -163,7 +169,9 @@ fn decide(
     match (wish, fitted) {
         (OnMismatch::AsIs, _) => Ok(Verdict::Accept(Box::new(here))),
         (OnMismatch::Fit, Some(geo)) => Ok(Verdict::Fit(geo)),
-        (OnMismatch::Ask, _) if accepted == Some(&here) => Ok(Verdict::Agrees),
+        (OnMismatch::Ask, _) if accepted.is_some_and(|known| known.is_same_place(&here)) => {
+            Ok(Verdict::Agrees)
+        }
         (OnMismatch::Ask, Some(geo)) if is_new(card, identity) => Ok(Verdict::Fit(geo)),
         _ => Err(LaunchProblem::Geo(Box::new(asked))),
     }
@@ -216,6 +224,21 @@ mod tests {
         assert_eq!(verdict, Ok(Verdict::Agrees));
         let verdict = by_clock(&profile, "Europe/Warsaw", OnMismatch::Ask);
         assert!(matches!(verdict, Err(LaunchProblem::Geo(_))), "{verdict:?}");
+        // Services tell the one name or the other of a place the person has accepted.
+        let (card, identity) = known("de-DE", "Europe/Berlin");
+        let accepted = Accepted {
+            country: "UA".to_owned(),
+            time_zone: "Europe/Kiev".to_owned(),
+        };
+        let kyiv = Place {
+            country: "UA".to_owned(),
+            city: None,
+            time_zone: Some("Europe/Kyiv".to_owned()),
+            network: None,
+            point: None,
+        };
+        let verdict = judge(&card, &identity, &kyiv, Some(&accepted), OnMismatch::Ask);
+        assert_eq!(verdict, Ok(Verdict::Agrees));
     }
 
     /// The question names only the time zone, so nothing else may change.

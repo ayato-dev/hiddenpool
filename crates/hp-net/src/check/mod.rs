@@ -4,7 +4,6 @@ pub(crate) mod http;
 mod place;
 pub(crate) mod stun;
 
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::pin::pin;
 use std::sync::Mutex;
@@ -338,19 +337,19 @@ impl Asker<'_> {
             }
             seen.push(ip);
         }
-        if seen.len() < 2 {
-            seen.extend(ask(&probes.v4_spare).await.map(IpAddr::V4));
+        if seen.len() < 2
+            && let Some(ip) = ask(&probes.v4_spare).await.map(IpAddr::V4)
+        {
+            if seen.contains(&ip) {
+                return Exit::Known { ip };
+            }
+            seen.push(ip);
         }
-        let mut times = HashMap::new();
-        for ip in &seen {
-            *times.entry(*ip).or_insert(0) += 1;
-        }
-        match times.into_iter().max_by_key(|(_, times)| *times) {
-            Some((ip, 2..)) => Exit::Known { ip },
-            _ if seen.len() >= 2 => Exit::Changing { ips: seen },
-            _ => Exit::Unknown {
-                answers: u8::try_from(seen.len()).unwrap_or(u8::MAX),
+        match seen.len() {
+            0 | 1 => Exit::Unknown {
+                answers: u8::from(!seen.is_empty()),
             },
+            _ => Exit::Changing { ips: seen },
         }
     }
 

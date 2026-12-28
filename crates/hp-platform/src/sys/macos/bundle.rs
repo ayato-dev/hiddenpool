@@ -18,6 +18,11 @@ use objc2_foundation::{
 
 use crate::PlatformError;
 
+/// What the system starts in a copy, whatever the person clicks at: a program that does nothing. Without
+/// our arguments the one inside would be a browser without a proxy, under the name of a profile. A key
+/// that forbids the start would do too, but the Dock crosses the icon out for it.
+const NOTHING: &str = "nothing";
+
 /// Whether programs work from copies here. Their helpers may load the large file only by the name it has
 /// in the copy, and nobody has tried yet whether macOS 13 and 14 tell the names of one file apart.
 #[must_use]
@@ -40,6 +45,7 @@ pub fn clone_as(
     let contents = clone.join("Contents");
     let icon = rename(&contents.join("Info.plist"), name)?;
     std::fs::write(contents.join("Resources").join(icon), icns)?;
+    std::fs::copy("/usr/bin/true", contents.join("MacOS").join(NOTHING))?;
     // As a file of its own it would lie in memory once for every copy, and be read anew by each.
     let heavy = clone.join(heaviest.strip_prefix(app).map_err(io::Error::other)?);
     std::fs::remove_file(&heavy)?;
@@ -97,10 +103,7 @@ fn rename(description: &Path, name: &str) -> Result<PathBuf, PlatformError> {
             icon.set_extension("icns");
         }
         values.insert(ns_string!("CFBundleDisplayName"), &NSString::from_str(name));
-        // The system starts no program that asks for a newer one, whatever the person clicks at. Without
-        // our arguments this one would be a browser without a proxy. Our own start does not ask the
-        // system.
-        values.insert(ns_string!("LSMinimumSystemVersion"), ns_string!("99.0"));
+        values.insert(ns_string!("CFBundleExecutable"), ns_string!(NOTHING));
         for key in UNWANTED {
             values.removeObjectForKey(&NSString::from_str(key));
         }
@@ -152,7 +155,6 @@ mod tests {
 <key>CFBundleURLTypes</key><array><dict/></array>
 <key>CFBundleDocumentTypes</key><array><dict/></array>
 <key>LSRequiresNativeExecution</key><true/>
-<key>LSMinimumSystemVersion</key><string>12.0</string>
 </dict></plist>"#;
     const HEAVY: &str = "Contents/Frameworks/Heavy";
 
@@ -194,7 +196,9 @@ mod tests {
         // The bar at the top of the screen, and what is not asked about.
         assert!(says("<string>Browser</string>") && says("LSRequiresNativeExecution"));
         assert!(!says("IconName") && !says("URLTypes") && !says("DocumentTypes"));
-        assert!(says("<string>99.0</string>") && !says("<string>12.0</string>"));
+        assert!(says("<string>nothing</string>") && !says("<string>browser</string>"));
+        let nothing = clone.join("Contents/MacOS/nothing").metadata().unwrap();
+        assert_eq!(nothing.mode() & 0o111, 0o111);
 
         assert_eq!(read(&app, "Contents/Info.plist"), DESCRIPTION);
         assert_eq!(read(&app, "Contents/Resources/app.icns"), "its own icon");

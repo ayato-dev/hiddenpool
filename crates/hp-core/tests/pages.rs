@@ -264,6 +264,13 @@ async fn a_profile_has_one_master_and_the_person_comes_first() {
     );
     let other = send(&core, &cursor, "page_press_key", press.clone()).await;
     assert_eq!(other, Err(ErrorCode::ProfileWithOtherAgent));
+    // Nor does it close what the first one works in.
+    let close = json!({ "profile_ids": [id], "force": true });
+    let other = send(&core, &cursor, "profile_stop", close).await;
+    assert_eq!(other, Err(ErrorCode::ProfileWithOtherAgent));
+    let reroute = json!({ "profile_ids": [id], "route_id": RouteId::DIRECT });
+    let other = send(&core, &cursor, "profile_reroute", reroute).await;
+    assert_eq!(other, Err(ErrorCode::ProfileWithOtherAgent));
     // Looking does no harm.
     send(&core, &cursor, "page_snapshot", on.clone())
         .await

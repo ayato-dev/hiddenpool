@@ -3,7 +3,6 @@
 use std::fmt::Display;
 use std::sync::Arc;
 
-use hp_domain::RouteId;
 use hp_domain::backup::CopyKind;
 use hp_domain::command::app::AppAutostartSet;
 use hp_domain::command::engines::{
@@ -25,6 +24,7 @@ use hp_domain::event::{CoreEvent, OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::OperationId;
 use hp_domain::profile::LaunchMode;
 use hp_domain::session::SessionState;
+use hp_domain::{ProfileId, RouteId};
 use hp_store::StoreError;
 use serde::Serialize;
 use tokio::sync::watch;
@@ -107,6 +107,10 @@ impl Core {
             closed.map_err(|e| command_error(&e))
         };
         let at = |id| sessions.pages(id, caller);
+        let make_sure_no_other = |ids: &[ProfileId]| {
+            let refused = sessions.make_sure_no_other_agent(ids, caller);
+            refused.map_err(|error| page_error(&error))
+        };
         let name = command.name();
         match command {
             Command::SystemStatus(_) => self.system_status().await,
@@ -202,10 +206,12 @@ impl Core {
                 answer(sessions.launch(request, caller)).await
             }
             Command::ProfileReroute(request) => {
+                make_sure_no_other(&request.profile_ids)?;
                 // The profiles may have got another proxy.
                 self.change(sessions.reroute(request)).await
             }
             Command::ProfileStop(request) => {
+                make_sure_no_other(&request.profile_ids)?;
                 sessions.stop(&request.profile_ids, request.force);
                 done(&Ack {})
             }

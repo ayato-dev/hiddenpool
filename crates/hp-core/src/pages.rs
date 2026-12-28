@@ -134,10 +134,18 @@ impl Holder {
     fn admit(&self, worker: &Worker, is_change: bool) -> Result<(), PagesError> {
         match self {
             Self::Person { .. } => Err(PagesError::WithPerson),
+            _ if is_change => self.make_sure_no_other(worker),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuses while another agent has the profile.
+    fn make_sure_no_other(&self, worker: &Worker) -> Result<(), PagesError> {
+        match self {
             Self::Agent {
                 worker: other,
                 until,
-            } if is_change && other != worker && *until > Instant::now() => {
+            } if other != worker && *until > Instant::now() => {
                 Err(PagesError::WithOther(other.name.clone()))
             }
             _ => Ok(()),
@@ -207,6 +215,11 @@ impl Pages {
                 reason: reason.clone(),
             },
         }
+    }
+
+    /// Refuses when another agent works with the profile now.
+    pub fn make_sure_no_other(&self, worker: &Worker) -> Result<(), PagesError> {
+        self.holder.borrow().make_sure_no_other(worker)
     }
 
     /// The person takes the profile, or an agent hands it over. Whatever an agent is doing is

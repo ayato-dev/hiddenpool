@@ -411,6 +411,23 @@ impl SessionsService {
         })
     }
 
+    /// Refuses an agent when another one works with a profile it wants to close. The person may
+    /// close all of them.
+    pub fn make_sure_no_other_agent(
+        &self,
+        ids: &[ProfileId],
+        caller: &Caller,
+    ) -> Result<(), PagesError> {
+        if !matches!(caller, Caller::Mcp { .. }) {
+            return Ok(());
+        }
+        let worker = Worker::of(caller);
+        let entries = self.entries();
+        let entries = ids.iter().filter_map(|id| entries.get(id));
+        let mut pages = entries.filter_map(|entry| entry.pages.as_ref());
+        pages.try_for_each(|pages| pages.make_sure_no_other(&worker))
+    }
+
     /// Whether one of these would open now and go straight to the network, with nobody asked
     /// about it.
     pub async fn goes_direct(&self, ids: &[ProfileId], purpose: Purpose) -> bool {

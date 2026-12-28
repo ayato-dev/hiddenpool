@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use anyhow::Context as _;
 use hp_domain::ProfileId;
 use hp_domain::backup::CopyKind;
 use hp_domain::profile::EngineId;
@@ -43,11 +44,11 @@ fn status_of(data: &[PathBuf]) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The folders with data that go with the program: the one it finds by itself, and those the person
-/// has chosen when they started it.
-pub fn data_folders(args: &Args) -> anyhow::Result<Vec<PathBuf>> {
+/// The folders with data of the `program` in this folder: the one it finds by itself, and those the
+/// person has chosen when they started it.
+pub fn data_folders(args: &Args, program: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut folders = Vec::from_iter(resolve_existing_root(args)?);
-    for folder in hp_platform::installed::data_folders()? {
+    for folder in hp_platform::installed::data_folders(program)? {
         // It may be gone, or on a disk that is not here now.
         if let Ok(folder) = canonical_root(&folder, false)
             && !folders.contains(&folder)
@@ -72,14 +73,15 @@ fn is_at_work_there(one: &Identity, own: u32) -> bool {
 
 /// Before the files of the program go. Tells what it could not delete.
 pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
-    let folders = data_folders(args)?;
+    let exe = std::env::current_exe()?;
+    let program = exe.parent().context("the program is in no folder")?;
+    let folders = data_folders(args, program)?;
     let status = status_of(&folders)?;
     if status != ExitCode::SUCCESS {
         return Ok(status);
     }
-    let exe = std::env::current_exe()?;
     // A Mac lets such files go.
-    if cfg!(windows) && exe.parent().is_some_and(is_at_work) {
+    if cfg!(windows) && is_at_work(program) {
         return Ok(ExitCode::from(RUNS));
     }
     // It would start a program that is not there any more.

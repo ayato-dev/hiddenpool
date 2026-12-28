@@ -18,8 +18,6 @@ mod start_error;
 pub mod ui;
 mod uninstall;
 
-#[cfg(windows)]
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Context as _;
@@ -56,20 +54,12 @@ pub fn run() -> ExitCode {
                 folder: folder.clone(),
                 size: size.map(|size| size * 1024),
             };
-            show_setup(
-                args,
-                work,
-                paths::resolve_existing_root(args)?.into_iter().collect(),
-            )
+            show_setup(args, work)
         }
         #[cfg(windows)]
         Some(Command::RemovalWindow { folder }) => {
             let folder = folder.clone();
-            show_setup(
-                args,
-                Work::Remove { folder },
-                uninstall::data_folders(args)?,
-            )
+            show_setup(args, Work::Remove { folder })
         }
         _ => Ok(app::run(args)),
     })
@@ -93,10 +83,10 @@ pub fn run_in_console() -> ExitCode {
     })
 }
 
-/// `present`: the folders with data the work is about.
 #[cfg(windows)]
-fn show_setup(args: &Args, work: Work, present: Vec<PathBuf>) -> anyhow::Result<ExitCode> {
+fn show_setup(args: &Args, work: Work) -> anyhow::Result<ExitCode> {
     let (usual, _) = paths::chosen_root(args)?;
+    let present = uninstall::data_folders(args, work.folder())?;
     let data = DataFolders { usual, present };
     Ok(ui::setup::run(work, data, app::is_headless()))
 }

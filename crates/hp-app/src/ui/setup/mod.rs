@@ -79,7 +79,7 @@ impl DataFolders {
 }
 
 impl Work {
-    fn folder(&self) -> &Path {
+    pub fn folder(&self) -> &Path {
         match self {
             Self::Install { folder, .. } | Self::Remove { folder } => folder,
         }

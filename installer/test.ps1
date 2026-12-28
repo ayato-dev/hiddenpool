@@ -128,6 +128,13 @@ try {
     Wait-Program
     Invoke-Program @('cli', 'app_quit') *> $null
     Start-Sleep -Seconds 3
+    # A copy that was not installed goes with its own data.
+    New-Item -ItemType Directory $another > $null
+    Copy-Item (Join-Path $place 'hiddenpool.exe') $another
+    $env:HIDDENPOOL_DATA_DIR = Join-Path $another 'data'
+    $code = Invoke-Setup (Join-Path $another 'hiddenpool.exe') @('uninstall-cleanup', '--remove-data')
+    Assert ($code -eq 0) 'another copy is taken away'
+    Assert (Test-Path (Join-Path $elsewhere 'hiddenpool.db')) 'the data of the installed one are still there'
     $env:HIDDENPOOL_DATA_DIR = $data
     Assert ((Invoke-Uninstall @('/S', '/REMOVEDATA')) -eq 0) 'it is removed with its data'
     Assert (-not (Test-Path $data)) 'the data are gone'

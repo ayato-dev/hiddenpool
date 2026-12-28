@@ -16,6 +16,8 @@ use hp_domain::RouteId;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::profile::{EngineId, ProfileCard};
+#[cfg(windows)]
+use hp_domain::session::SealProblem;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
 use hp_engines::Packages;
 use hp_platform::process::{Process, SpawnSpec, environment_without, spawn};
@@ -749,6 +751,28 @@ async fn data_somebody_else_works_with_are_left_alone() {
     until(&core, &card, runs).await;
     stop(&core, &card, true).await;
     until(&core, &card, |state| state.is_none()).await;
+}
+
+/// Nobody knows then whether an extension would lead the browser past its proxy.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_whose_settings_somebody_holds_does_not_open() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    let core = core_with_browser().await;
+    let card = one(&core, "Shop").await;
+    let settings = data(&core, &card).join("Default/Secure Preferences");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "{}").unwrap();
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(settings);
+    let busy = LaunchProblem::NotOpened(SealProblem::Busy);
+    assert_eq!(failure(&core, &card).await, busy);
+    drop(held);
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

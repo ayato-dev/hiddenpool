@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hp_domain::extension::Family;
-use hp_platform::files::replace;
+use hp_platform::files::{patiently, replace};
 use serde_json::Value;
 
 use crate::archive::{self, Entry};
@@ -242,12 +242,18 @@ const SETTINGS: [&str; 2] = ["Secure Preferences", "Preferences"];
 /// by, and this is the one of its own parts, `kComponent`: it knows them without the settings.
 const PART_OF_THE_BROWSER: u64 = 5;
 
-/// The settings of a browser. A file that is not there has nothing in it.
+/// The settings of a browser. A file that is not there has nothing in it, and neither has a damaged
+/// one, which the browser begins anew.
 fn read(path: &Path) -> io::Result<Value> {
-    match std::fs::read(path) {
-        Ok(content) => Ok(serde_json::from_slice(&content)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Value::Null),
-        Err(error) => Err(error),
+    let content = patiently(|| std::fs::read(path).or_else(nothing))?;
+    Ok(serde_json::from_slice(&content).unwrap_or_default())
+}
+
+/// What is not there has nothing in it.
+fn nothing<T: Default>(error: io::Error) -> io::Result<T> {
+    match error.kind() {
+        io::ErrorKind::NotFound => Ok(T::default()),
+        _ => Err(error),
     }
 }
 
@@ -263,9 +269,13 @@ fn forget(folder: &Path, id: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The extensions besides `ours` that may lead the browser past its proxy, or may do anything.
-#[must_use]
-pub fn foreign_with_proxy(profile: &Path, family: Family, ours: &[Installed]) -> Vec<Foreign> {
+/// The extensions besides `ours` that may lead the browser past its proxy, or may do anything. An
+/// error tells that nobody knows.
+pub fn foreign_with_proxy(
+    profile: &Path,
+    family: Family,
+    ours: &[Installed],
+) -> io::Result<Vec<Foreign>> {
     let browser = profile.join("browser");
     let is_ours = |id: &str| ours.iter().any(|one| one.browser_id == id);
     match family {
@@ -289,11 +299,11 @@ fn name_in(manifest: &Value) -> Option<&str> {
     name.filter(|name| !name.starts_with("__MSG_"))
 }
 
-fn in_chromium(folder: &Path, is_ours: impl Fn(&str) -> bool) -> Vec<Foreign> {
+fn in_chromium(folder: &Path, is_ours: impl Fn(&str) -> bool) -> io::Result<Vec<Foreign>> {
     // By their identifiers: both files of the settings may tell of one extension.
     let mut found = BTreeMap::new();
     for file in SETTINGS {
-        let settings = read(&folder.join(file)).unwrap_or_default();
+        let settings = read(&folder.join(file))?;
         let known = settings.pointer("/extensions/settings");
         for (id, extension) in known.and_then(Value::as_object).into_iter().flatten() {
             let path = extension["path"].as_str().unwrap_or(id);
@@ -310,7 +320,7 @@ fn in_chromium(folder: &Path, is_ours: impl Fn(&str) -> bool) -> Vec<Foreign> {
             }
         }
     }
-    found.into_values().collect()
+    Ok(found.into_values().collect())
 }
 
 /// It counts from the start and above the arguments, whatever has become of the extension.
@@ -334,17 +344,20 @@ fn may_set_proxy(extension: &Value, there: &Value) -> bool {
 
 /// By what lies in the folders Firefox takes extensions from at its start: its own list of them is
 /// from its last run, and may be from somebody else.
-fn in_firefox(browser: &Path, is_ours: impl Fn(&str) -> bool) -> Vec<Foreign> {
+fn in_firefox(browser: &Path, is_ours: impl Fn(&str) -> bool) -> io::Result<Vec<Foreign>> {
     let folder = browser.join("extensions");
-    let entries = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let entries = |folder: &Path| {
+        let entries = std::fs::read_dir(folder).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+        entries.or_else(nothing)
+    };
     // The package of an extension of ours gets there from the library.
-    let not_ours = entries(&folder).filter(|entry| {
+    let not_ours = entries(&folder)?.into_iter().filter(|entry| {
         let name = entry.file_name();
         let id = name.to_str().and_then(|name| name.strip_suffix(".xpi"));
         !id.is_some_and(&is_ours) || entry.path().is_dir()
     });
     // What waits there takes the place of whatever has its name.
-    let waiting = entries(&folder.join("staged"));
+    let waiting = entries(&folder.join("staged"))?;
     let mut found: Vec<Foreign> = not_ours
         .chain(waiting)
         .filter_map(|entry| {
@@ -363,7 +376,7 @@ fn in_firefox(browser: &Path, is_ours: impl Fn(&str) -> bool) -> Vec<Foreign> {
         })
         .collect();
     found.sort_by(|one, other| one.name.cmp(&other.name));
-    found
+    Ok(found)
 }
 
 /// Of a package of Firefox, or of a folder. `None`: nobody can tell what the browser makes of it.
@@ -531,7 +544,8 @@ mod tests {
                 profile,
                 &json!({ &id: extension, "c": { "manifest": notes } }),
             );
-            let find = |ours: &[Installed]| foreign_with_proxy(profile, Family::Chromium, ours);
+            let find =
+                |ours: &[Installed]| foreign_with_proxy(profile, Family::Chromium, ours).unwrap();
             let found = find(&[]);
             assert_eq!(found.len(), 1, "{extension}");
             assert_eq!(found[0].name, name);
@@ -557,8 +571,8 @@ mod tests {
             browser_id: "ours".to_owned(),
             folder: PathBuf::new(),
         };
-        let find =
-            || foreign_with_proxy(root.path(), Family::Chromium, std::slice::from_ref(&ours));
+        let ours = std::slice::from_ref(&ours);
+        let find = || foreign_with_proxy(root.path(), Family::Chromium, ours).unwrap();
         let direct = json!({ "proxy": { "mode": "direct" } });
         for kind in [
             "preferences",
@@ -626,7 +640,7 @@ mod tests {
             browser_id: id.to_owned(),
             folder: PathBuf::new(),
         });
-        let find = || foreign_with_proxy(root.path(), Family::Firefox, &ours);
+        let find = || foreign_with_proxy(root.path(), Family::Firefox, &ours).unwrap();
         let names: Vec<_> = find().into_iter().map(|foreign| foreign.name).collect();
         let all = [
             "Deep",
@@ -646,6 +660,21 @@ mod tests {
         let left = ["ours@x.y.xpi", "notes@x.y.xpi"];
         assert!(left.iter().all(|name| folder.join(name).exists()));
         assert_eq!(std::fs::read_dir(staged).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn settings_nobody_can_read_are_not_taken_for_a_browser_without_extensions() {
+        let root = tempfile::tempdir().unwrap();
+        let find = || foreign_with_proxy(root.path(), Family::Chromium, &[]);
+        assert_eq!(find().unwrap(), []);
+        let settings = root.path().join("browser/Default").join(SETTINGS[0]);
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        // The browser begins these anew.
+        std::fs::write(&settings, "{").unwrap();
+        assert_eq!(find().unwrap(), []);
+        std::fs::remove_file(&settings).unwrap();
+        std::fs::create_dir(&settings).unwrap();
+        find().unwrap_err();
     }
 
     #[test]
@@ -671,7 +700,7 @@ mod tests {
         for file in SETTINGS {
             std::fs::write(default.join(file), settings.to_string()).unwrap();
         }
-        let find = || foreign_with_proxy(root.path(), Family::Chromium, &[]);
+        let find = || foreign_with_proxy(root.path(), Family::Chromium, &[]).unwrap();
         let found = find();
         let names: Vec<_> = found.iter().map(|foreign| foreign.name.as_str()).collect();
         let second = work.path().join("c");

@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fmt::Display;
+use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,12 +12,12 @@ use hp_domain::extension::Family;
 use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason, ScreenSize};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind, Startup};
 use hp_domain::route::{DatagramCheck, Exit, Place, Way};
-use hp_domain::session::{LaunchProblem, OnMismatch};
+use hp_domain::session::{LaunchProblem, OnMismatch, SealProblem};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
 use hp_engines::{Hands, Launch, Network, PackagesError, bring_tabs_back, keep_tabs};
-use hp_extensions::{Installed, foreign_with_proxy, has_files, install};
-use hp_platform::held::{holder, is_held};
+use hp_extensions::{Foreign, Installed, foreign_with_proxy, has_files, install};
+use hp_platform::held::{holder, is_held, tells_of_holder};
 use hp_platform::memory;
 use hp_platform::process::{Process, SpawnSpec};
 use hp_store::StoreError;
@@ -221,12 +222,14 @@ impl Parts {
         let (ours, names): (Vec<_>, Vec<_>) = ours.into_iter().unzip();
         let (folder, remove) = (self.folders.path(card.id), wishes.remove_foreign);
         let family = Family::of(&card.engine);
+        let id = card.id;
         let looked = tokio::task::spawn_blocking(move || {
             let mut named = ours.iter().zip(names);
             if let Some((_, name)) = named.find(|(one, _)| !has_files(&folder, family, one)) {
                 return Err(LaunchProblem::NoExtension { name });
             }
             let foreign = foreign_with_proxy(&folder, family, &ours);
+            let foreign = foreign.map_err(|error| of_files(id, &error))?;
             if foreign.is_empty() {
                 return Ok(ours);
             }
@@ -234,15 +237,11 @@ impl Parts {
                 let names = foreign.into_iter().map(|foreign| foreign.name).collect();
                 return Err(LaunchProblem::ForeignExtensions { names });
             }
-            for foreign in foreign {
-                if let Err(error) = foreign.remove() {
-                    tracing::error!(%error, "an extension stays in a browser");
-                    return Err(LaunchProblem::Disk);
-                }
-            }
+            let removed = foreign.iter().try_for_each(Foreign::remove);
+            removed.map_err(|error| of_files(id, &error))?;
             Ok(ours)
         });
-        looked.await.map_err(internal(card.id))?
+        looked.await.map_err(internal(id))?
     }
 
     /// The fingerprint within what this computer has, and the real monitor.
@@ -482,11 +481,18 @@ impl Parts {
                 phone: launch.phone().map(|view| (view, launch.pages_of_phone())),
             })
         });
-        prepared.await.map_err(internal(id))?.map_err(|error| {
-            tracing::error!(profile = %id, %error, "cannot write the files of a profile");
-            LaunchProblem::Disk
-        })
+        let prepared = prepared.await.map_err(internal(id))?;
+        prepared.map_err(|error| of_files(id, &error))
     }
+}
+
+/// Why the files of a profile can be neither read nor written.
+fn of_files(id: ProfileId, error: &std::io::Error) -> LaunchProblem {
+    tracing::error!(profile = %id, %error, "the files of a profile are not ready");
+    if error.kind() == ErrorKind::PermissionDenied || tells_of_holder(error) {
+        return LaunchProblem::NotOpened(SealProblem::Busy);
+    }
+    LaunchProblem::Disk
 }
 
 /// A browser that can be started.

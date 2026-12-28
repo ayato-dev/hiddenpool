@@ -81,7 +81,7 @@ pub enum LaunchProblem {
     NoRoute,
     /// It has a password, and nobody has given it.
     Locked,
-    /// Its data could not be decrypted.
+    /// Its data could not be decrypted, or another program holds them.
     NotOpened(SealProblem),
     /// Its data could not be encrypted again and lie in the open.
     NotSealed(SealProblem),

@@ -171,17 +171,26 @@ impl Export {
         let tell = move |done: ProfileExportOutput, window: &mut Window, cx: &mut App| {
             let exported = i18n::text_counted("transfer.exported", done.count, cx);
             let show = Some(show_file(&path, cx));
+            let mut texts = vec![exported];
             let left = done.without_data.len();
-            let kind = if left == 0 {
-                ToastKind::Info
-            } else {
-                ToastKind::Error
-            };
-            let left = (left > 0).then(|| i18n::text_counted("transfer.without_data", left, cx));
+            if left > 0 {
+                texts.push(i18n::text_counted("transfer.without_data", left, cx));
+            }
             let names = done.lost_extensions.join(", ");
-            let lost = (!names.is_empty())
-                .then(|| i18n::text_with("transfer.lost_extensions", "names", &names, cx));
-            let texts: Vec<_> = [Some(exported), left, lost].into_iter().flatten().collect();
+            if !names.is_empty() {
+                texts.push(i18n::text_with(
+                    "transfer.lost_extensions",
+                    "names",
+                    &names,
+                    cx,
+                ));
+            }
+            // Whatever there is to do about it must not leave by itself.
+            let kind = if texts.len() > 1 {
+                ToastKind::Error
+            } else {
+                ToastKind::Info
+            };
             toast::show(kind, texts.join(" "), show, window, cx);
         };
         run(Kind::Export(count), request, cx, tell);

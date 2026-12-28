@@ -290,7 +290,10 @@ fn edit_place(
     let mut geo = match new.geo.take() {
         Some(geo) => geo,
         None => Geo {
-            languages: languages(computer.language.as_deref().unwrap_or("en-US"), &new.seed),
+            languages: languages(
+                computer.language.as_deref().unwrap_or("en-US"),
+                &new.engine(),
+            ),
             time_zone: computer
                 .time_zone
                 .clone()
@@ -304,7 +307,7 @@ fn edit_place(
         if language.len() > 20 || known.map_or(true, |id| id.language.is_unknown()) {
             return Err(EditProblem::Language);
         }
-        geo.languages = languages(language, &new.seed);
+        geo.languages = languages(language, &new.engine());
     }
     if let Some(zone) = &edit.time_zone {
         if !is_time_zone(zone) {
@@ -546,7 +549,7 @@ mod tests {
         let geo = own.geo.as_ref().unwrap();
         assert_eq!(
             (geo.languages[0].as_str(), geo.time_zone.as_str()),
-            ("fr-FR", "Europe/Berlin")
+            ("fr", "Europe/Berlin")
         );
         assert_eq!(geo.geolocation, Geolocation::Exit);
         assert!(own.has_own_place);

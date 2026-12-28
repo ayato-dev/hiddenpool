@@ -238,7 +238,7 @@ pub fn fitted(identity: &Identity, place: &Place, known: Option<&Geo>) -> Option
     Some(Geo {
         languages: known
             .cloned()
-            .unwrap_or_else(|| languages(&main_language(&place.country), &identity.seed)),
+            .unwrap_or_else(|| languages(&main_language(&place.country), &identity.engine())),
         time_zone: place.time_zone.clone()?,
         geolocation: identity.geo.as_ref().map_or_default(|geo| geo.geolocation),
     })

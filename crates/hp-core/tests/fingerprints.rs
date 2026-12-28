@@ -284,16 +284,16 @@ async fn a_copy_keeps_what_the_person_has_said() {
         "longitude": 2_352_200 } } });
     let old = ask(&core, "fingerprint_update", said).await["identity"].take();
     // Only Firefox can do without calls, and only it differs from this computer by itself.
-    for (engine, webrtc, noise) in [
-        ("camoucat", "off", false),
-        ("aliasmode", "connections", true),
+    for (engine, webrtc, noise, language) in [
+        ("camoucat", "off", false, "fr"),
+        ("aliasmode", "connections", true, "fr-FR"),
     ] {
         let copy = json!({ "profile_id": id, "name": engine, "engine": engine });
         let copy = get(&ask(&core, "profile_clone", copy).await["id"]).await;
         assert_ne!(copy["seed"], old["seed"]);
         assert_eq!(copy["webrtc"], webrtc);
         assert_eq!(copy["has_own_place"], true);
-        assert_eq!(copy["geo"]["languages"][0], "fr-FR");
+        assert_eq!(copy["geo"]["languages"][0], language);
         assert_eq!(copy["geo"]["time_zone"], "Europe/Paris");
         assert_eq!(copy["geo"]["geolocation"], old["geo"]["geolocation"]);
         assert_eq!(

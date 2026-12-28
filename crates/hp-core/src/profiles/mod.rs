@@ -439,7 +439,7 @@ fn keep_choices(new: &mut Identity, old: &Identity) {
         && let Some(main) = geo.languages.first()
     {
         new.geo = Some(Geo {
-            languages: hp_fingerprint::languages(main, &new.seed),
+            languages: hp_fingerprint::languages(main, &new.engine()),
             ..geo.clone()
         });
     }

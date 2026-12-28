@@ -451,18 +451,30 @@ fn a_drawn_battery_is_on_the_mains() {
 
 #[test]
 fn languages_are_those_of_an_ordinary_browser() {
-    let lists: BTreeSet<Vec<String>> = (0..40).map(|n| languages("de-DE", &seed(n))).collect();
-    let short = vec!["de-DE".to_owned(), "de".to_owned()];
-    let mut long = short.clone();
-    long.extend(["en-US".to_owned(), "en".to_owned()]);
-    assert_eq!(lists, BTreeSet::from([short, long]));
-
-    assert_eq!(languages("en-US", &seed(1)), ["en-US", "en"]);
-    assert_eq!(languages("en-GB", &seed(1)), ["en-GB", "en"]);
-    // The script is not told, and a region may be missing or a number.
-    assert_eq!(languages("sr-Latn-RS", &seed(1))[..2], ["sr-RS", "sr"]);
-    assert_eq!(languages("es-419", &seed(1))[..2], ["es-419", "es"]);
-    assert_eq!(languages("ru", &seed(1))[0], "ru");
+    for (main, chrome, fox) in [
+        ("de-DE", "de-DE,de,en-US,en", "de,en-US,en"),
+        ("de-AT", "de-AT,de,en-US,en", "de-AT,de,en-US,en"),
+        ("en-US", "en-US,en", "en-US,en"),
+        ("en-GB", "en-GB,en-US,en", "en-GB,en"),
+        ("en-AU", "en-AU,en", "en-AU,en"),
+        ("es-ES", "es-ES,es", "es-ES,es,en-US,en"),
+        ("ja-JP", "ja,en-US,en", "ja,en-US,en"),
+        ("ru-RU", "ru-RU,ru,en-US,en", "ru-RU,ru,en-US,en"),
+        ("zh-CN", "zh-CN,zh", "zh-CN,zh,zh-TW,zh-HK,en-US,en"),
+        ("zh-TW", "zh-TW,zh,en-US,en", "zh-TW,zh,en-US,en"),
+        // The script is not told, and a region may be a number.
+        ("sr-Latn-RS", "sr-RS,sr,en-US,en", "sr-RS,sr,en-US,en"),
+        ("es-419", "es-419,es", "es-419,es,en-US,en"),
+    ] {
+        assert_eq!(languages(main, &EngineId::ALIASMODE).join(","), chrome);
+        assert_eq!(languages(main, &EngineId::CAMOUCAT).join(","), fox);
+        // The first of a list stands for all of it when the profile gets another browser.
+        let of_fox = languages(main, &EngineId::CAMOUCAT);
+        assert_eq!(
+            languages(&of_fox[0], &EngineId::ALIASMODE).join(","),
+            chrome
+        );
+    }
 }
 
 fn drawn(engine: &EngineId, kind: DeviceKind, number: u8) -> Identity {

@@ -136,7 +136,7 @@ pub fn judge_by_clock(
     };
     let known = known(card, identity).map(|geo| geo.languages.clone());
     let fitted = Geo {
-        languages: known.unwrap_or_else(|| languages(&language, &identity.seed)),
+        languages: known.unwrap_or_else(|| languages(&language, &identity.engine())),
         time_zone,
         geolocation: identity.geo.as_ref().map_or_default(|geo| geo.geolocation),
     };

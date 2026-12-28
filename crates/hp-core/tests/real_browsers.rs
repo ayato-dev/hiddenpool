@@ -303,7 +303,7 @@ async fn goes_only_its_way(engine: &str, through: Through) {
     eprintln!("{engine}: {told}");
     eprintln!("{engine}: names asked for: {:?}", outside.asked());
     assert!(
-        told.contains("Europe/Berlin") && told.contains("de-DE"),
+        told.contains("Europe/Berlin") && told.contains(r#""language":"de"#),
         "{told}"
     );
     // AliasMode is told where its proxy comes out, Camoucat finds it only by datagrams.

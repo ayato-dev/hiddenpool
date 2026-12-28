@@ -147,7 +147,7 @@ impl Browser {
         }
     }
 
-    /// Call after the main process has ended: nobody may write to the profile afterwards.
+    /// Waits for the helpers after the main process has ended, and ends those that stay.
     pub async fn everybody_left(&self) {
         if timeout(HELPERS_LEAVE_IN, self.until_empty(|_| {}))
             .await

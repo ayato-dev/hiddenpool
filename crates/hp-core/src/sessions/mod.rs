@@ -561,8 +561,13 @@ impl SessionsService {
     /// Follows the browsers that have outlived a crash of the program. Call once at the start.
     pub fn find_again(&self, still_open: Vec<(SessionRecord, Process)>) {
         for (record, process) in still_open {
-            let (id, wishes) = (record.profile_id, Wishes::default());
+            let id = record.profile_id;
             let (mut entrance, seen) = (record.entrance, record.seen.clone());
+            let wishes = Wishes {
+                // Somebody has agreed to that when it opened.
+                allow_direct: entrance.route_id == RouteId::DIRECT,
+                ..Wishes::default()
+            };
             // Versions up to 0.2.2 have written it down only once.
             entrance.approved = entrance.approved.or(seen.ip);
             tracing::info!(profile = %id, "a browser has outlived the program");
@@ -584,7 +589,7 @@ impl SessionsService {
                     code = browser.exited() => return this.has_ended(id, &browser, code).await,
                     () = is_unwanted(&browser, &wishes) => {
                         this.set(id, SessionState::Closing { stuck: false });
-                        this.end(&browser, &wishes).await;
+                        this.end(id, &browser, &wishes).await;
                         return Ok(());
                     }
                 };
@@ -596,7 +601,7 @@ impl SessionsService {
                     }
                     Err(problem) => {
                         // Its port may lead somebody else to somewhere else from now on.
-                        this.end(&browser, &wishes).await;
+                        this.end(id, &browser, &wishes).await;
                         Err(problem)
                     }
                 }
@@ -664,7 +669,7 @@ impl SessionsService {
             code = browser.exited() => return self.has_ended(id, browser, code).await,
             () = is_unwanted(browser, wishes) => {}
             problem = &mut lost => {
-                self.end(browser, wishes).await;
+                self.end(id, browser, wishes).await;
                 return Err(problem);
             }
         }
@@ -695,19 +700,19 @@ impl SessionsService {
             _ = lost => browser.end().await,
         }
         browser.exited().await.map_err(cannot_follow(id))?;
-        browser.everybody_left().await;
+        self.everybody_left(id, browser).await;
         Ok(())
     }
 
     /// Ends a browser that has no network: what it goes to next may be another's.
-    async fn end(&self, browser: &Browser, wishes: &Wishes) {
+    async fn end(&self, id: ProfileId, browser: &Browser, wishes: &Wishes) {
         browser.ask_to_close();
         tokio::select! {
             _ = browser.exited() => {}
             () = wishes.force.cancelled() => browser.end().await,
             () = tokio::time::sleep(CLOSES_IN) => browser.end().await,
         }
-        browser.everybody_left().await;
+        self.everybody_left(id, browser).await;
     }
 
     async fn finish(&self, id: ProfileId, ended: Result<(), LaunchProblem>) {

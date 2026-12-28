@@ -448,25 +448,36 @@ async fn a_browser_that_begins_anew_goes_on_in_its_profile() {
             before = Some(old);
             core = core_in(dir, TestHooks::default()).await;
         }
-        // It opens without a proxy, and after a crash the person has to agree once more.
-        let asks = |state: Option<&SessionState>| {
-            state == Some(&SessionState::Failed(LaunchProblem::DirectAsks))
-        };
         until(&core, &card, |state| !runs(state)).await;
-        until(&core, &card, |state| runs(state) || asks(state)).await;
-        let new = std::fs::read_to_string(data(&core, &card).join("anew.txt")).unwrap();
-        assert!(Process::open(new.parse().unwrap()).is_none(), "{name}");
-        if before.is_some() {
-            assert!(asks(state(&core, &card).await.as_ref()));
-            continue;
-        }
+        until(&core, &card, runs).await;
+        assert!(!lives_anew(&core, &card), "{name}");
         let args = std::fs::read_to_string(data(&core, &card).join("args.txt")).unwrap();
         assert!(args.contains("--restore-last-session"), "{args}");
         assert_ne!(port(&core, &card), first);
         assert!(answers(port(&core, &card)).await);
         stop(&core, &card, false).await;
         until(&core, &card, |state| state.is_none()).await;
+        drop(before);
     }
+}
+
+/// Whether the browser runs that has begun anew by itself.
+fn lives_anew(core: &TestCore, card: &ProfileCard) -> bool {
+    let new = std::fs::read_to_string(data(core, card).join("anew.txt")).unwrap();
+    Process::open(new.parse().unwrap()).is_some()
+}
+
+/// The person has pressed "Relaunch" and closed the profile before the browser was back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_begins_anew_in_a_closed_profile_ends() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Returns").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    stop(&core, &card, false).await;
+    until(&core, &card, |state| state.is_none()).await;
+    assert!(!lives_anew(&core, &card));
+    assert!(is_free(&data(&core, &card)));
 }
 
 /// The program that shows a document from the browser.

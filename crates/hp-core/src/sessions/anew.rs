@@ -26,32 +26,36 @@ impl SessionsService {
         code: Result<u32, PlatformError>,
     ) -> Result<(), LaunchProblem> {
         let code = code.map_err(cannot_follow(id))?;
-        let folder = self.inner.parts.folders.path(id);
-        if code == 0 && begins_anew(&folder) {
-            self.set(id, SessionState::Closing { stuck: false });
-            let program = &browser.identity().program;
-            let comes = async {
-                while !is_taken(&folder, program) {
-                    sleep(LOOK_EVERY).await;
-                }
-            };
-            if timeout(COMES_IN, comes).await.is_err() {
-                tracing::info!(profile = %id, "a browser has not begun anew");
-            }
-            if let Some(other) = who_has_taken(&folder, program) {
-                Browser::found(other, self.inner.windows.clone())
-                    .end()
-                    .await;
-            }
-            browser.end().await;
-            self.open_again(id);
-            return Ok(());
-        }
-        browser.everybody_left().await;
+        self.everybody_left(id, browser).await;
         match code {
             0 => Ok(()),
             code => Err(LaunchProblem::Crashed { code }),
         }
+    }
+
+    /// Call after the main process has ended: nobody may write to the profile afterwards.
+    pub(super) async fn everybody_left(&self, id: ProfileId, browser: &Browser) {
+        let folder = self.inner.parts.folders.path(id);
+        if !begins_anew(&folder) {
+            browser.everybody_left().await;
+            return;
+        }
+        self.set(id, SessionState::Closing { stuck: false });
+        let program = &browser.identity().program;
+        let comes = async {
+            while !is_taken(&folder, program) {
+                sleep(LOOK_EVERY).await;
+            }
+        };
+        if timeout(COMES_IN, comes).await.is_err() {
+            tracing::info!(profile = %id, "a browser has not begun anew");
+        }
+        if let Some(other) = who_has_taken(&folder, program) {
+            let other = Browser::found(other, self.inner.windows.clone());
+            other.end().await;
+        }
+        browser.end().await;
+        self.open_again(id);
     }
 
     /// The profile goes on as it was, unless somebody has closed it or the program ends.

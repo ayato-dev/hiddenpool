@@ -246,4 +246,7 @@ fn main() {
     if show_until_closed(is("Stubborn")).is_err() {
         std::process::exit(2);
     }
+    if is("Returns") && !is_new {
+        let _ = begin_anew(&data, &args);
+    }
 }

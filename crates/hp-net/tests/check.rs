@@ -99,6 +99,20 @@ async fn a_glance_asks_one_service_and_no_more() {
     assert!(problem.problem.is_about_the_proxy(), "{problem:?}");
 }
 
+/// It says nothing, and somebody waits to hear whether a profile goes past its proxy.
+#[tokio::test]
+async fn a_silent_service_does_not_hold_up_a_glance() {
+    let outside = world().await;
+    let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    outside.names("a.test", nobody.local_addr().unwrap());
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
+    let since = Instant::now();
+    let seen = glance(&route, &Outside::probes(), false, 7).await;
+    assert_eq!((seen.ip(), seen.problem), (EXIT.parse().ok(), None));
+    assert!(since.elapsed() < Duration::from_secs(5));
+}
+
 #[tokio::test]
 async fn datagrams_from_another_address_are_noticed() {
     let outside = world().await;

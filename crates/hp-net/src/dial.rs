@@ -3,15 +3,16 @@
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::pin;
 use std::time::Duration;
 
-use futures::StreamExt;
 use futures::future::BoxFuture;
-use futures::stream::FuturesUnordered;
+use futures::stream::{self, FuturesUnordered, Stream, StreamExt as _};
 use hp_domain::host::Host;
 use hp_domain::route::NetProblem;
 use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpStream, UdpSocket};
+use tokio::time::sleep;
 
 use crate::Target;
 use crate::policy::Closed;
@@ -162,23 +163,34 @@ where
 {
     let mut found = taking_turns(found);
     found.truncate(MOST_TRIED);
-    let mut rest = found.into_iter();
-    let mut waiting = FuturesUnordered::new();
+    let mut tries = pin!(in_turn(found.into_iter().map(connect), HEAD_START));
     let mut failure = io::Error::from(io::ErrorKind::TimedOut);
-    loop {
-        match rest.next() {
-            Some(address) => waiting.push(connect(address)),
-            None if waiting.is_empty() => return Err(failure),
-            None => {}
-        }
-        tokio::select! {
-            Some(done) = waiting.next() => match done {
-                Ok(stream) => return Ok(stream),
-                Err(error) => failure = error,
-            },
-            () = tokio::time::sleep(HEAD_START), if rest.len() > 0 => {}
+    while let Some(done) = tries.next().await {
+        match done {
+            Ok(stream) => return Ok(stream),
+            Err(error) => failure = error,
         }
     }
+    Err(failure)
+}
+
+/// What each of them comes to, as soon as anybody knows. The next one begins when one has ended,
+/// or after a `head_start`.
+pub fn in_turn<F: Future>(
+    each: impl ExactSizeIterator<Item = F>,
+    head_start: Duration,
+) -> impl Stream<Item = F::Output> {
+    let begun = (each, FuturesUnordered::new());
+    stream::unfold(begun, move |(mut each, mut begun)| async move {
+        loop {
+            begun.extend(each.next());
+            tokio::select! {
+                Some(done) = begun.next() => return Some((done, (each, begun))),
+                () = sleep(head_start), if each.len() > 0 => {}
+                else => return None,
+            }
+        }
+    })
 }
 
 /// IPv4 and IPv6 in turns, beginning with the kind the system put first.

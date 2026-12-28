@@ -16,6 +16,7 @@ use hp_domain::host::Host;
 use hp_domain::route::{Bare, CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Told};
 use tokio::time::{Instant, timeout, timeout_at};
 
+use crate::dial::in_turn;
 use crate::{Route, Target};
 
 /// Longer than a proxy may take, so that a silent one is told from a silent service.
@@ -23,6 +24,9 @@ const V4_ANSWERS: Duration = Duration::from_secs(10);
 const V6_ANSWERS: Duration = Duration::from_secs(5);
 const PLACE_ANSWERS: Duration = Duration::from_secs(4);
 const PING_ANSWERS: Duration = Duration::from_secs(10);
+/// How long a service has at a glance before the next one is asked as well. In some countries most
+/// of them are silent.
+const HEAD_START: Duration = Duration::from_secs(2);
 /// The answer of a service: an address and perhaps a line break.
 const ADDRESS_LENGTH: usize = 64;
 const PLACE_LENGTH: usize = 4096;
@@ -233,19 +237,18 @@ pub async fn glance(route: &Route, probes: &Probes, datagrams: bool, now_ms: i64
         route,
         trouble: &trouble,
     };
-    let mut exit = Exit::Unknown { answers: 0 };
-    for page in &probes.v4 {
-        let seen = asker.address::<std::net::Ipv4Addr>(page, V4_ANSWERS).await;
-        if let Some(ip) = seen {
-            exit = Exit::Known { ip: ip.into() };
-            break;
+    let exit = {
+        let ask = |page| asker.address(page, V4_ANSWERS);
+        let mut answers = pin!(in_turn(probes.v4.iter().map(ask), HEAD_START));
+        loop {
+            match answers.next().await {
+                Some(Some(ip)) => break Exit::Known { ip: IpAddr::V4(ip) },
+                Some(None) if !asker.blames_the_proxy() => {}
+                // The others would hear the same from the proxy.
+                Some(None) | None => break Exit::Unknown { answers: 0 },
+            }
         }
-        let trouble = asker.trouble.lock();
-        // The others would hear the same from the proxy.
-        if trouble.is_ok_and(|it| it.is_some_and(|it| it.problem.is_about_the_proxy())) {
-            break;
-        }
-    }
+    };
     let datagrams = match exit {
         Exit::Known { .. } if datagrams => follow(route, probes, &exit).await,
         _ => DatagramCheck::No,
@@ -318,6 +321,11 @@ impl Asker<'_> {
                 *trouble = Some(problem);
             }
         }
+    }
+
+    fn blames_the_proxy(&self) -> bool {
+        let trouble = self.trouble.lock();
+        trouble.is_ok_and(|it| it.is_some_and(|it| it.problem.is_about_the_proxy()))
     }
 
     async fn address<A: std::str::FromStr>(&self, page: &Page, patience: Duration) -> Option<A> {

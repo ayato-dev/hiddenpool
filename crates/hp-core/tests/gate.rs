@@ -342,6 +342,43 @@ async fn a_user_agent_of_0_2_2_does_not_open_the_fonts_of_the_person() {
     assert!(now.user_agent.is_none() && !now.is_drawn(), "{now:?}");
 }
 
+/// Up to version 0.2.2 the engine drew a machine from the seed. Sites that know it go on seeing it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_of_0_2_2_changes_only_before_its_first_start() {
+    let shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    let id: ProfileId = serde_json::from_value(shop.profile.clone()).unwrap();
+    let identities = shop.core.store.identities();
+    let opened_as_before = async || {
+        let (mut old, _) = identities.get(id).await.unwrap();
+        old.machine = Machine::AliasMode {
+            cores: Some(4),
+            memory: None,
+            fonts: Vec::new(),
+        };
+        let stored = identities.replace(id, old, ReplaceReason::Edit).await;
+        stored.unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            shop.runs("fail").await;
+            seen.push(shop.args().unwrap());
+            shop.close().await;
+        }
+        seen
+    };
+    for args in opened_as_before().await {
+        assert!(args.contains(r#""logical_cores":4"#), "{args}");
+        assert!(!args.contains("--fingerprint="), "{args}");
+    }
+    for args in opened_as_before().await {
+        let cores = "--fingerprint-hardware-concurrency=4";
+        assert!(
+            args.contains("--fingerprint=") && args.contains(cores),
+            "{args}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proxy_that_moved_is_a_question() {
     let shop = shop().await;

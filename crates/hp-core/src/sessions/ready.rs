@@ -266,15 +266,16 @@ impl Parts {
             renewed.map_err(internal(id))?;
         }
         let identities = self.store.identities();
-        let (identity, _) = identities.get(id).await.map_err(internal(id))?;
+        let (stored, _) = identities.get(id).await.map_err(internal(id))?;
         let computer = self.profiles.read_computer().await.map_err(internal(id))?;
-        let identity = hp_fingerprint::covered(identity, &computer);
-        let changes = hp_fingerprint::outgrown(&identity, &computer);
-        if changes.is_empty() {
-            return Ok((identity, computer.monitor));
-        }
         // Sites have not seen a new profile yet, so it has nothing to lose.
         let is_new = card.last_launch_at.is_none();
+        let identity = hp_fingerprint::covered(stored.clone(), &computer, is_new);
+        let changes = hp_fingerprint::outgrown(&identity, &computer);
+        let is_other = is_new && identity != stored;
+        if changes.is_empty() && !is_other {
+            return Ok((identity, computer.monitor));
+        }
         if !is_new && wishes.on_computer_change != OnMismatch::Fit {
             if !wishes.purpose.is_seen() {
                 return Ok((identity, computer.monitor));

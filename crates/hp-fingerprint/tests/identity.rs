@@ -200,7 +200,7 @@ fn a_profile_the_engine_has_drawn_stays_as_it_is() {
     };
     assert!(old.is_drawn());
     assert_eq!(outgrown(&old, &computer()), []);
-    assert_eq!(covered(old.clone(), &computer()), old);
+    assert_eq!(covered(old.clone(), &computer(), false), old);
     let edit = |edit: &str| {
         let edit: IdentityEdit = serde_json::from_str(edit).unwrap();
         edited(&old, &edit, &computer()).unwrap()
@@ -214,11 +214,14 @@ fn a_profile_the_engine_has_drawn_stays_as_it_is() {
     let own = edit(&format!(r#"{{ "user_agent": "{agent}" }}"#));
     let stock = stock_fonts(&computer().os, &computer().fonts);
     assert_eq!((own.is_drawn(), fonts(&own)), (false, stock.clone()));
+    // So is one that no site has seen.
+    let unseen = covered(old.clone(), &computer(), true);
+    assert_eq!((unseen.is_drawn(), fonts(&unseen)), (false, stock.clone()));
     let from_before = Identity {
         user_agent: own.user_agent.clone(),
         ..old.clone()
     };
-    assert_eq!(covered(from_before, &computer()), own);
+    assert_eq!(covered(from_before, &computer(), false), own);
     // The person agrees to a change after the computer has got another Windows.
     let mut updated = old;
     updated.os = windows("10");

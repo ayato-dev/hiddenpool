@@ -9,12 +9,12 @@ use crate::{AppIcon, Figure, Logo, Picture};
 
 /// Beasts and signs with numbers of every length, each with both logos.
 fn icons() -> Vec<AppIcon> {
-    let blue = rgb(0x3F_8CFF).into();
+    let [blue, yellow, gray] = [0x3F_8CFF, 0xF2_B705, 0x9B_9B9B].map(|color| rgb(color).into());
     let pictures = [
         (Picture::from_id("shop"), Some("12")),
-        (Picture::from_id("mail"), Some("104")),
-        (Picture::chosen(Figure::Horns, blue, "work"), Some("7")),
-        (Picture::chosen(Figure::Globe, blue, "work"), None),
+        (Picture::chosen(Figure::Crown, blue, "mail"), Some("104")),
+        (Picture::chosen(Figure::Horns, yellow, "work"), Some("7")),
+        (Picture::chosen(Figure::Globe, gray, "work"), None),
     ];
     let icons = pictures.into_iter().flat_map(|(picture, number)| {
         [Logo::Chrome, Logo::Firefox].map(|logo| AppIcon {
@@ -49,13 +49,15 @@ fn the_icons_of_browsers_look_as_they_did() {
     const PATH: &str = "crates/hp-ui/src/drawn/app_icons.png";
     let icons = icons();
     let columns = u32::try_from(icons.len()).unwrap();
-    let mut drawn = RgbaImage::new(columns * 128, 24 + 96 + 128);
+    let mut drawn = RgbaImage::new(columns * 128, 16 + 24 + 96 + 128);
     for (column, icon) in (0..).zip(&icons) {
         let mut docked = in_the_dock(icon).into_iter();
         let docked = docked.find(|one| one.width() == 128).unwrap();
-        let [small, large] = [24, 96].map(|side| in_the_taskbar(icon, side));
-        for (picture, top) in [(small, 0), (large, 24), (docked, 24 + 96)] {
+        let in_the_taskbar = [16, 24, 96].map(|side| in_the_taskbar(icon, side));
+        let mut top = 0;
+        for picture in in_the_taskbar.into_iter().chain([docked]) {
             imageops::replace(&mut drawn, &picture, column * 128, top);
+            top += i64::from(picture.height());
         }
     }
     let known = file(PATH, || {
@@ -93,20 +95,21 @@ fn an_icon_in_the_dock_stays_on_its_plate() {
     }
 }
 
-/// Every letter of the number would be lost without the typeface.
+/// Every digit would be lost without the typeface.
 #[test]
-fn a_number_is_written_on_the_icon() {
-    let with = |number: Option<&str>| AppIcon {
-        picture: Picture::from_id("shop"),
-        logo: None,
-        number: number.map(str::to_owned),
-    };
-    let white = |icon: &AppIcon| {
-        let icon = in_the_taskbar(icon, 96);
-        let corner = imageops::crop_imm(&icon, 0, 64, 48, 32).to_image();
+fn a_number_is_written_on_the_icon_in_the_dock() {
+    let white = |number: Option<&str>| {
+        let icon = AppIcon {
+            picture: Picture::from_id("shop"),
+            logo: None,
+            number: number.map(str::to_owned),
+        };
+        let mut icons = in_the_dock(&icon).into_iter();
+        let mut icon = icons.find(|one| one.width() == 128).unwrap();
+        let corner = imageops::crop(&mut icon, 18, 76, 48, 32).to_image();
         corner.pixels().filter(|pixel| pixel.0 == [255; 4]).count()
     };
-    assert_eq!(white(&with(None)), 0);
-    let numbers = ["7", "12", "104"].map(|number| white(&with(Some(number))));
+    assert_eq!(white(None), 0);
+    let numbers = ["7", "12", "104"].map(|number| white(Some(number)));
     assert!(numbers.into_iter().all(|count| count > 60), "{numbers:?}");
 }

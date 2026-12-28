@@ -39,24 +39,28 @@ impl SessionsService {
             tracing::error!(%error, "nobody knows what is left to erase");
             Vec::new()
         });
-        for card in &cards {
-            self.erase_late(card).await;
-        }
+        self.erase_late(&cards).await;
     }
 
-    /// What is left of a disposable profile. One with a password is seen to with the others that
+    /// What is left of disposable profiles. One with a password is seen to with the others that
     /// have one, and an open one is erased when it closes.
-    pub(super) async fn erase_late(&self, card: &ProfileCard) {
+    pub(super) async fn erase_late(&self, cards: &[ProfileCard]) {
         let parts = &self.inner.parts;
-        let is_disposable = card.kind == ProfileKind::Disposable && card.seal.is_none();
-        if !is_disposable || !parts.folders.lies_open(card.id) {
-            return;
-        }
-        // A browser nobody has found again works with its data.
-        let program = parts.program(card, &Wishes::default()).await;
-        if !matches!(program, Err(LaunchProblem::InUse)) {
-            tracing::info!(profile = %card.id, "a disposable profile is erased late");
-            self.clear_up(card.id, &SessionState::Closing { stuck: false });
+        let is_left = |card: &&ProfileCard| {
+            let is_disposable = card.kind == ProfileKind::Disposable && card.seal.is_none();
+            is_disposable && parts.folders.lies_open(card.id)
+        };
+        let left: Vec<_> = cards.iter().filter(is_left).collect();
+        let ids: Vec<ProfileId> = left.iter().map(|card| card.id).collect();
+        // All of them at once: at the end of the first one others may be held for a newer browser.
+        let mut held = self.hold(&ids, &SessionState::Closing { stuck: false });
+        for card in left {
+            // A browser nobody has found again works with its data.
+            let program = parts.program(card, &Wishes::default()).await;
+            if !matches!(program, Err(LaunchProblem::InUse)) {
+                tracing::info!(profile = %card.id, "a disposable profile is erased late");
+                self.clear_up(&mut held, card.id);
+            }
         }
     }
 }

@@ -57,7 +57,7 @@ use crate::settings::SettingsService;
 use browser::Browser;
 pub(crate) use cookies::{CookieWork, CookiesDone};
 pub(crate) use guard::Seen;
-use held::Place;
+use held::{Held, Place};
 use opening::STOPPED;
 use sealed::is_sealing;
 pub(crate) use sealed::judge;
@@ -818,9 +818,9 @@ impl SessionsService {
     }
 
     /// Whatever still lies in the open goes as at the end of every session. Whoever works with the
-    /// profile does it at the end anyway.
-    fn clear_up(&self, id: ProfileId, state: &SessionState) {
-        if self.hold(&[id], state).pass(id).is_some() {
+    /// profile does it at the end anyway, and then it is not held.
+    fn clear_up(&self, held: &mut Held, id: ProfileId) {
+        if held.pass(id).is_some() {
             self.see_to_the_end(id, |_| async { Ok(()) });
         }
     }
@@ -842,7 +842,7 @@ impl SessionsService {
             }
             lock(&this.inner.kept).remove(&id);
             if let Ok(card) = this.inner.parts.store.profiles().get(id).await {
-                this.erase_late(&card).await;
+                this.erase_late(&[card]).await;
             }
             if let Err(error) = this.seal_late(&[id]).await {
                 tracing::error!(profile = %id, %error, "open data stay for now");

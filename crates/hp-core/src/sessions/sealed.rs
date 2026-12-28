@@ -216,10 +216,15 @@ impl SessionsService {
             let id = row.profile_id;
             let is_waiting = ids.contains(&id) && self.seals().lies_open(&row);
             if is_waiting && self.seals().is_known(id) {
-                self.clear_up(id, &sealing(0, 0));
+                self.seal_open(id);
             }
         }
         Ok(())
+    }
+
+    /// Whoever works with the profile seals it at the end.
+    fn seal_open(&self, id: ProfileId) {
+        self.clear_up(&mut self.hold(&[id], &sealing(0, 0)), id);
     }
 
     /// `ids`: nobody means everybody. What still lies in the open is sealed first.
@@ -246,7 +251,7 @@ impl SessionsService {
                 self.seals().lock(id, is_open || is_active(&entries, id));
             }
             if is_open && self.seals().is_known(id) {
-                self.clear_up(id, &sealing(0, 0));
+                self.seal_open(id);
             }
         }
         Ok(())
@@ -271,7 +276,7 @@ impl SessionsService {
         }
         for id in left_open {
             tracing::info!(profile = %id, "the last start has left the profile open");
-            self.clear_up(*id, &sealing(0, 0));
+            self.seal_open(*id);
         }
         self.tell_of_waiting(self.seals().left_waiting().await);
     }

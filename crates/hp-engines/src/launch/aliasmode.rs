@@ -75,8 +75,12 @@ pub fn prepare(
         &data.join("Default").join("Preferences"),
         &preferences(launch),
     )?;
-    // An extension must not keep the browser alive after its last window.
-    let state = [("background_mode.enabled", json!(false))];
+    let state = [
+        // An extension must not keep the browser alive after its last window.
+        ("background_mode.enabled", json!(false)),
+        // See `begins_anew`: only what this browser says at its end counts.
+        ("was.restarted", json!(false)),
+    ];
     files::patch_json(&data.join("Local State"), &state)?;
     Ok(SpawnSpec {
         program: launch.executable.to_path_buf(),

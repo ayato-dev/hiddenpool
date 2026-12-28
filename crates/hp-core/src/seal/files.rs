@@ -121,7 +121,9 @@ pub fn pack(
     progress: Progress<'_>,
 ) -> Result<Written, FolderProblem> {
     let folder = folders.path(id);
-    let open_bytes = folder::weigh(&folder, contents.is_left_out)?;
+    let look = || folder::look(&folder, contents.is_left_out);
+    let before = look()?;
+    let open_bytes = before.bytes;
     let settings = with_cookie_key(contents.settings, &folder);
     // Writing is a half of the work, reading it again the other.
     let whole = open_bytes * 2;
@@ -131,6 +133,11 @@ pub fn pack(
     })?;
     let mut half = |done: u64| progress(open_bytes + done.min(open_bytes), whole);
     settle(folders, id, contents.generation, key, &mut half)?;
+    if look()? != before {
+        // A program with a document from the browser has saved it meanwhile.
+        let _ = fs::remove_file(folders.archive(id, contents.generation, WHOLE));
+        return Err(FolderProblem::Busy);
+    }
     Ok(Written {
         generation: contents.generation,
         archive_bytes,

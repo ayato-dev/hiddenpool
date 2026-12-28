@@ -27,5 +27,5 @@ pub use ours::{is_download, is_geo_file};
 pub use packages::download::bring_program;
 pub use packages::{ENGINES, Packages, PackagesError, is_installation};
 pub use page::{Loaded, Page, load};
-pub use tabs::{bring_tabs_back, keep_tabs};
+pub use tabs::{begins_anew, bring_tabs_back, keep_tabs};
 pub use way_out::{Line, NoLine, Opening, WayOut};

@@ -54,7 +54,7 @@ struct Inner {
     /// and its address in its own network. `None`: there has been none since the program began.
     computer: Mutex<Option<(Option<Proxy>, Option<IpAddr>)>>,
     /// One check of a route at a time: whoever comes second finds the result of the first.
-    turns: Turns<RouteId, ()>,
+    turns: Turns<RouteId, Option<Broken>>,
     /// The last look at every way open profiles lead out by, with the moment it has begun: the
     /// clock of the computer may be set back meanwhile.
     looks: Turns<Uuid, Option<(Instant, CheckReport)>>,
@@ -69,6 +69,9 @@ struct Own {
     /// Its address in its own network then. A VPN that is switched on or off changes both.
     here: Option<IpAddr>,
 }
+
+/// What a check before a launch has come to, if nobody opens after it, and when it has ended.
+type Broken = (Instant, Result<CheckReport, LaunchProblem>);
 
 /// A lock for every key somebody works with now, and what they leave to the next one.
 struct Turns<K, T>(Mutex<HashMap<K, Arc<AsyncMutex<T>>>>);
@@ -163,8 +166,26 @@ impl ChecksService {
         is_vouched: bool,
     ) -> Result<CheckReport, LaunchProblem> {
         self.bring_places();
-        let turn = self.inner.turns.of(id);
-        let _turn = turn.lock().await;
+        let (asked, turn) = (Instant::now(), self.inner.turns.of(id));
+        let mut turn = turn.lock().await;
+        // Whoever has waited for a check does not wait once more for the same.
+        if let Some((ended, broken)) = &*turn
+            && *ended >= asked
+        {
+            return broken.clone();
+        }
+        let checked = self.find_out(id, listener_id, is_vouched).await;
+        let is_broken = !checked.as_ref().is_ok_and(CheckReport::works);
+        *turn = is_broken.then(|| (Instant::now(), checked.clone()));
+        checked
+    }
+
+    async fn find_out(
+        &self,
+        id: RouteId,
+        listener_id: Uuid,
+        is_vouched: bool,
+    ) -> Result<CheckReport, LaunchProblem> {
         let last = self.inner.store.routes().get(id).await.map_err(|error| {
             tracing::error!(%error, route = %id, "a route cannot be read");
             LaunchProblem::Internal

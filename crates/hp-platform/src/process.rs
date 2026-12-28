@@ -39,6 +39,16 @@ impl Identity {
         // The program may be another one by now: a process can go on as one. Its beginning stays.
         Process::open(self.pid).filter(|process| process.identity().created == self.created)
     }
+
+    /// Whether the process is a part of the program that has started it, as the helpers of a browser
+    /// are: they lie in one folder. Windows counts whatever a person opens from a browser among its
+    /// processes too. A Mac starts that by itself, and keeps the helpers in folders of their own.
+    #[must_use]
+    pub fn is_part_of(&self, main: &Self) -> bool {
+        let folder = main.program.parent();
+        cfg!(target_os = "macos")
+            || folder.is_some_and(|folder| starts_with_ignore_case(&self.program, folder))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -105,7 +115,8 @@ pub struct Channel {
     pub from: ServerEnd,
 }
 
-/// Starts a program that is spoken to through a [`Channel`]. It ends together with this one.
+/// Starts a program that is spoken to through a [`Channel`] and ends when nobody is there to speak
+/// any more.
 pub async fn spawn_with_channel(spec: SpawnSpec) -> Result<(Child, Channel), SpawnError> {
     spec.check()?;
     start::start_with_channel(spec).await
@@ -127,14 +138,16 @@ pub async fn spawn_with_input(
     start::start(spec, outlives_us, input).await
 }
 
-/// The process and everything it has started, for one that was found again after a crash of
-/// HiddenPool and has no job any more. When it has ended itself, those that have outlived it.
+/// The process and the parts of its program it has started, for one that was found again after a
+/// crash of HiddenPool and has no job any more. When it has ended itself, those that have outlived it.
 #[must_use]
 pub fn tree(root: &Identity) -> Vec<Process> {
     let mut tree = match root.find() {
         Some(root) => vec![root],
         None => sys::orphans(root),
     };
+    let is_part = |one: &Process| one.identity().is_part_of(root);
+    tree.retain(is_part);
     let parents = sys::parents();
     let mut seen: HashSet<u32> = tree.iter().map(|process| process.identity().pid).collect();
     let mut next = 0;
@@ -146,9 +159,8 @@ pub fn tree(root: &Identity) -> Vec<Process> {
             }
             // A child is younger than its parent; an older one belonged to a process that had
             // the same id before.
-            tree.extend(
-                Process::open(*pid).filter(|child| child.identity().created >= parent.created),
-            );
+            let child = Process::open(*pid).filter(is_part);
+            tree.extend(child.filter(|child| child.identity().created >= parent.created));
         }
     }
     tree

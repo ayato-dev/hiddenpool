@@ -308,6 +308,7 @@ mod tests {
             LaunchProblem::Silent,
             LaunchProblem::Disk,
             LaunchProblem::NoMemory,
+            LaunchProblem::NotErased,
             LaunchProblem::NoNetwork,
             LaunchProblem::PasswordLost,
             LaunchProblem::KeyRefused,
@@ -388,6 +389,7 @@ mod tests {
                 InstallProblem::NoSpace { needed: 1 },
                 InstallProblem::Disk,
                 InstallProblem::Damaged,
+                InstallProblem::InUse,
             ] {
                 is_words(&crate::ui::engines::explain(problem, cx));
             }

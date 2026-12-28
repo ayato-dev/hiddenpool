@@ -422,6 +422,88 @@ async fn open_data_that_are_in_no_archive_are_sealed_and_not_called_so_before() 
     assert_eq!(cookies.unwrap(), b"held cookies");
 }
 
+/// A browser nobody follows writes to its old place after its data were sealed.
+#[tokio::test]
+async fn what_somebody_leaves_beside_the_archive_is_not_taken_for_the_data() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let folder = seals.inner.folders.path(id);
+    let leave = || {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Local State"), "{}").unwrap();
+    };
+    leave();
+    seals.change(id, &lock, nobody()).await.unwrap();
+    leave();
+    seals.open(id, nobody()).await.unwrap();
+    let cookies = std::fs::read(folder.join("cookies"));
+    assert_eq!(cookies.unwrap(), b"cookies");
+    assert!(!folder.join("Local State").exists());
+}
+
+/// A document that was opened from the browser keeps it there, and whoever reads it writes on.
+#[tokio::test]
+async fn what_is_written_into_a_folder_something_keeps_is_sealed_too() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let lock = lockable(&seals).await;
+    let (given, changed) = (profile(&seals).await, profile(&seals).await);
+    let closed = profile(&seals).await;
+    for id in [changed, closed] {
+        seals.give(id, &lock, nobody()).await.unwrap();
+        seals.open(id, nobody()).await.unwrap();
+        seals.touched(id);
+    }
+    // On its way out a folder goes through this one.
+    let way_out = desk.dir.path().join("profiles/.purge");
+    std::fs::remove_dir_all(&way_out).unwrap();
+    std::fs::write(&way_out, "").unwrap();
+    let ended = tokio::join!(
+        seals.give(given, &lock, nobody()),
+        seals.change(changed, &lock, nobody()),
+        seals.close(closed, nobody()),
+    );
+    assert!(matches!(ended, (Ok(()), Ok(()), Err(_))), "{ended:?}");
+    let all = [given, changed, closed];
+    let letter = |id| seals.inner.folders.path(id).join("letter.txt");
+    for id in all {
+        std::fs::write(letter(id), "Dear Alice").unwrap();
+    }
+    std::fs::remove_file(way_out).unwrap();
+    for id in all {
+        assert!(seals.close(id, nobody()).await.unwrap());
+        assert!(!letter(id).exists());
+        seals.open(id, nobody()).await.unwrap();
+        assert_eq!(std::fs::read(letter(id)).unwrap(), b"Dear Alice");
+    }
+}
+
+/// A program with a document from the browser may save it at any moment.
+#[tokio::test]
+async fn what_is_written_while_the_data_are_sealed_is_not_lost() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    seals.open(id, nobody()).await.unwrap();
+    seals.touched(id);
+    let letter = seals.inner.folders.path(id).join("letter.txt");
+    let path = letter.clone();
+    let saves: Hears = Arc::new(move |done, whole| {
+        if done == whole && done > 0 {
+            std::fs::write(&path, "Dear Alice").unwrap();
+        }
+        true
+    });
+    assert_eq!(seals.close(id, saves).await, Err(SealProblem::Busy));
+    assert_eq!(archives(&seals, id), [1]);
+    assert!(seals.close(id, nobody()).await.unwrap());
+    seals.open(id, nobody()).await.unwrap();
+    assert_eq!(std::fs::read(letter).unwrap(), b"Dear Alice");
+}
+
 /// Something stands where an archive is on its way out.
 #[tokio::test]
 async fn a_password_is_not_taken_away_before_its_archives_are() {

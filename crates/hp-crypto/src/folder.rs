@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::fs::{self, DirEntry, File};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -47,6 +48,14 @@ impl From<io::Error> for FolderProblem {
 /// Hears how many bytes are done, and answers whether to go on.
 pub type Progress<'a> = &'a mut dyn FnMut(u64) -> bool;
 
+/// What there is in a folder. It differs as soon as somebody has written there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    pub bytes: u64,
+    /// Of the names, the sizes and the times of all that is in it.
+    hash: u64,
+}
+
 /// What a folder weighs without what is left out.
 pub fn weigh(folder: &Path, is_left_out: &dyn Fn(&str) -> bool) -> Result<u64, FolderProblem> {
     let mut size = 0;
@@ -57,6 +66,20 @@ pub fn weigh(folder: &Path, is_left_out: &dyn Fn(&str) -> bool) -> Result<u64, F
         Ok(())
     })?;
     Ok(size)
+}
+
+/// What there is in a folder besides what is left out.
+pub fn look(folder: &Path, is_left_out: &dyn Fn(&str) -> bool) -> Result<Look, FolderProblem> {
+    let (mut bytes, mut all) = (0, DefaultHasher::new());
+    walk(folder, is_left_out, &mut |name, entry| {
+        // The folder may not know yet what somebody writes into an open file.
+        let about = entry.path().metadata()?;
+        bytes += if about.is_file() { about.len() } else { 0 };
+        (name, about.len(), about.modified()?).hash(&mut all);
+        Ok(())
+    })?;
+    let hash = all.finish();
+    Ok(Look { bytes, hash })
 }
 
 /// Visits folders and files, a folder before what is in it. The names have `/` in them. Links
@@ -498,6 +521,22 @@ mod tests {
         .unwrap();
         unpack(&archive[..], to.path(), &mut |_| true).unwrap();
         assert_eq!(fs::read(to.path().join("browser/a:b /why?")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn a_folder_looks_different_once_somebody_has_written_there() {
+        let folder = tempfile::tempdir().unwrap();
+        write(folder.path(), "a/b", b"1");
+        let look = || look(folder.path(), &|_| false).unwrap();
+        let before = look();
+        assert_eq!(look(), before);
+        std::thread::sleep(Duration::from_millis(20));
+        write(folder.path(), "a/b", b"2");
+        let written = look();
+        assert_ne!(written, before);
+        std::thread::sleep(Duration::from_millis(20));
+        write(folder.path(), "a/c", b"");
+        assert_ne!(look(), written);
     }
 
     #[test]

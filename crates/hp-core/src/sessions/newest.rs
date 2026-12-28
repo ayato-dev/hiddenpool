@@ -36,7 +36,8 @@ impl SessionsService {
         })
     }
 
-    async fn everybody(&self) -> Result<Vec<ProfileCard>, CoreError> {
+    /// In the bin too.
+    pub(super) async fn everybody(&self) -> Result<Vec<ProfileCard>, CoreError> {
         let rows = self.inner.parts.store.profiles();
         let mut cards = rows.list(false).await?;
         cards.extend(rows.list(true).await?);

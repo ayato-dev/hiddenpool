@@ -5,6 +5,9 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// How long somebody waits for another program to let go of a file.
+const PATIENCE: Duration = Duration::from_secs(5);
+
 /// The system may run the file from now on. On Windows its name says so.
 #[cfg(windows)]
 pub fn make_executable(_path: &Path) -> io::Result<()> {
@@ -49,15 +52,21 @@ pub fn is_safe_name(name: &str) -> bool {
 
 /// Replaces the file at once or leaves it as it was.
 pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
-    put(path, content, File::sync_all)
+    put(path, content, File::sync_all, PATIENCE)
 }
 
-/// The same without waiting for the disk, for a file that means nothing after a power failure.
+/// The same without waiting for the disk, and not for long for another program: for a file that is
+/// written in the middle of other work and means nothing after a power failure.
 pub fn replace_unflushed(path: &Path, content: &[u8]) -> io::Result<()> {
-    put(path, content, |_| Ok(()))
+    put(path, content, |_| Ok(()), PATIENCE / 5)
 }
 
-fn put(path: &Path, content: &[u8], flush: fn(&File) -> io::Result<()>) -> io::Result<()> {
+fn put(
+    path: &Path,
+    content: &[u8],
+    flush: fn(&File) -> io::Result<()>,
+    patience: Duration,
+) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".hp-new");
     let new = path.with_file_name(name);
@@ -65,7 +74,7 @@ fn put(path: &Path, content: &[u8], flush: fn(&File) -> io::Result<()>) -> io::R
     file.write_all(content)?;
     flush(&file)?;
     drop(file);
-    fs::rename(&new, path)
+    try_for(patience, || fs::rename(&new, path))
 }
 
 /// Deletes the folder with all that is in it. One that is not there is as good.
@@ -142,13 +151,16 @@ use crate::sys::macos::write_out;
 
 /// Tries again for a while. An antivirus may be looking at the files, and Windows holds those of a
 /// program a moment longer than it runs.
-pub fn patiently<T, E>(mut work: impl FnMut() -> Result<T, E>) -> Result<T, E> {
-    const PATIENCE: Duration = Duration::from_secs(5);
+pub fn patiently<T, E>(work: impl FnMut() -> Result<T, E>) -> Result<T, E> {
+    try_for(PATIENCE, work)
+}
+
+fn try_for<T, E>(patience: Duration, mut work: impl FnMut() -> Result<T, E>) -> Result<T, E> {
     const PAUSE: Duration = Duration::from_millis(250);
     let since = Instant::now();
     loop {
         match work() {
-            Err(_) if since.elapsed() < PATIENCE => std::thread::sleep(PAUSE),
+            Err(_) if since.elapsed() < patience => std::thread::sleep(PAUSE),
             done => return done,
         }
     }
@@ -169,6 +181,28 @@ mod tests {
             put(&file, content.as_bytes()).unwrap();
             assert_eq!(fs::read_to_string(&file).unwrap(), content);
             assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+        }
+    }
+
+    /// As an antivirus or a backup does it: others may read the file, and nobody may replace it.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_looked_at_is_replaced_a_moment_later() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        const READ: u32 = 1;
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("state.json");
+        for put in [replace, replace_unflushed] {
+            fs::write(&file, "one").unwrap();
+            let held = File::options().read(true).share_mode(READ).open(&file);
+            let looks = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                drop(held.unwrap());
+            });
+            put(&file, b"two").unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), "two");
+            looks.join().unwrap();
         }
     }
 

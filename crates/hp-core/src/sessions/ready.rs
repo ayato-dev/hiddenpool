@@ -3,6 +3,7 @@
 
 use std::ffi::OsStr;
 use std::fmt::Display;
+use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,14 +12,14 @@ use hp_domain::extension::Family;
 use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind, Startup};
 use hp_domain::route::{Bare, CheckReport, Exit, Place, Point, Way};
-use hp_domain::session::{LaunchProblem, OnMismatch};
+use hp_domain::session::{LaunchProblem, OnMismatch, SealProblem};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
 use hp_engines::{
     Hands, Launch, Network, PackagesError, bring_tabs_back, forget_extensions, keep_tabs,
 };
-use hp_extensions::{Installed, by_hand, foreign_with_proxy, has_files, install};
-use hp_platform::held::is_held;
+use hp_extensions::{Foreign, Installed, by_hand, foreign_with_proxy, has_files, install};
+use hp_platform::held::{holder, is_held, tells_of_holder};
 use hp_platform::memory;
 use hp_platform::process::{Process, SpawnSpec};
 use hp_store::StoreError;
@@ -266,7 +267,8 @@ impl Parts {
         let (ours, names): (Vec<_>, Vec<_>) = ours.into_iter().unzip();
         let (folder, remove) = (self.folders.path(card.id), wishes.remove_foreign);
         let family = Family::of(&card.engine);
-        let deleted = self.extensions.deleted().await.map_err(internal(card.id))?;
+        let id = card.id;
+        let deleted = self.extensions.deleted().await.map_err(internal(id))?;
         let looked = tokio::task::spawn_blocking(move || {
             if let Err(error) = forget_deleted(&folder, family, deleted) {
                 // Something holds them, and the next start tries again.
@@ -277,6 +279,7 @@ impl Parts {
                 return Err(LaunchProblem::NoExtension { name });
             }
             let foreign = foreign_with_proxy(&folder, family, &ours);
+            let foreign = foreign.map_err(|error| of_files(id, &error))?;
             if foreign.is_empty() {
                 return Ok(ours);
             }
@@ -284,15 +287,11 @@ impl Parts {
                 let names = foreign.into_iter().map(|foreign| foreign.name).collect();
                 return Err(LaunchProblem::ForeignExtensions { names });
             }
-            for foreign in foreign {
-                if let Err(error) = foreign.remove() {
-                    tracing::error!(%error, "an extension stays in a browser");
-                    return Err(LaunchProblem::Disk);
-                }
-            }
+            let removed = foreign.iter().try_for_each(Foreign::remove);
+            removed.map_err(|error| of_files(id, &error))?;
             Ok(ours)
         });
-        looked.await.map_err(internal(card.id))?
+        looked.await.map_err(internal(id))?
     }
 
     /// The fingerprint within what this computer has, and the real monitor.
@@ -465,7 +464,11 @@ impl Parts {
         let begun = tokio::task::spawn_blocking(move || {
             folders.begin_anew(&folder).map_err(|error| {
                 tracing::error!(profile = %id, %error, "cannot begin a profile anew");
-                LaunchProblem::Disk
+                if folder.exists() {
+                    LaunchProblem::NotErased
+                } else {
+                    LaunchProblem::Disk
+                }
             })?;
             memory::cover(&folder).map_err(|error| {
                 tracing::error!(profile = %id, %error, "cannot put a profile into memory");
@@ -485,7 +488,9 @@ impl Parts {
         hands: Hands,
     ) -> Result<Prepared, LaunchProblem> {
         let id = ready.card.id;
-        if ready.card.kind == ProfileKind::Disposable && !ready.goes_on {
+        // The folder of a check is new, and nothing of the profile gets into it.
+        let is_own = hands != Hands::Ours;
+        if is_own && ready.card.kind == ProfileKind::Disposable && !ready.goes_on {
             self.begin_anew(id, &folder).await?;
         }
         let point = ready.surroundings.point();
@@ -536,11 +541,18 @@ impl Parts {
                 phone: launch.phone().map(|view| (view, launch.pages_of_phone())),
             })
         });
-        prepared.await.map_err(internal(id))?.map_err(|error| {
-            tracing::error!(profile = %id, %error, "cannot write the files of a profile");
-            LaunchProblem::Disk
-        })
+        let prepared = prepared.await.map_err(internal(id))?;
+        prepared.map_err(|error| of_files(id, &error))
     }
+}
+
+/// Why the files of a profile can be neither read nor written.
+fn of_files(id: ProfileId, error: &std::io::Error) -> LaunchProblem {
+    tracing::error!(profile = %id, %error, "the files of a profile are not ready");
+    if error.kind() == ErrorKind::PermissionDenied || tells_of_holder(error) {
+        return LaunchProblem::NotOpened(SealProblem::Busy);
+    }
+    LaunchProblem::Disk
 }
 
 /// A browser that can be started.
@@ -580,22 +592,26 @@ fn keep_inside(spec: &mut SpawnSpec, folder: &Path) -> std::io::Result<()> {
 
 /// Whether a browser we do not follow works with the data of the profile. It would take our
 /// command line for its own or ask the person a question.
-fn is_taken(folder: &Path, executable: &Path) -> bool {
-    let folder = folder.join("browser");
-    // Chromium and Firefox on Windows, Firefox on a Mac.
-    let files = ["lockfile", "parent.lock", ".parentlock"];
-    files.iter().any(|name| is_held(&folder.join(name))) || has_singleton(&folder, executable)
+pub(super) fn is_taken(folder: &Path, executable: &Path) -> bool {
+    // Of Chromium and Firefox on Windows.
+    let mut files = ["lockfile", "parent.lock"].iter();
+    files.any(|name| is_held(&folder.join("browser").join(name)))
+        || who_has_taken(folder, executable).is_some()
 }
 
-/// On a Mac Chromium leaves a link there instead: to nowhere, but with its process in the name,
-/// as `computer-123`. One that has crashed leaves it as well, and the number may have gone to
-/// another program since.
-fn has_singleton(folder: &Path, executable: &Path) -> bool {
-    let Ok(link) = std::fs::read_link(folder.join("SingletonLock")) else {
-        return false;
-    };
-    let link = link.to_string_lossy();
-    let process = link.rsplit_once('-').and_then(|(_, pid)| pid.parse().ok());
-    let process = process.and_then(Process::open);
-    process.is_some_and(|other| other.identity().program.file_name() == executable.file_name())
+/// The browser that works with the data of the profile, on a Mac: Windows tells only that there is
+/// one.
+pub(super) fn who_has_taken(folder: &Path, executable: &Path) -> Option<Process> {
+    let folder = folder.join("browser");
+    singleton(&folder, executable).or_else(|| Process::open(holder(&folder.join(".parentlock"))?))
+}
+
+/// On a Mac Chromium leaves a link there: to nowhere, but with its process in the name, as
+/// `computer-123`. One that has crashed leaves it as well, and the number may have gone to another
+/// program since.
+fn singleton(folder: &Path, executable: &Path) -> Option<Process> {
+    let link = std::fs::read_link(folder.join("SingletonLock")).ok()?;
+    let (_, pid) = link.to_str()?.rsplit_once('-')?;
+    let process = Process::open(pid.parse().ok()?)?;
+    (process.identity().program.file_name() == executable.file_name()).then_some(process)
 }

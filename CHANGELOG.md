@@ -217,6 +217,17 @@ Open profiles:
 - A profile can be closed at any moment of its opening, and a browser found again after a crash closes with all its processes.
 - A profile whose browser refused to close was not watched any more.
 - Many open profiles take less of the processor on a Mac.
+- On Windows, closing a profile also closed the programs with documents opened from its browser, and ended them ten seconds later even if they asked whether to save. They stay open now.
+- On a Mac, "Relaunch" inside Chrome was taken for the end of the browser. For a profile with a password this could cost its cookies and sign-ins at the next closing.
+- After "Relaunch" in Chrome or a restart of Firefox the profile opens again with its tabs and its network. On Windows, the browser was ended after ten seconds.
+- If a document from a protected or disposable profile is still open in another program, the profile says so and is encrypted or erased by itself as soon as the document is closed.
+- On a Mac, a disposable profile made persistent by an agent or the command line while it was open lost everything after a restart of the computer. An open profile is no longer changed that way.
+- On a Mac, a profile stayed "Closing" for good when you chose to stay on a page and closed the last window later.
+- On a Mac, every fingerprint check of a disposable profile kept up to 4 GB of memory until the computer was restarted.
+- A proxy chosen while a profile was still opening was ignored, and a profile that had none could show your real IP address. It opens with the new proxy now.
+- A few profiles with a silent proxy, or with Tor still connecting, no longer keep the others waiting.
+- An antivirus that looks at a file of a profile for a moment no longer keeps it from opening, and a file that stays in use is named as the reason instead of the free disk space.
+- "Repair" for a browser that is running says at once that its profiles have to be closed, instead of downloading everything first.
 
 Agents:
 

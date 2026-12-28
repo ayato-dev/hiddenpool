@@ -9,7 +9,6 @@ mod signature;
 mod unpack;
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -17,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::extension::compare_versions;
 use hp_domain::profile::{EngineId, VersionId};
-use hp_platform::files::{flush, remove};
+use hp_platform::files::{flush, patiently, remove};
 use hp_platform::os::free_space;
 use hp_platform::process::is_run_from;
 use hp_platform::sync::lock;
@@ -47,9 +46,6 @@ const RESERVE: u64 = 1024 * 1024 * 1024;
 const TELL_EVERY: Duration = Duration::from_millis(250);
 /// An unfinished download nobody came back to.
 const FORGOTTEN: Duration = Duration::from_hours(14 * 24);
-/// An antivirus holds new files for a moment.
-const RENAME_ATTEMPTS: u32 = 10;
-const RENAME_PAUSE: Duration = Duration::from_secs(1);
 
 /// Why an installation ended before its end.
 #[derive(Debug, thiserror::Error)]
@@ -72,6 +68,8 @@ pub(crate) enum Failure {
     NoSpace { needed: u64 },
     #[error("the files are not what was installed")]
     Damaged,
+    #[error("a browser runs from the folder")]
+    InUse,
     #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error(transparent)]
@@ -125,6 +123,7 @@ impl Failure {
             }
             Self::NoSpace { needed } => InstallProblem::NoSpace { needed: *needed },
             Self::Damaged => InstallProblem::Damaged,
+            Self::InUse => InstallProblem::InUse,
             Self::Io(_) | Self::Receipt(_) | Self::Task(_) => InstallProblem::Disk,
         })
     }
@@ -547,6 +546,8 @@ impl Packages {
         stop: &CancellationToken,
     ) -> Result<(), Failure> {
         let file = entry.file().cloned().ok_or(Failure::WrongFile)?;
+        // Before anybody waits for a download that could not be put in place.
+        make_sure_not_run(&self.folder(key)).await?;
         let _slot = tokio::select! {
             slot = self.inner.slots.acquire() => slot.ok(),
             () = stop.cancelled() => return Err(Failure::Stopped),
@@ -610,15 +611,7 @@ impl Packages {
             move_away(&folder, &trash).await?;
             tokio::task::spawn_blocking(move || delete(&trash));
         }
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            match tokio::fs::rename(staging, &folder).await {
-                Ok(()) => return Ok(()),
-                Err(e) if attempt == RENAME_ATTEMPTS => return Err(e.into()),
-                Err(_) => tokio::time::sleep(RENAME_PAUSE).await,
-            }
-        }
+        rename(staging, &folder).await
     }
 
     /// `None` when something is going on with this version already.
@@ -754,15 +747,23 @@ fn make_sure_it_fits(
 }
 
 /// All or nothing. Fails while a program runs from the folder.
-async fn move_away(folder: &Path, trash: &Path) -> std::io::Result<()> {
-    if cfg!(target_os = "macos") {
-        let own = folder.to_path_buf();
-        let is_run = tokio::task::spawn_blocking(move || is_run_from(&own)).await?;
-        if is_run {
-            return Err(ErrorKind::ResourceBusy.into());
-        }
+async fn move_away(folder: &Path, trash: &Path) -> Result<(), Failure> {
+    make_sure_not_run(folder).await?;
+    rename(folder, trash).await
+}
+
+async fn make_sure_not_run(folder: &Path) -> Result<(), Failure> {
+    let folder = folder.to_path_buf();
+    if tokio::task::spawn_blocking(move || is_run_from(&folder)).await? {
+        return Err(Failure::InUse);
     }
-    tokio::fs::rename(folder, trash).await
+    Ok(())
+}
+
+async fn rename(from: &Path, to: &Path) -> Result<(), Failure> {
+    let (from, to) = (from.to_path_buf(), to.to_path_buf());
+    let renames = move || patiently(|| std::fs::rename(&from, &to));
+    Ok(tokio::task::spawn_blocking(renames).await??)
 }
 
 /// Unpacks the archive, looks at the program and writes the receipt.

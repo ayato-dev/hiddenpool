@@ -297,7 +297,18 @@ impl Core {
             Command::StageList(_) => answer(store.stages().list()).await,
             Command::TagList(_) => answer(store.profiles().tags()).await,
             Command::ProfileCreate(request) => self.change(profiles.create(request)).await,
-            Command::ProfileUpdate(request) => self.change(profiles.update(request)).await,
+            Command::ProfileUpdate(request) => {
+                let updated = async {
+                    let card = store.profiles().get(request.profile_id).await?;
+                    // The data of an open disposable profile may be only in memory.
+                    let is_other = request.patch.kind.is_some_and(|kind| kind != card.kind);
+                    let held =
+                        is_other.then(|| sessions.hold_all(&[card.id], &SessionState::Queued));
+                    let _held = held.transpose()?;
+                    profiles.update(request).await
+                };
+                self.change(updated).await
+            }
             Command::ProfileBulkUpdate(request) => {
                 let before = async {
                     let profiles = store.profiles().bulk_update(request).await?;

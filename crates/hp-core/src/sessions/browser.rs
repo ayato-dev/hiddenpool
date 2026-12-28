@@ -8,6 +8,7 @@ use hp_platform::PlatformError;
 use hp_platform::pipe::ServerEnd;
 use hp_platform::process::{self, Child, Identity, Job, Process};
 use tokio::sync::oneshot;
+use tokio::time::timeout;
 
 use super::windows::Windows;
 
@@ -15,6 +16,8 @@ use super::windows::Windows;
 pub const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// The helpers of a browser end a little later than the browser.
 const HELPERS_LEAVE_IN: Duration = Duration::from_secs(10);
+/// The system needs a moment to end a process.
+const ENDS_IN: Duration = Duration::from_secs(5);
 /// The last lines before a refusal, for the log.
 const TAIL: usize = 20;
 /// On a Mac a browser goes on without windows. How often somebody looks whether it still has one,
@@ -65,14 +68,20 @@ impl Browser {
         self.main.identity()
     }
 
-    fn processes(&self) -> Vec<u32> {
-        match &self.job {
-            Some(job) => job.processes(),
-            None => process::tree(self.identity())
-                .iter()
-                .map(|process| process.identity().pid)
-                .collect(),
-        }
+    /// The browser and its helpers. A program the person has opened a document with from the browser
+    /// is not among them: it asks whether to save, and goes on without the browser.
+    fn processes(&self) -> Vec<Process> {
+        let Some(job) = &self.job else {
+            return process::tree(self.identity());
+        };
+        let all = job.processes().into_iter().filter_map(Process::open);
+        all.filter(|one| one.identity().is_part_of(self.identity()))
+            .collect()
+    }
+
+    fn pids(&self) -> Vec<u32> {
+        let processes = self.processes().into_iter();
+        processes.map(|one| one.identity().pid).collect()
     }
 
     pub async fn has_window(&self) -> bool {
@@ -80,7 +89,7 @@ impl Browser {
     }
 
     async fn had_window(&self, within: Duration) -> bool {
-        self.is_unseen || self.windows.are_of(&self.processes(), within).await
+        self.is_unseen || self.windows.are_of(&self.pids(), within).await
     }
 
     /// Waits until the person has closed the last window. Where a browser ends by itself then,
@@ -106,13 +115,13 @@ impl Browser {
     pub async fn stay_aside(&self) {
         const GLIMPSE: Duration = Duration::from_millis(30);
         loop {
-            process::put_windows_aside(&self.processes());
+            process::put_windows_aside(&self.pids());
             tokio::time::sleep(GLIMPSE).await;
         }
     }
 
     pub fn ask_to_close(&self) {
-        process::close_windows(&self.processes());
+        process::close_windows(&self.pids());
     }
 
     /// Waits for the main process.
@@ -120,30 +129,45 @@ impl Browser {
         self.main.exited().await
     }
 
-    pub fn end(&self) {
-        let ended = if let Some(job) = &self.job {
-            job.terminate()
-        } else {
+    /// Ends the browser and waits until nobody of it is left.
+    pub async fn end(&self) {
+        let end = |left: &[Process]| {
             // Children first: a parent would start them again. One that stays must not save the
             // others.
-            let tree = process::tree(self.identity());
-            let ended = tree.iter().rev().map(Process::terminate);
-            ended.fold(Ok(()), Result::and)
+            let ended = left.iter().rev().map(Process::terminate);
+            if let Err(error) = ended.fold(Ok(()), Result::and) {
+                tracing::warn!(%error, "cannot end a browser");
+            }
         };
-        if let Err(e) = ended {
-            tracing::warn!(error = %e, "cannot end a browser");
+        if timeout(ENDS_IN, self.until_empty(end)).await.is_err() {
+            tracing::error!("a browser does not end");
         }
     }
 
-    /// Call after the main process has ended: nobody may write to the profile afterwards.
+    /// Waits for the helpers after the main process has ended, and ends those that stay.
     pub async fn everybody_left(&self) {
-        let empty = async {
-            while !self.processes().is_empty() {
-                tokio::time::sleep(LOOK_EVERY).await;
+        if timeout(HELPERS_LEAVE_IN, self.until_empty(|_| {}))
+            .await
+            .is_err()
+        {
+            self.end().await;
+        }
+    }
+
+    /// Waits for the end of all its processes, also of those that begin meanwhile. `see` those that
+    /// are left.
+    async fn until_empty(&self, see: impl Fn(&[Process])) {
+        loop {
+            let left = self.processes();
+            if left.is_empty() {
+                return;
             }
-        };
-        if tokio::time::timeout(HELPERS_LEAVE_IN, empty).await.is_err() {
-            self.end();
+            see(&left);
+            for one in &left {
+                if one.exited().await.is_err() {
+                    tokio::time::sleep(LOOK_EVERY).await;
+                }
+            }
         }
     }
 }

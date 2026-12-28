@@ -217,7 +217,9 @@ fn of_install(problem: InstallProblem) -> UpdateProblem {
         InstallProblem::Network | InstallProblem::Refused => UpdateProblem::Network,
         InstallProblem::Proxy => UpdateProblem::Proxy,
         InstallProblem::WrongFile | InstallProblem::Damaged => UpdateProblem::Damaged,
-        InstallProblem::NoSpace { .. } | InstallProblem::Disk => UpdateProblem::Disk,
+        InstallProblem::NoSpace { .. } | InstallProblem::Disk | InstallProblem::InUse => {
+            UpdateProblem::Disk
+        }
     }
 }
 

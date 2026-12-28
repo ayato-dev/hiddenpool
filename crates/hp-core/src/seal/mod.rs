@@ -318,15 +318,8 @@ impl SealService {
         let seals = self.inner.store.seals();
         let unlocked = seals.key(id).ok_or(SealProblem::Locked)?;
         let folders = self.inner.folders.clone();
-        // What lies in the open is never older than the archive: the start of the program has
-        // taken away whatever is.
-        let is_there = folders.path(id).exists();
-        // Without the key of the secrets the profile opens all the same. Only a crash is worse
-        // then: somebody has to give the password before it is sealed again.
-        let vault = self.inner.vault.key().await;
-        let vault = vault.inspect_err(|error| tracing::warn!(%error, "no key for a crash"));
-        let opens = seals.opens(id, vault.ok()).await;
-        opens.map_err(|error| of_store(id, &error))?;
+        let is_there = self.is_unpacked(&row).await?;
+        self.opens(id).await?;
         if is_there {
             return Ok(());
         }
@@ -356,6 +349,16 @@ impl SealService {
             self.stays_sealed(id).await;
         }
         opened
+    }
+
+    /// From now on what lies in the folder of the profile counts, and not its archive.
+    async fn opens(&self, id: ProfileId) -> Result<(), SealProblem> {
+        // Without the key of the secrets the profile opens all the same. Only a crash is worse
+        // then: somebody has to give the password before it is sealed again.
+        let vault = self.inner.vault.key().await;
+        let vault = vault.inspect_err(|error| tracing::warn!(%error, "no key for a crash"));
+        let opens = self.inner.store.seals().opens(id, vault.ok()).await;
+        opens.map_err(|error| of_store(id, &error))
     }
 
     /// A browser is about to change the data.
@@ -417,8 +420,17 @@ impl SealService {
         if locked(&self.inner.survivors).remove(&id) {
             kept.extend(files::own(&self.inner.folders, id, unlocked.key.id));
         }
-        self.clear_up(id, kept).await?;
-        Ok(true)
+        self.closes(id, kept).await.map(|()| true)
+    }
+
+    /// The data have just got into these archives. What does not leave its place counts on: whoever
+    /// keeps it there, a program with a document from the browser, may still write to it.
+    async fn closes(&self, id: ProfileId, archives: Vec<u64>) -> Result<(), SealProblem> {
+        let cleared = self.clear_up(id, archives).await;
+        if cleared.is_err() && self.inner.folders.path(id).exists() {
+            self.opens(id).await?;
+        }
+        cleared
     }
 
     /// The password covers what was put aside when the profile came back in a file as well. It gets
@@ -505,6 +517,16 @@ impl SealService {
         blocking(move || files::drop_half(&folders, id).map(|()| !folders.path(id).exists())).await
     }
 
+    /// Whether the newest data of the profile lie in its folder. One the database does not speak of
+    /// goes first: a browser nobody follows may have left something there after they were sealed.
+    async fn is_unpacked(&self, row: &SealRow) -> Result<bool, SealProblem> {
+        let is_there = self.inner.folders.path(row.profile_id).exists();
+        if row.is_open || !is_there {
+            return Ok(is_there);
+        }
+        Ok(!self.tidy(row).await?)
+    }
+
     /// Whether something of the profile is in the open, even if the database knows better.
     pub fn lies_open(&self, row: &SealRow) -> bool {
         row.is_open || self.inner.folders.lies_open(row.profile_id)
@@ -577,7 +599,7 @@ impl SealService {
         let (envelope, unlocked) = with.new_key(id)?;
         let folders = self.inner.folders.clone();
         // Open data are newer than their archive; a new profile has neither.
-        let known = if folders.path(id).exists() {
+        let known = if self.is_unpacked(&row).await? {
             0
         } else {
             files::to_open(&folders, id, row.generation, old.key.id).map_err(files::told)?
@@ -622,7 +644,7 @@ impl SealService {
         let seals = self.inner.store.seals();
         let given = seals.give_key(id, envelope, unlocked, written);
         given.await.map_err(|error| of_store(id, &error))?;
-        if let Err(problem) = self.clear_up(id, vec![written.generation]).await {
+        if let Err(problem) = self.closes(id, vec![written.generation]).await {
             // It has the password, and whoever has asked closes it next: that tries again.
             tracing::warn!(profile = %id, ?problem, "open data stay beside a sealed profile");
         }

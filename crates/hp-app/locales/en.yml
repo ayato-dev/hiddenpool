@@ -412,6 +412,7 @@ engines:
     disk: "The files could not be written. Check free disk space and your antivirus."
     proxy: "The proxy for downloads is not responding. Check it or choose another one in Settings."
     damaged: "Files are damaged or missing."
+    in_use: "The browser is running. Close the profiles that use it and try again."
 
 missing_browser:
   size: "Download size: %{size}."
@@ -619,6 +620,7 @@ profiles:
     program_damaged: "The program for this connection is damaged. Check your antivirus."
     disk: "Profile files could not be written. Check free disk space."
     no_memory: "Not enough memory for a disposable profile. Close programs you do not need."
+    not_erased: "The profile’s data is not deleted yet: one of its files or folders is open in another program. Close it there."
     crashed: "The browser closed unexpectedly (code %{code})."
     internal: "Internal error. See the log for details."
     stuck: "The browser is not closing. It may be waiting for an answer in its window."
@@ -1727,7 +1729,7 @@ password:
     damaged: "The new file was written with an error. The profile’s data is not encrypted."
     missing: "A file of the profile disappeared during encryption. The profile’s data is not encrypted."
     newer: "The profile was encrypted by a newer version of HiddenPool. Update the program."
-    busy: "A profile file is in use by another program. The profile’s data is not encrypted."
+    busy: "The profile’s data is not encrypted: one of its files or folders is open in another program. Close it there."
     name: "The profile’s data contains a file with an invalid name. The profile’s data is not encrypted."
     disk: "The profile could not be encrypted because of a disk error. Its data is not encrypted."
     stopped: "Encryption was stopped. The profile’s data is not encrypted."

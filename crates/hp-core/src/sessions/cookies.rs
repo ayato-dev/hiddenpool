@@ -241,7 +241,8 @@ impl SessionsService {
         work: CookieWork,
     ) -> Result<CookiesDone, LaunchProblem> {
         let parts = &self.inner.parts;
-        let (ready, entrance) = wishes.unless_closed(self.get_ready(id, wishes)).await?;
+        let ready = wishes.unless_closed(self.get_ready(id, wishes)).await?;
+        let entrance = wishes.unless_closed(parts.entrance(&ready)).await?;
         parts.seals.touched(id);
         let work = async move |driver: Driver| {
             let done = work.run(&driver).await;

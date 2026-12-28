@@ -35,6 +35,8 @@ pub enum LaunchProblem {
     Disk,
     /// There is no memory to keep a disposable profile in.
     NoMemory,
+    /// Something holds the data of a disposable profile, and they are not erased yet.
+    NotErased,
     /// The network process does not start.
     NoNetwork,
     /// The program that speaks to the server of the way did not come.
@@ -88,7 +90,7 @@ pub enum LaunchProblem {
     NoRoute,
     /// It has a password, and nobody has given it.
     Locked,
-    /// Its data could not be decrypted.
+    /// Its data could not be decrypted, or another program holds them.
     NotOpened(SealProblem),
     /// Its data could not be encrypted again and lie in the open.
     NotSealed(SealProblem),
@@ -120,6 +122,7 @@ impl LaunchProblem {
             Self::Silent => "silent",
             Self::Disk => "disk",
             Self::NoMemory => "no_memory",
+            Self::NotErased => "not_erased",
             Self::NoNetwork => "no_network",
             Self::NoProgram { .. } => "no_program",
             Self::PasswordLost => "password_lost",

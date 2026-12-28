@@ -1337,7 +1337,7 @@ I1 = <b 0xc6000000010843290a47ba8ba2ed000044d0><r 64>
 | `wireguard` | `private-key`, `server`, `port`, `ip`, `ipv6`, `public-key`, `pre-shared-key`, `allowed-ips`, `mtu`, `dns`, `peers` (многопировая форма), `reserved`, `amnezia-wg-option` (`jc`, `jmin`, `jmax`, `s1`–`s4`, `h1`–`h4`, `i1`–`i5`, `j1`–`j3`, `itime`) | WireGuard или AmneziaWG. `reserved` даёт предупреждение (раздел 1) |
 | остальные (`tuic`, `anytls`, `ssr`, `snell`, `mieru`, `ssh` и др.) | — | ошибка «тип X не поддерживается» |
 
-Поле `dialer-proxy` (цепочка mihomo) игнорируется с предупреждением «Цепочка dialer-proxy не импортируется: соберите цепочку вручную». YAML разбирается крейтом `yaml-rust2`; `serde_yaml` в архиве, его не берём. Версия фиксируется на M1.
+Сервер с полем `dialer-proxy` (цепочка mihomo) не импортируется: напрямую он увидел бы адрес компьютера. В отчёте сказано, через какой сервер он доступен. То же с `detour` у sing-box и с `dialerProxy` и `proxySettings` у Xray. Если там назван выход напрямую (`DIRECT`, `direct`, `freedom`), сервер берётся как обычно. YAML разбирается крейтом `yaml-rust2`; `serde_yaml` в архиве, его не берём. Версия фиксируется на M1.
 
 ```yaml
 proxies:

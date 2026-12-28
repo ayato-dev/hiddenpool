@@ -263,6 +263,7 @@ pub fn line_problem(problem: &LineProblem, cx: &App) -> SharedString {
         LineProblem::Proxy { reason } => proxy_problem(*reason, cx),
         LineProblem::Tunnel { reason } => file_problem(reason, cx),
         LineProblem::Carrier { name } => with("carrier", "name", name),
+        LineProblem::Behind { name } => with("behind", "name", name),
         LineProblem::Server { reason } => server_problem(*reason, cx),
     }
 }

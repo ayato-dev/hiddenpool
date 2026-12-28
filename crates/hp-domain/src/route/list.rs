@@ -93,6 +93,11 @@ pub enum LineProblem {
     Carrier {
         name: String,
     },
+    /// The file reaches the server through another one, and straight it would see the address of
+    /// this computer.
+    Behind {
+        name: String,
+    },
     Server {
         reason: ServerProblem,
     },

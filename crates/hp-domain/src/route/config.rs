@@ -3,6 +3,7 @@
 //! of `WireGuard` would tell, so the same rules judge all of them.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::fmt;
 use std::io::Read as _;
 
@@ -65,8 +66,12 @@ fn parse_config(text: &str, kind: &Protocol, most: usize) -> Option<Vec<(usize, 
         from_json(&serde_json::from_str(text).ok()?, most)?
     } else if text.lines().any(|line| line.starts_with("proxies:")) {
         let file = of_clash(text)?;
-        let proxies = Told(&file).rows("proxies").into_iter().take(most);
-        proxies.map(clash_entry).collect()
+        let proxies = Told(&file).rows("proxies");
+        let straight = Straight::of(&proxies);
+        let proxies = proxies.into_iter().take(most);
+        proxies
+            .map(|entry| straight.check(entry).and_then(|()| clash_entry(entry)))
+            .collect()
     } else {
         let list: String = text.split_whitespace().collect();
         let list = from_base64(&list).filter(|list| list.contains("://"))?;
@@ -328,6 +333,43 @@ impl<'a> Told<'a> {
     }
 }
 
+/// Which other entry of its file a server is reached through.
+fn front(entry: Told<'_>) -> String {
+    entry.text(&[
+        "dialer-proxy",
+        "detour",
+        "streamSettings.sockopt.dialerProxy",
+        "proxySettings.tag",
+    ])
+}
+
+/// The entries of a file that only lead straight on: a server behind one of them is reached from
+/// this computer all the same.
+struct Straight(HashSet<String>);
+
+impl Straight {
+    fn of(entries: &[Told<'_>]) -> Self {
+        let straight = entries.iter().filter(|entry| {
+            let kind = entry.text(&["protocol", "type"]);
+            ["direct", "freedom"].contains(&kind.as_str()) && front(**entry).is_empty()
+        });
+        let names = straight.map(|entry| entry.text(&["tag", "name"]));
+        // Clash knows this one without being told.
+        Self(names.chain(["DIRECT".to_owned()]).collect())
+    }
+
+    /// Behind any other one a server is not to see this computer.
+    fn check(&self, entry: Told<'_>) -> Result<(), LineProblem> {
+        let front = front(entry);
+        if front.is_empty() || self.0.contains(&front) {
+            return Ok(());
+        }
+        Err(LineProblem::Behind {
+            name: front.chars().take(40).collect(),
+        })
+    }
+}
+
 fn unknown(kind: &str) -> LineProblem {
     LineProblem::Scheme {
         scheme: kind.chars().take(20).collect(),
@@ -459,9 +501,11 @@ fn from_json(json: &Value, most: usize) -> Option<Vec<Read>> {
     let servers = files.into_iter().flat_map(|file| {
         let title = file.name(&["remarks"]);
         let entries = [file.rows("outbounds"), file.rows("endpoints")].concat();
+        let straight = Straight::of(&entries);
         entries.into_iter().filter_map(move |entry| {
             let kind = entry.text(&["protocol", "type"]);
             (!NO_SERVERS.contains(&kind.as_str())).then(|| {
+                straight.check(entry)?;
                 if entry.has("protocol") {
                     xray_entry(entry, &kind, title.clone())
                 } else {
@@ -1014,6 +1058,53 @@ proxies:
             let wanted = r#"Carrier { name: "http" }"#;
             assert_eq!(told(&lines(&file.to_string())[0]), wanted);
         }
+    }
+
+    #[test]
+    fn a_server_behind_another_one_is_not_reached_past_it() {
+        let clash = |front: &str| {
+            let socks = "type: socks5, server: h.example, port: 1";
+            let text = format!(
+                "proxies:\n  - {{ name: exit, {socks}, dialer-proxy: {front} }}\n  \
+                 - {{ name: front, {socks} }}\n  - {{ name: out, type: direct }}\n  \
+                 - {{ name: through, type: direct, dialer-proxy: front }}\n"
+            );
+            told(&lines(&text)[0])
+        };
+        let sing_box = |front: &str| {
+            let text = json!({ "outbounds": [
+                { "type": "socks", "tag": "exit", "server": "h.example", "server_port": 1,
+                  "detour": front },
+                { "type": "socks", "tag": "front", "server": "h.example", "server_port": 1 },
+                { "type": "direct", "tag": "out" },
+                { "type": "direct", "tag": "through", "detour": "front" } ] });
+            told(&lines(&text.to_string())[0])
+        };
+        let xray = |front: &str| {
+            let mut file = xray_file();
+            let other = json!({ "tag": "front", "protocol": "socks" });
+            let out = json!({ "tag": "out", "protocol": "freedom",
+                "streamSettings": { "finalmask": { "tcp": [{ "type": "fragment" }] } } });
+            let through = json!({ "tag": "through", "protocol": "freedom",
+                "proxySettings": { "tag": "front" } });
+            file["outbounds"][0]["streamSettings"]["sockopt"] = json!({ "dialerProxy": front });
+            file["outbounds"]
+                .as_array_mut()
+                .unwrap()
+                .extend([other, out, through]);
+            told(&lines(&file.to_string())[0])
+        };
+        for front in ["front", "through", "a group"] {
+            let wanted = format!("Behind {{ name: {front:?} }}");
+            for told in [clash(front), sing_box(front), xray(front)] {
+                assert_eq!(told, wanted);
+            }
+        }
+        // Those that only cut what is sent lead straight on.
+        for told in [clash("out"), sing_box("out"), xray("out")] {
+            assert!(!told.contains("Behind"), "{told}");
+        }
+        assert_eq!(clash("DIRECT"), "exit, h.example:1, Socks5");
     }
 
     /// As Qt does it: the length and then `zlib`.

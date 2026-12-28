@@ -208,6 +208,41 @@ async fn a_proxy_that_lets_through_past_its_server_is_shut_off() {
     assert!(page(&core, &id).await.unwrap().contains("198.51.100.1"));
 }
 
+/// The row still says "Opening", and no site has seen anything yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_that_is_chosen_while_a_profile_opens_is_its_way() {
+    for only_now in [false, true] {
+        let core = core_with_browser().await;
+        let outside = Outside::default();
+        outside.exits_at(CHICAGO.ip).await;
+        let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+        let new = json!({ "name": "Shop", "engine": "aliasmode" });
+        let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+        // The straight way takes its time.
+        let straight = core.dir.path().join("tor");
+        let straight = straight.join(RouteId::DIRECT.to_string());
+        std::fs::create_dir_all(&straight).unwrap();
+        std::fs::write(straight.join("stuck"), "").unwrap();
+        let launch = json!({ "profile_ids": [id], "allow_direct": true });
+        ask(&core, "profile_launch", launch).await;
+        until(&core, "it begins", |session| session["state"] == "starting").await;
+        let (name, given) = if only_now {
+            let given = json!({ "profile_ids": [id], "route_id": route, "only_now": true });
+            ("profile_reroute", given)
+        } else {
+            let given = json!({ "profile_ids": [id], "route_ids": [route] });
+            ("route_distribute", given)
+        };
+        ask(&core, name, given).await;
+        assert_eq!(session(&core).await["state"], "starting");
+        std::fs::remove_file(straight.join("stuck")).unwrap();
+        let open = until(&core, "it opens", |session| session["state"] == "running").await;
+        assert_eq!(open["route_id"], route, "{name}");
+        assert!(page(&core, &id).await.unwrap().contains("198.51.100.1"));
+        assert!(!args(&core, &id).contains("--restore-last-session"));
+    }
+}
+
 /// Residential proxies do that all the time.
 #[tokio::test(flavor = "multi_thread")]
 async fn another_address_of_the_same_country_stops_nothing_and_is_told_of() {

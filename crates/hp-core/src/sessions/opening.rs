@@ -7,11 +7,11 @@ use std::time::Duration;
 use futures::FutureExt as _;
 use futures::future::FusedFuture as _;
 use hp_automation::{DriveError, Driver, Language};
-use hp_domain::ProfileId;
 use hp_domain::extension::Family;
 use hp_domain::identity::Machine;
 use hp_domain::profile::LaunchMode;
 use hp_domain::session::{Hold, LaunchProblem, SealProblem, SessionState};
+use hp_domain::{ProfileId, RouteId};
 use hp_engines::Hands;
 use hp_platform::process::{Channel, Child, SpawnError, SpawnSpec, spawn, spawn_with_channel};
 use tokio::sync::{Semaphore, SemaphorePermit, oneshot};
@@ -27,7 +27,8 @@ use crate::network::Entrance;
 use crate::pages::{Pages, SPEAKS_IN};
 use crate::run_state::SessionRecord;
 
-/// What was found out about a way and the computer before the start may be another thing later.
+/// What was found out about the way and the computer may be another thing by the time a browser can
+/// start.
 const STAYS_TRUE_FOR: Duration = Duration::from_secs(15);
 /// The last words of a browser may come after its end.
 const LAST_WORDS_IN: Duration = Duration::from_secs(1);
@@ -56,28 +57,47 @@ impl Wishes {
 
 impl SessionsService {
     /// From the queue to the end of the browser.
-    pub(super) async fn open(&self, id: ProfileId, wishes: &Wishes) -> Result<(), LaunchProblem> {
+    pub(super) async fn open(&self, id: ProfileId) -> Result<(), LaunchProblem> {
+        let wishes = self.wishes(id);
         if wishes.awaits_browser {
-            wishes.unless_closed(self.await_browser(id, wishes)).await?;
-        }
-        self.set(id, SessionState::Starting);
-        let mut ready = wishes.unless_closed(self.get_ready(id, wishes)).await?;
-        let found_out = Instant::now();
-        let slot = wishes.unless_closed(self.slot(id)).await?;
-        if found_out.elapsed() > STAYS_TRUE_FOR {
-            ready = wishes.unless_closed(self.get_ready(id, wishes)).await?;
+            wishes
+                .unless_closed(self.await_browser(id, &wishes))
+                .await?;
         }
         let Opened {
             browser,
             entrance,
             seen,
-        } = self.start(id, ready, wishes).await?;
-        drop(slot);
+        } = loop {
+            // Somebody may choose another way for it until its browser starts.
+            let wishes = self.wishes(id);
+            self.set(id, SessionState::Starting);
+            let ready = wishes.unless_closed(self.get_ready(id, &wishes)).await?;
+            let found_out = Instant::now();
+            let _slot = wishes.unless_closed(self.slot(id)).await?;
+            if found_out.elapsed() > STAYS_TRUE_FOR {
+                continue;
+            }
+            if let Some(opened) = self.start(id, ready, &wishes).await? {
+                break opened;
+            }
+        };
         let since = self.inner.parts.clock.now_ms();
         self.set(id, SessionState::Running { since });
         self.note(id, true).await;
         let guard = self.guard(id, &entrance, &seen, false);
-        self.follow(id, &browser, &entrance, guard, wishes).await
+        self.follow(id, &browser, &entrance, guard, &wishes).await
+    }
+
+    /// Whether the profile is to go another way by now than this one.
+    async fn goes_elsewhere(
+        &self,
+        id: ProfileId,
+        route_id: RouteId,
+    ) -> Result<bool, LaunchProblem> {
+        let card = self.inner.parts.store.profiles().get(id).await;
+        let own = card.map_err(internal(id))?.route_id;
+        Ok(self.wishes(id).way.unwrap_or(own) != route_id)
     }
 
     /// Only a few browsers start at once. Nobody waits here for the proxy of another profile.
@@ -111,13 +131,14 @@ impl SessionsService {
     }
 
     /// Starts the browser and waits until the person can work in it. Whoever drops this leaves
-    /// files half written and a browser nobody follows.
+    /// files half written and a browser nobody follows. `None`: the way it was to go is another one
+    /// by now, and no site has seen anything yet.
     async fn start(
         &self,
         id: ProfileId,
         ready: Ready,
         wishes: &Wishes,
-    ) -> Result<Opened, LaunchProblem> {
+    ) -> Result<Option<Opened>, LaunchProblem> {
         let parts = &self.inner.parts;
         // It must not run a moment without its network.
         let entrance = wishes.unless_closed(parts.entrance(&ready)).await?;
@@ -146,6 +167,9 @@ impl SessionsService {
         } = prepared.await?;
         if wishes.close.is_cancelled() {
             return Err(STOPPED);
+        }
+        if self.goes_elsewhere(id, entrance.record.route_id).await? {
+            return Ok(None);
         }
         parts.seals.touched(id);
         let (child, channel) = born(id, spec, has_channel).await?;
@@ -189,11 +213,11 @@ impl SessionsService {
                 entry.dresser = pages;
             }
         }
-        Ok(Opened {
+        Ok(Some(Opened {
             browser,
             entrance,
             seen,
-        })
+        }))
     }
 
     /// After a crash the next start must not take its data away from the browser, even if there is

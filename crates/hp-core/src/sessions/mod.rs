@@ -173,14 +173,15 @@ impl Entry {
     /// What it opens with when it closes only to open again.
     fn goes_on(&self) -> Wishes {
         let before = &self.wishes;
+        let hold = self.pages.as_deref().map(Pages::hold);
         Wishes {
             on_mismatch: before.on_mismatch,
             allow_direct: before.allow_direct,
             launch_mode: before.launch_mode,
             way: before.way,
-            goes_on: true,
+            goes_on: before.goes_on || !self.state.is_opening(),
             is_of_person: before.is_of_person,
-            hold: self.pages.as_deref().map(Pages::hold),
+            hold: hold.or_else(|| before.hold.clone()),
             ..Wishes::default()
         }
     }
@@ -336,7 +337,8 @@ impl SessionsService {
         Ok(card)
     }
 
-    /// Open profiles close and open again with their pages, by another way.
+    /// Open profiles close and open again with their pages, by another way. Those that are opening
+    /// take it at once.
     pub async fn reroute(&self, request: ProfileReroute) -> Result<Ack, CoreError> {
         let ProfileReroute {
             profile_ids: ids,
@@ -371,17 +373,25 @@ impl SessionsService {
                 let Some(entry) = entries.get_mut(id) else {
                     continue;
                 };
-                if !matches!(entry.state, SessionState::Running { .. }) {
+                let is_opening = entry.state.is_opening();
+                if !is_opening && !matches!(entry.state, SessionState::Running { .. }) {
                     continue;
                 }
-                entry.next = Some(Wishes {
-                    // The person has chosen the place.
-                    on_mismatch: OnMismatch::Fit,
-                    allow_direct: true,
-                    way: only_now.then_some(route_id),
-                    ..entry.goes_on()
-                });
-                entry.wishes.close.cancel();
+                let mut next = entry.goes_on();
+                let has_way = !is_opening || entry.network.is_some();
+                let wishes = if has_way {
+                    &mut next
+                } else {
+                    &mut entry.wishes
+                };
+                // The person has chosen the place.
+                wishes.on_mismatch = OnMismatch::Fit;
+                wishes.allow_direct = true;
+                wishes.way = only_now.then_some(route_id);
+                if has_way {
+                    entry.next = Some(next);
+                    entry.wishes.close.cancel();
+                }
             }
         }
         self.tell();
@@ -593,8 +603,15 @@ impl SessionsService {
 
     /// The profile must be closed as far as the `entries` tell.
     fn begin(&self, entries: &mut Entries, id: ProfileId, wishes: Wishes) {
-        entries.insert(id, Entry::new(SessionState::Queued, wishes.clone()));
-        self.see_to_the_end(id, move |this| async move { this.open(id, &wishes).await });
+        entries.insert(id, Entry::new(SessionState::Queued, wishes));
+        self.see_to_the_end(id, move |this| async move { this.open(id).await });
+    }
+
+    fn wishes(&self, id: ProfileId) -> Wishes {
+        let entries = self.entries();
+        entries
+            .get(&id)
+            .map_or_default(|entry| entry.wishes.clone())
     }
 
     /// Runs the `work` of one session. Whatever happens in it, a profile does not stay
@@ -683,11 +700,12 @@ impl SessionsService {
 
     async fn finish(&self, id: ProfileId, ended: Result<(), LaunchProblem>) {
         let was_open = self.entries().get(&id).is_some_and(|entry| {
-            let is_late = matches!(
+            let has_state = matches!(
                 entry.state,
                 SessionState::Running { .. } | SessionState::Closing { .. }
             );
-            is_late && entry.route_id.is_some()
+            // One without a way was only held.
+            has_state && entry.route_id.is_some()
         });
         if was_open {
             self.note(id, false).await;

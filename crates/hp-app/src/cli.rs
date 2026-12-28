@@ -73,6 +73,11 @@ impl From<PlatformError> for Failure {
 }
 
 impl Failure {
+    /// Somebody has stopped it, in the window for example.
+    fn cancelled() -> Self {
+        Self::Command(CommandError::new(ErrorCode::Cancelled, []))
+    }
+
     /// Validation problems are bad arguments, the missing `--yes` has its own code.
     fn exit(&self) -> Exit {
         match self {
@@ -200,10 +205,7 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
             match serde_json::from_value(outcome).map_err(Failure::BadAnswer)? {
                 OperationOutcome::Succeeded(value) => print_json(&value),
                 OperationOutcome::Failed(error) => return Err(Failure::Command(error)),
-                OperationOutcome::Cancelled => {
-                    let cancelled = CommandError::new(ErrorCode::Cancelled, []);
-                    return Err(Failure::Command(cancelled));
-                }
+                OperationOutcome::Cancelled => return Err(Failure::cancelled()),
             }
         }
         Reply::Started(started) => print_json(&to_json(&started)),
@@ -228,11 +230,8 @@ async fn until_installed(
     client: &RpcClient<impl AsyncRead + AsyncWrite + Send + 'static>,
     about: Value,
 ) -> Result<EngineVersion, Failure> {
-    let about: EngineInstall = serde_json::from_value(about).map_err(Failure::BadJson)?;
-    let failed = |code, problem: &str| {
-        let args = [("version", about.version.as_str()), ("problem", problem)];
-        Err(Failure::Command(CommandError::new(code, args)))
-    };
+    let EngineInstall { engine, version } =
+        serde_json::from_value(about).map_err(Failure::BadJson)?;
     loop {
         let look = BusDispatch {
             name: EngineList::NAME.to_owned(),
@@ -247,21 +246,19 @@ async fn until_installed(
         let versions: Vec<EngineVersion> =
             serde_json::from_value(versions).map_err(Failure::BadAnswer)?;
         let mut versions = versions.into_iter();
-        let found =
-            versions.find(|known| known.engine == about.engine && known.version == about.version);
-        match found {
-            Some(version) if version.state.is_busy() => tokio::time::sleep(LOOK_EVERY).await,
-            Some(version) if version.state == EngineState::Installed => return Ok(version),
-            Some(EngineVersion {
-                state: EngineState::Failed(problem),
-                ..
-            }) => {
-                let problem = to_json(&problem)["problem"].take();
-                let problem = problem.as_str().unwrap_or_default();
-                return failed(ErrorCode::EngineNotInstalled, problem);
+        let known = versions.find(|known| known.engine == engine && known.version == version);
+        let known = known.ok_or_else(Failure::cancelled)?;
+        match known.state {
+            state if state.is_busy() => tokio::time::sleep(LOOK_EVERY).await,
+            EngineState::Installed => return Ok(known),
+            EngineState::Failed(problem) => {
+                let problem = to_json(&problem);
+                let problem = problem["problem"].as_str().unwrap_or_default();
+                let args = [("version", version.as_str()), ("problem", problem)];
+                let error = CommandError::new(ErrorCode::EngineNotInstalled, args);
+                return Err(Failure::Command(error));
             }
-            // Somebody has stopped it in the window.
-            _ => return failed(ErrorCode::Cancelled, "stopped"),
+            _ => return Err(Failure::cancelled()),
         }
     }
 }

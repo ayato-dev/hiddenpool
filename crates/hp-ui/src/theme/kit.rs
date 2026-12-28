@@ -4,7 +4,7 @@
 use gpui_kit::component::{Theme, ThemeMode as KitMode};
 use gpui_kit::{Anchor, Hsla, px};
 
-use super::{MONO_FONT, ThemeMode, Tokens, UI_FONT};
+use super::{ThemeMode, Tokens, UI_FONT};
 use crate::metrics;
 
 pub(super) fn mode(mode: ThemeMode) -> KitMode {
@@ -16,7 +16,6 @@ pub(super) fn mode(mode: ThemeMode) -> KitMode {
 
 pub(super) fn project(t: &Tokens, theme: &mut Theme) {
     theme.font_family = UI_FONT.into();
-    theme.mono_font_family = MONO_FONT.into();
     theme.font_size = px(15.);
     theme.mono_font_size = px(14.);
     theme.radius = px(12.);

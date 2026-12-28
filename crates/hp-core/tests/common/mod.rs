@@ -12,7 +12,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
-use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, TestHooks, UpdateSource};
+use hp_core::{
+    AppEnv, Core, CoreDeps, DrawIcon, EngineIndex, SettingsService, TestHooks, UpdateSource,
+};
 use hp_domain::command::{Caller, Command, CommandBus, Envelope, Reply};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::RequestId;
@@ -152,6 +154,18 @@ pub async fn core_in_with_system_proxy(dir: TempDir, read: fn() -> Option<String
     start(dir, env, around).await
 }
 
+/// A core whose open profiles have these icons.
+pub async fn core_with_icons(draw: DrawIcon) -> TestCore {
+    let around = Around {
+        draw_icon: draw,
+        ..Around::default()
+    };
+    let core = start_anew(around).await;
+    put_base(core.dir.path(), &[HOME]);
+    core.computer_is_at(HOME.ip).await;
+    core
+}
+
 /// A core that gets the base of addresses from `source`.
 pub async fn core_with_places(source: &str) -> TestCore {
     let around = Around {
@@ -260,6 +274,8 @@ pub async fn core_with_real_browsers(components: &Path) -> TestCore {
         // A real browser sees the real monitor.
         computer: hp_platform::os::computer,
         are_browsers_unseen: std::env::var_os("HIDDENPOOL_HEADLESS").is_some(),
+        // Grey, as large as the taskbar wants it. A Mac takes any file for an icon until it shows it.
+        draw_icon: |_| Some(vec![128; 96 * 96 * 4]),
         ..Around::default()
     };
     start(dir, env, around).await
@@ -278,6 +294,7 @@ struct Around {
     system_proxy: fn() -> Option<String>,
     keychain: Arc<MemoryKeychain>,
     are_browsers_unseen: bool,
+    draw_icon: DrawIcon,
 }
 
 impl Default for Around {
@@ -299,6 +316,7 @@ impl Default for Around {
             system_proxy: || None,
             keychain: Arc::default(),
             are_browsers_unseen: false,
+            draw_icon: |_| None,
         }
     }
 }
@@ -333,6 +351,7 @@ async fn start(dir: TempDir, env: AppEnv, around: Around) -> TestCore {
     .alone()
     .with_system_proxy(around.system_proxy)
     .with_unseen_browsers(around.are_browsers_unseen)
+    .with_icons(around.draw_icon)
     .with_hooks(around.hooks);
     if let Some(catalogue) = around.catalogue {
         deps = deps.with_catalogue(catalogue.to_string());

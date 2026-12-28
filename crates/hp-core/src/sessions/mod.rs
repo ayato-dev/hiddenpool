@@ -12,6 +12,8 @@ mod needed;
 mod opening;
 mod ready;
 mod sealed;
+#[cfg(windows)]
+mod taskbar;
 mod windows;
 
 use std::collections::HashMap;
@@ -43,7 +45,7 @@ use crate::extensions::ExtensionsService;
 use crate::network::{Entrance, NetworkService, Watch};
 use crate::pages::{Pages, PagesError, Task, Worker};
 use crate::places::Places;
-use crate::profiles::{ProfileFolders, ProfilesService};
+use crate::profiles::{DrawIcon, ProfileFolders, ProfilesService};
 use crate::run_state::{SessionRecord, StateFile};
 use crate::seal::SealService;
 use crate::settings::SettingsService;
@@ -147,6 +149,8 @@ struct Entry {
     new_address: Option<NewAddress>,
     /// It closes only to open again like this.
     next: Option<Wishes>,
+    #[cfg(windows)]
+    worn: Option<taskbar::Worn>,
 }
 
 impl Entry {
@@ -162,6 +166,8 @@ impl Entry {
             route_id: None,
             new_address: None,
             next: None,
+            #[cfg(windows)]
+            worn: None,
         }
     }
 }
@@ -187,6 +193,7 @@ pub(crate) struct Parts {
     pub places: Places,
     pub state: Arc<StateFile>,
     pub events: broadcast::Sender<CoreEvent>,
+    pub draw_icon: DrawIcon,
     /// Browsers work without windows: for tests.
     pub are_unseen: bool,
 }
@@ -201,6 +208,8 @@ struct Inner {
     /// The program ends, and no profile opens any more.
     is_ending: AtomicBool,
     windows: Windows,
+    #[cfg(windows)]
+    buttons: taskbar::Buttons,
 }
 
 /// A cheap handle; clones share one state.
@@ -220,6 +229,8 @@ impl SessionsService {
                 turn: tokio::sync::Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 windows: Windows::default(),
+                #[cfg(windows)]
+                buttons: taskbar::Buttons::default(),
             }),
         }
     }
@@ -545,6 +556,8 @@ impl SessionsService {
                 ..Entry::new(state, wishes.clone())
             };
             self.entries().insert(id, entry);
+            #[cfg(windows)]
+            self.put_into_taskbar(id, process.identity());
             let browser = Browser::found(process, self.inner.windows.clone());
             self.see_to_the_end(id, move |this| async move {
                 let network = &this.inner.parts.network;
@@ -765,6 +778,8 @@ impl SessionsService {
         let parts = &self.inner.parts;
         let revision = parts.profiles.bump();
         let _ = parts.events.send(CoreEvent::ProfilesChanged { revision });
+        #[cfg(windows)]
+        self.inner.buttons.look_again();
     }
 
     fn checks(&self) -> MutexGuard<'_, HashMap<ProfileId, Checking>> {

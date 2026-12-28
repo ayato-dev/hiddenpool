@@ -153,6 +153,8 @@ impl SessionsService {
         });
         let works = async {
             until_open(&browser, refused, patience, wishes).await?;
+        #[cfg(windows)]
+        self.put_into_taskbar(id, browser.identity());
             match speaks {
                 Some(speaks) => until_it_listens(id, speaks, wishes).await,
                 None => Ok(None),

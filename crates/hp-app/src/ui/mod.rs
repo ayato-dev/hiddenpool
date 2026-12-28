@@ -3,6 +3,7 @@
 
 mod actions;
 mod agents;
+pub(crate) mod app_icon;
 mod appearance;
 mod awaited;
 mod card;

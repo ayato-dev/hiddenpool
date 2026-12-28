@@ -178,6 +178,7 @@ impl Core {
             network: network.clone(),
             state,
             events: events.clone(),
+            draw_icon: deps.draw_icon,
             are_unseen: deps.are_browsers_unseen,
         };
         let sessions = SessionsService::new(parts);
@@ -255,6 +256,8 @@ impl Core {
         // Browsers that are still open from the last time come before everything else.
         self.inner.sessions.find_again(still_open);
         self.inner.sessions.follow_browsers();
+        #[cfg(windows)]
+        self.inner.sessions.draw_icons();
         self.inner.sessions.erase_what_is_left();
         self.inner.sessions.seal_what_is_left();
         self.inner.subscriptions.keep_fresh(self.weak());

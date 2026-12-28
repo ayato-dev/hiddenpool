@@ -257,7 +257,7 @@ pub(crate) async fn start_core(
         .add_defaults(default_stages(locale)?)
         .await
         .context("cannot create the first stages")?;
-    let core = Core::start(CoreDeps::new(
+    let deps = CoreDeps::new(
         store,
         clock,
         settings,
@@ -265,8 +265,8 @@ pub(crate) async fn start_core(
         EngineIndex::embedded().context("the list of browsers is damaged")?,
         hp_platform::os::computer,
         Arc::new(SystemKeychain),
-    ))
-    .context("cannot start the core")?;
+    );
+    let core = Core::start(deps.with_icons(ui::app_icon::draw)).context("cannot start the core")?;
     tracing::info!(step = "core", "core started");
 
     // Step 9.

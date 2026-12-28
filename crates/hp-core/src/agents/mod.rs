@@ -54,8 +54,14 @@ struct Inner {
     asks: Asks,
     state: Mutex<(Door, u16)>,
     open: tokio::sync::Mutex<Option<(hp_mcp::Door, u16)>>,
-    /// When a call of an agent has begun or ended the last time.
-    last_call: Mutex<Option<Instant>>,
+    calls: Mutex<Calls>,
+}
+
+/// Those of all agents.
+#[derive(Clone, Copy, Default)]
+struct Calls {
+    at_work: usize,
+    last_end: Option<Instant>,
 }
 
 fn tell(events: &broadcast::Sender<CoreEvent>) {
@@ -102,7 +108,7 @@ impl AgentsService {
                 asks: Asks::default(),
                 state: Mutex::new((Door::Closed, 0)),
                 open: tokio::sync::Mutex::default(),
-                last_call: Mutex::default(),
+                calls: Mutex::default(),
             }),
         }
     }
@@ -182,14 +188,10 @@ impl AgentsService {
 
     /// Whether an agent is in the middle of something, though no browser may be open.
     pub fn are_at_work(&self) -> bool {
-        let last_call = *lock(&self.inner.last_call);
-        let is_near = last_call.is_some_and(|last| last.elapsed() < THINKS_FOR);
         let is_open = matches!(self.state().0, Door::Open { .. });
-        is_open && (is_near || !self.inner.asks.open().is_empty())
-    }
-
-    fn note_call(&self) {
-        *lock(&self.inner.last_call) = Some(Instant::now());
+        let Calls { at_work, last_end } = *lock(&self.inner.calls);
+        let thinks = last_end.is_some_and(|end| end.elapsed() < THINKS_FOR);
+        is_open && (at_work > 0 || thinks || !self.inner.asks.open().is_empty())
     }
 
     pub async fn list(&self) -> Result<AgentListOutput, CoreError> {
@@ -458,7 +460,10 @@ impl Call {
 impl Drop for Call {
     fn drop(&mut self) {
         let service = self.service.clone();
-        service.note_call();
+        let mut calls = lock(&service.inner.calls);
+        calls.at_work -= 1;
+        calls.last_end = Some(Instant::now());
+        drop(calls);
         let entry = JournalEntry {
             id: 0,
             at: self.at,
@@ -583,7 +588,6 @@ impl Host for AgentsService {
     ) -> Result<Value, Refusal> {
         let agent = self.agent(guest).await?;
         let core = self.core().ok_or_else(|| refused(STOPPED))?;
-        self.note_call();
         // The same call may come again with its parameters in another order.
         params.sort_all_objects();
         let mut call = Call {
@@ -599,6 +603,7 @@ impl Host for AgentsService {
             consent: None,
             error: Some(ErrorCode::Cancelled),
         };
+        lock(&self.inner.calls).at_work += 1;
         match Command::from_json(name.as_str(), params, &Caller::System) {
             Ok(mut command) => {
                 core.settle(&mut command).await;

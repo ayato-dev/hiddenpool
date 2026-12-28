@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::{Cursor, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use hp_domain::extension::{Description, Family, PackageProblem};
+use hp_domain::extension::{Description, Family, PackageProblem, compare_versions};
 use uuid::Uuid;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -28,9 +28,12 @@ const SIGNATURES: &str = "META-INF/";
 pub struct Asked {
     pub family: Option<Family>,
     pub browser_id: Option<String>,
+    pub version: Option<String>,
     /// The hash of the package was known before it came, from the store or from the list of ready
     /// extensions, and it fits.
     pub is_vouched_for: bool,
+    /// The Chrome Web Store sends it, and signs whatever it sends.
+    pub is_signed_by_store: bool,
     /// For a package of Chromium that brings no key of its own.
     pub key: Option<Vec<u8>>,
 }
@@ -62,6 +65,10 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
         Files::Folder(_) => &[],
     };
     let crx = Crx::open(bytes).transpose()?;
+    let is_from_store = crx.as_ref().is_some_and(|crx| crx.is_from_store);
+    if asked.is_signed_by_store && !is_from_store {
+        return Err(PackageProblem::Signature);
+    }
     let entries = match (files, &crx) {
         (Files::Folder(folder), _) => archive::read_folder(folder)?,
         (_, Some(crx)) => archive::unzip(crx.zip)?,
@@ -117,11 +124,11 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
             description
         }
     };
-    if asked
-        .browser_id
-        .as_ref()
-        .is_some_and(|asked| *asked != description.browser_id)
-    {
+    let is_it = |id: &String| *id == description.browser_id;
+    let is_so_new = |version: &String| compare_versions(version, &description.version).is_eq();
+    let fits =
+        asked.browser_id.as_ref().is_none_or(is_it) && asked.version.as_ref().is_none_or(is_so_new);
+    if !fits {
         return Err(PackageProblem::AnotherOne);
     }
     let icon = icon.and_then(|(kind, content)| {
@@ -135,7 +142,7 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
         description,
         size,
         icon,
-        is_from_store: crx.is_some_and(|crx| crx.is_from_store),
+        is_from_store,
     })
 }
 
@@ -242,10 +249,25 @@ mod tests {
 
         let another = Asked {
             browser_id: Some("a".repeat(32)),
+            ..asked.clone()
+        };
+        let newer = Asked {
+            version: Some("1.1".to_owned()),
+            ..asked.clone()
+        };
+        // Only the author has signed it.
+        let of_the_store = Asked {
+            is_signed_by_store: true,
             ..asked
         };
-        let (_folder, refused) = made(&Files::Package(crx), &another);
-        assert_eq!(refused.unwrap_err(), PackageProblem::AnotherOne);
+        for (asked, problem) in [
+            (another, PackageProblem::AnotherOne),
+            (newer, PackageProblem::AnotherOne),
+            (of_the_store, PackageProblem::Signature),
+        ] {
+            let (_folder, refused) = made(&Files::Package(crx.clone()), &asked);
+            assert_eq!(refused.unwrap_err(), problem);
+        }
     }
 
     #[test]

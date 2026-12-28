@@ -224,6 +224,7 @@ impl ExtensionsService {
                 let asked = Asked {
                     family: Some(Family::Chromium),
                     browser_id: Some(browser_id),
+                    is_signed_by_store: true,
                     ..Asked::default()
                 };
                 let package = self.package(&address, None).await?;
@@ -261,9 +262,6 @@ impl ExtensionsService {
         // A file from the store is as good as the store itself.
         let origin = if prepared.is_from_store {
             Origin::ChromeStore
-        } else if origin == Origin::ChromeStore {
-            self.throw_away(folder);
-            return Err(PackageProblem::Signature.into());
         } else {
             origin
         };
@@ -592,18 +590,20 @@ impl ExtensionsService {
     }
 
     async fn bring(&self, known: &Stored, newer: &Next) -> Result<Version, PackageProblem> {
-        let (package, key) = match newer {
+        let (package, version, key) = match newer {
             Next::InStore(newer) => {
                 let package = self.package(&newer.address, Some(&newer.sha256));
-                (package.await?, None)
+                (package.await?, Some(newer.version.clone()), None)
             }
-            Next::Released(package) => (self.released(package).await?, package.key()),
+            Next::Released(package) => (self.released(package).await?, None, package.key()),
         };
         let told = &known.card.description;
         let asked = Asked {
             family: Some(told.family),
             browser_id: Some(told.browser_id.clone()),
+            version,
             is_vouched_for: true,
+            is_signed_by_store: known.card.origin == Origin::ChromeStore,
             key,
         };
         let (folder, prepared) = self.prepare(Files::Package(package), asked).await?;

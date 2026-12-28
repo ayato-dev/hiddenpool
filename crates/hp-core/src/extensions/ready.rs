@@ -95,6 +95,7 @@ impl ExtensionsService {
                     browser_id: Some(package.browser_id.clone()),
                     is_vouched_for: true,
                     key: package.key(),
+                    ..Asked::default()
                 };
                 let files = Files::Package(self.released(package).await?);
                 let prepared = self.prepare(files, asked).await?;

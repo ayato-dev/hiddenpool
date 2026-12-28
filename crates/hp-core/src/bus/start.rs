@@ -79,7 +79,7 @@ impl Core {
     pub fn start(deps: CoreDeps) -> Result<Self, CoreError> {
         tokio::runtime::Handle::try_current().map_err(|_| CoreError::NoRuntime)?;
         let events = Events::new();
-        let registry = OperationRegistry::spawn(events.clone(), Arc::clone(&deps.clock))?;
+        let registry = OperationRegistry::new(events.clone(), Arc::clone(&deps.clock));
         let folders = ProfileFolders::new(deps.env.roots.profiles.clone());
         let state = Arc::new(StateFile::open(&deps.env.roots.data));
         let instance = instance_id(&current_user_id()?, &deps.env.roots.data);

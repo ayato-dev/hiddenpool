@@ -3,7 +3,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::command::OperationOutcome;
 use crate::id::OperationId;
 use crate::route::RouteCard;
 
@@ -33,20 +32,9 @@ pub struct OperationProgress {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub enum OperationEvent {
-    Started {
-        op_id: OperationId,
-    },
-    Progress(OperationProgress),
-    Finished {
-        op_id: OperationId,
-        outcome: OperationOutcome,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum CoreEvent {
-    Operation(OperationEvent),
+    /// Something long went on.
+    Operation(OperationProgress),
     SettingsChanged {
         revision: u64,
     },

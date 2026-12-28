@@ -108,9 +108,7 @@ impl Core {
         let (op_id, _token) = self
             .inner
             .registry
-            .start(CommandName::AppQuit.as_str(), caller)
-            .await
-            .map_err(|e| command_error(&e))?;
+            .start(CommandName::AppQuit.as_str(), caller);
         *running = Some(op_id);
         let (core, is_by_system) = (self.clone(), *caller == Caller::System);
         tokio::spawn(async move { core.shut_down(op_id, is_by_system).await });
@@ -121,22 +119,22 @@ impl Core {
     }
 
     /// Refuses while a browser is open or something is done with the data of a profile.
-    pub(super) async fn make_sure_idle(&self) -> Result<(), CoreError> {
+    pub(super) fn make_sure_idle(&self) -> Result<(), CoreError> {
         if let Some(open) = self.open_browser() {
             return Err(CoreError::ProfileRunning(open));
         }
-        if self.inner.registry.is_busy().await {
+        if self.inner.registry.is_busy() {
             return Err(CoreError::AtWork);
         }
         Ok(())
     }
 
     /// Who would lose something if the program ended now.
-    pub(super) async fn needed_by(&self) -> Option<NeededBy> {
+    pub(super) fn needed_by(&self) -> Option<NeededBy> {
         if self.open_browser().is_some() {
             return Some(NeededBy::Browsers);
         }
-        if self.inner.registry.is_busy().await {
+        if self.inner.registry.is_busy() {
             return Some(NeededBy::Work);
         }
         let are_at_work = self.inner.agents.are_at_work();
@@ -167,7 +165,7 @@ impl Core {
             fraction: Some(fraction),
             detail: ProgressDetail::None,
         };
-        self.inner.registry.progress(report(0.0)).await;
+        self.inner.registry.progress(report(0.0));
         self.inner.shutdown.begin().await;
         self.inner.agents.wind_up().await;
         self.inner.registry.wind_up(op_id).await;
@@ -190,11 +188,11 @@ impl Core {
             Ok(()) => OperationOutcome::Succeeded(json!({})),
             Err(e) => OperationOutcome::Failed(command_error(&CoreError::from(e))),
         };
-        self.inner.registry.progress(report(1.0)).await;
+        self.inner.registry.progress(report(1.0));
         // The signal goes before the outcome so that whoever waits for the exit can start
         // closing connections while the caller of `app_quit --wait` still gets its answer.
         self.inner.shutdown.trigger();
-        self.inner.registry.finish(op_id, outcome).await;
+        self.inner.registry.finish(op_id, outcome);
     }
 }
 

@@ -353,9 +353,9 @@ impl UpdatesService {
 
     /// Brings the version that was found. `needed_by` tells who needs this program now, and `end`
     /// ends it with what follows.
-    pub fn install<F: Future<Output = Option<NeededBy>> + Send + 'static>(
+    pub fn install(
         &self,
-        needed_by: impl Fn() -> F + Send + Sync + 'static,
+        needed_by: impl Fn() -> Option<NeededBy> + Send + Sync + 'static,
         end: impl FnOnce(AfterQuit) + Send + 'static,
     ) {
         let Some(found) = lock(&self.0.found).clone() else {
@@ -491,18 +491,15 @@ impl UpdatesService {
 }
 
 /// Waits until nobody needs this program, and copies the data then. `tell` hears who needs it.
-async fn until_its_turn<N, C>(
-    needed_by: impl Fn() -> N,
+async fn until_its_turn<C: Future<Output = ()>>(
+    needed_by: impl Fn() -> Option<NeededBy>,
     tell: impl Fn(Option<NeededBy>),
     copy: impl Fn() -> C,
-) where
-    N: Future<Output = Option<NeededBy>>,
-    C: Future<Output = ()>,
-{
+) {
     let mut since = Instant::now();
     let (mut told, mut is_copied) = (None, false);
     loop {
-        let needed_by = needed_by().await;
+        let needed_by = needed_by();
         if needed_by == Some(NeededBy::Browsers) {
             since = Instant::now();
         }
@@ -589,7 +586,7 @@ mod tests {
     /// How long a version waits, and how often the data are copied for it.
     async fn waited(needed_by: impl Fn(Duration) -> Option<NeededBy>) -> (Duration, usize) {
         let (since, copies) = (Instant::now(), Cell::new(0));
-        let needed_by = || std::future::ready(needed_by(since.elapsed()));
+        let needed_by = || needed_by(since.elapsed());
         let copy = || async {
             sleep(Duration::from_secs(5)).await;
             copies.set(copies.get() + 1);

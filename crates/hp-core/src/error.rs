@@ -20,8 +20,6 @@ use crate::transfer::TransferProblem;
 pub enum CoreError {
     #[error("the core needs a running tokio runtime")]
     NoRuntime,
-    #[error("the operation registry has stopped")]
-    RegistryGone,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]

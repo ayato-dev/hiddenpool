@@ -376,13 +376,11 @@ async fn a_portable_copy_gets_its_files() {
     author.publish("99.0.0", &package, &author.keys);
     ask(&core, "update_check", json!({})).await;
     // Profiles are on their way into a file.
-    let (export, _) = core.registry().start("test", &Caller::Ui).await.unwrap();
+    let (export, _) = core.registry().start("test", &Caller::Ui);
     ask(&core, "update_install", json!({})).await;
     until(&core, "waiting").await;
     assert!(!core.shutdown_signal().is_triggered());
-    core.registry()
-        .finish(export, OperationOutcome::Cancelled)
-        .await;
+    core.registry().finish(export, OperationOutcome::Cancelled);
     let Some(AfterQuit::Update {
         version: NewVersion::Files(folder),
         starts: true,

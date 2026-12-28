@@ -472,19 +472,21 @@ async fn no_file_of_the_database_has_the_key_of_a_profile_that_is_sealed_again()
     seal(&store, id).await;
     let seals = store.seals();
 
-    for has_changed in [true, false] {
+    for end in ["sealed", "stays sealed", "has no password any more"] {
         seals.opens(id, Some(Arc::clone(&vault))).await.unwrap();
         let key = key_left_in(dir.path());
         assert!(has_key(dir.path(), &key));
-        if has_changed {
-            seals.sealed(id, WRITTEN).await.unwrap();
-        } else {
-            seals.stays_sealed(id).await.unwrap();
-        }
+        let ended = match end {
+            "sealed" => seals.sealed(id, WRITTEN).await,
+            "stays sealed" => seals.stays_sealed(id).await,
+            _ => seals.take_key(id).await,
+        };
+        ended.unwrap();
         rename(&store, id).await;
-        assert!(!has_key(dir.path(), &key), "{has_changed}");
+        assert!(!has_key(dir.path(), &key), "{end}");
     }
 
+    seal(&store, id).await;
     seals.opens(id, Some(vault)).await.unwrap();
     let key = key_left_in(dir.path());
     // The program ends before the journal is empty.

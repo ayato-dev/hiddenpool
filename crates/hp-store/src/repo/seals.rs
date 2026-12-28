@@ -719,7 +719,7 @@ impl SealsRepo {
             })
             .await?;
         self.lock(id);
-        Ok(())
+        self.store.wipe_journal().await
     }
 }
 

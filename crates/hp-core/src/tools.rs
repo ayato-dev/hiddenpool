@@ -80,23 +80,28 @@ impl ToolsService {
         }
     }
 
-    /// Waits until the program is here. Asks for it first when nobody has.
+    /// Waits until the program is here, in the version of the list or in one before it. Asks for it
+    /// first when nobody has.
     pub async fn ready(&self, program: Option<EngineId>) -> Result<(), LaunchProblem> {
         let Some(program) = program else {
             return Ok(());
         };
-        let mut asked = false;
+        let (mut asked, mut has_looked) = (false, false);
         let mut last = (EngineState::Available, Instant::now());
         loop {
-            if self.is_here(&program).await {
-                return Ok(());
-            }
             let list = self.list().await;
             let tool = list.iter().find(|t| t.engine == program && t.recommended);
             let tool = tool.ok_or(LaunchProblem::Internal)?;
             if tool.state != last.0 {
                 last = (tool.state, Instant::now());
             }
+            // Reads whole programs, so once is enough: only the new one can come while this waits.
+            let is_here = tool.state == EngineState::Installed
+                || !has_looked && self.fit(&program).await.is_some();
+            if is_here {
+                return Ok(());
+            }
+            has_looked = true;
             match tool.state {
                 state if state.is_busy() && last.1.elapsed() < PATIENCE => {}
                 EngineState::Failed(reason) if asked => {
@@ -115,53 +120,40 @@ impl ToolsService {
         }
     }
 
-    /// In any version, whatever is happening to it now.
-    async fn is_here(&self, program: &EngineId) -> bool {
-        let (packages, program) = (self.packages.clone(), program.clone());
-        let look = move || {
-            let mut tools = packages.list().into_iter();
-            tools
-                .any(|tool| tool.engine == program && packages.is_in_place(&program, &tool.version))
-        };
-        tokio::task::spawn_blocking(look).await.unwrap_or_default()
-    }
-
     /// The program itself, if it is what was installed. Any other is brought anew, but it is
     /// [`Self::ready`] that waits for it: the download may need the way that asks here. Until the
     /// version of the list is here, the one before it does its work.
     pub async fn path(&self, program: EngineId) -> Result<PathBuf, LaunchProblem> {
         let new = self.packages.index().recommended(&program);
         let new = &new.ok_or(LaunchProblem::Internal)?.version;
-        if let Some(path) = self.trusted(&program, new).await? {
-            return Ok(path);
+        let found = self.fit(&program).await;
+        if found.as_ref().is_none_or(|(version, _)| version != new) {
+            self.begin(&program, new);
         }
-        self.begin(&program, new);
-        let mut old = self.list().await;
-        old.retain(|tool| tool.engine == program && tool.version != *new);
-        let newest = |a: &EngineVersion, b: &EngineVersion| {
-            compare_versions(a.version.as_str(), b.version.as_str())
-        };
-        let found = match old.into_iter().max_by(newest) {
-            Some(old) => self.trusted(&program, &old.version).await?,
-            None => None,
-        };
         let reason = InstallProblem::Damaged;
-        found.ok_or(LaunchProblem::NoProgram { reason })
+        let (_, path) = found.ok_or(LaunchProblem::NoProgram { reason })?;
+        Ok(path)
     }
 
-    async fn trusted(
-        &self,
-        program: &EngineId,
-        version: &VersionId,
-    ) -> Result<Option<PathBuf>, LaunchProblem> {
-        let packages = self.packages.clone();
-        let (program, version) = (program.clone(), version.clone());
-        let look = move || packages.trusted_executable(&program, &version);
-        let found = tokio::task::spawn_blocking(look).await;
-        let found = found.map_err(|_| LaunchProblem::Internal)?;
-        Ok(found
-            .inspect_err(|error| tracing::error!(%error, "a program is not fit for use"))
-            .ok())
+    /// The version of the list, or the newest one before it, whichever is what was installed.
+    async fn fit(&self, program: &EngineId) -> Option<(VersionId, PathBuf)> {
+        let (packages, program) = (self.packages.clone(), program.clone());
+        let look = move || {
+            let mut tools = packages.list();
+            tools.retain(|tool| tool.engine == program);
+            tools.sort_by(|a, b| {
+                let newest = compare_versions(b.version.as_str(), a.version.as_str());
+                b.recommended.cmp(&a.recommended).then(newest)
+            });
+            tools.into_iter().find_map(|tool| {
+                let path = packages.trusted_executable(&program, &tool.version);
+                let path = path.inspect_err(|error| {
+                    tracing::error!(%error, "a program is not fit for use");
+                });
+                Some((tool.version, path.ok()?))
+            })
+        };
+        tokio::task::spawn_blocking(look).await.ok().flatten()
     }
 
     fn begin(&self, program: &EngineId, version: &VersionId) {
@@ -226,6 +218,9 @@ mod tests {
         };
         assert_eq!(tools.path(PROGRAM).await, Err(damaged));
         assert_ne!(state(&tools).await, EngineState::Installed);
+        // Whoever asks again waits for the new one, though this one is as long as it was.
+        let ready = tokio::time::timeout(2 * LOOK_EVERY, tools.ready(Some(PROGRAM)));
+        assert_ne!(ready.await, Ok(Ok(())));
     }
 
     #[tokio::test]

@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::identity::{
-    DeviceKind, Geolocation, Gpu, Identity, Machine, Monitor, OsFamily, PhoneView, ScreenSize,
-    WebRtc, user_agent,
+    DeviceKind, Geolocation, Gpu, Identity, IdentitySeed, Machine, Monitor, OsFamily, PhoneView,
+    ScreenSize, WebRtc, user_agent,
 };
 use hp_domain::profile::{EngineId, LaunchOptions, Startup, WindowSize};
 use hp_domain::route::Point;
@@ -89,6 +89,8 @@ pub struct Launch<'a> {
     pub is_unseen: bool,
     /// Folders of extensions, for the browsers that have to be told.
     pub extensions: &'a [PathBuf],
+    /// What the seed draws for a purpose, out of so many.
+    pub chance: fn(&IdentitySeed, &str, usize) -> usize,
 }
 
 impl Launch<'_> {
@@ -222,6 +224,14 @@ impl Launch<'_> {
         }
     }
 
+    /// How exact that place is, in metres: as computers find it by the networks around them.
+    fn accuracy(&self) -> u16 {
+        /// From 30 to 150.
+        const CHOICES: usize = 121;
+        let drawn = (self.chance)(&self.identity.seed, "accuracy", CHOICES);
+        30 + u16::try_from(drawn).unwrap_or_default()
+    }
+
     /// Writes the files of the browser and tells how to start it. The browser must not run.
     /// Works with the disk.
     pub fn prepare(&self) -> std::io::Result<SpawnSpec> {
@@ -281,7 +291,7 @@ fn is_unwanted(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::{Device, Geo, IdentitySeed, Os};
+    use hp_domain::identity::{Device, Geo, Os};
 
     use super::*;
 
@@ -343,6 +353,7 @@ mod tests {
             hands: Hands::Person,
             is_unseen: false,
             extensions: &[],
+            chance: |_, _, count| count / 2,
         }
     }
 

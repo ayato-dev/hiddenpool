@@ -27,8 +27,6 @@ const ALLOWED_PLACES: [&str; 2] = [
 ];
 /// Single sites that see the address of this computer in a call.
 const SHOWN_TO: [&str; 2] = ["webrtc.ip_handling_url", "webrtc.local_ips_allowed_urls"];
-/// How exact a phone or a laptop without satellites is, in metres.
-const ABOUT: u32 = 1200;
 const LABEL_LENGTH: usize = 64;
 /// The screen here may answer to fingers, and that of another computer does not. A pointer as fine
 /// as that of a mouse is a 4.
@@ -192,7 +190,8 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     if let Some(point) = launch.point().or(exit) {
         let (latitude, longitude) = point.degrees();
         add(format!(
-            "--fingerprint-geolocation={latitude:.6},{longitude:.6},{ABOUT}"
+            "--fingerprint-geolocation={latitude:.6},{longitude:.6},{}",
+            launch.accuracy()
         ));
     }
     let network = launch.network;
@@ -339,7 +338,7 @@ mod tests {
             "--fingerprint-device-memory=4",
             "--force-device-scale-factor=1.25",
             #[cfg(not(target_os = "macos"))]
-            "--fingerprint-geolocation=52.520000,-13.400000,1200",
+            "--fingerprint-geolocation=52.520000,-13.400000,90",
             // The proxy carries datagrams, but the person does not want them.
             "--fingerprint-webrtc-udp=block",
             // The screen is not the monitor: the window has to fit it.

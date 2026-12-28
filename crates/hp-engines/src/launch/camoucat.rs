@@ -18,8 +18,6 @@ const PIECE: usize = 2047;
 const BLOCK: u8 = 2;
 /// The browser asks the person.
 const ASK: u8 = 0;
-/// How exact a laptop without satellites is, in metres.
-const ABOUT: f64 = 1200.;
 /// The processor a page finds when it looks at how the browser counts.
 const INTEL: u8 = 1;
 const ARM: u8 = 3;
@@ -121,7 +119,7 @@ fn config(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> Map<String, Valu
         let (latitude, longitude) = point.degrees();
         set("geolocation:latitude", json!(latitude));
         set("geolocation:longitude", json!(longitude));
-        set("geolocation:accuracy", json!(ABOUT));
+        set("geolocation:accuracy", json!(f64::from(launch.accuracy())));
     }
     if let Some(geo) = &launch.identity.geo {
         let main = geo.languages.first().map_or("", String::as_str);
@@ -491,6 +489,7 @@ mod tests {
         };
         assert_eq!(config["screen.availHeight"], free);
         assert_eq!(config["geolocation:latitude"], 52.52);
+        assert_eq!(config["geolocation:accuracy"], 90.);
         assert_eq!(
             prefs(&identity, launch.point().is_some())["permissions.default.geo"],
             ASK

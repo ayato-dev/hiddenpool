@@ -588,7 +588,11 @@ async fn an_iphone_is_one_in_every_corner() {
         // Without a graphics card a browser has no WebGL.
         let card = serde_json::json!(["Apple Inc.", "Apple GPU"]);
         let has_none = std::env::var_os("HIDDENPOOL_NO_CARD").is_some() && told["card"].is_null();
-        assert!(has_none || told["card"] == card, "{corner}: {}", told["card"]);
+        assert!(
+            has_none || told["card"] == card,
+            "{corner}: {}",
+            told["card"]
+        );
         let headers = told["headers"].as_str().unwrap().to_lowercase();
         assert!(!headers.contains("sec-ch-ua"), "{corner}: {headers}");
         assert!(headers.contains("iphone"), "{corner}: {headers}");

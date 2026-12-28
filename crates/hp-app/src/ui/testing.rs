@@ -365,15 +365,24 @@ impl Page {
 
     pub fn quit(mut self) -> Left {
         self.window.update(|_, cx| super::quit(cx));
-        self.settle();
-        self.left()
+        self.ended()
     }
 
     /// The core ends the program by itself, as for an update.
-    pub fn end_by_the_core(mut self) -> Left {
+    pub fn end_by_the_core(self) -> Left {
         let quits = hp_core::quit(&*self.core, &self.shutdown, Caller::System);
         self.runtime.block_on(quits);
-        self.settle();
+        self.ended()
+    }
+
+    /// The last work of the core may take longer than everything else is quiet.
+    fn ended(mut self) -> Left {
+        let since = Instant::now();
+        while !self.shutdown.is_triggered() {
+            let is_soon = since.elapsed() < Duration::from_secs(30);
+            assert!(is_soon, "the program does not end");
+            self.settle();
+        }
         self.left()
     }
 

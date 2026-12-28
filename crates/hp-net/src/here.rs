@@ -18,7 +18,7 @@ use hp_platform::net::own_address;
 use crate::dial::{Dialer, System, prepared};
 use crate::names::Names;
 
-/// How long an answer of Windows about our address is good for.
+/// How long an answer of the system about our address is good for.
 const FRESH: Duration = Duration::from_millis(200);
 
 /// Any address of the internet will do: nothing is sent there.
@@ -44,7 +44,7 @@ enum Seen {
 }
 
 impl Here {
-    /// Sends nothing: Windows only tells where it would send from.
+    /// Sends nothing: the system only tells where it would send from.
     pub fn now() -> Self {
         let six = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
         let (four, six) = (own_address(SOMEWHERE), own_address((six, 53).into()));

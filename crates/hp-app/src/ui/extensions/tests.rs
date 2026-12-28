@@ -294,6 +294,21 @@ fn what_is_given_while_something_is_added_is_not_lost(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_refusal_is_told_when_the_window_is_closed(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.go_to(Section::Extensions);
+    page.click("add-extension");
+    page.write("nothing");
+    page.key("enter");
+    page.press("escape");
+    assert_eq!((page.library(), page.toasts()), (0, 1));
+    // While the window is open, the refusal stands in it.
+    page.click("add-extension");
+    page.press("enter");
+    assert_eq!(page.toasts(), 1);
+}
+
+#[gpui_kit::test]
 fn a_set_is_made_once(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     page.go_to(Section::Extensions);

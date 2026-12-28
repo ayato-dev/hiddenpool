@@ -23,6 +23,7 @@ use hp_ui::components::menu::MenuButton;
 use hp_ui::{Icon, metrics};
 
 use super::{Added, read_text};
+use crate::ui::card::Refused;
 use crate::ui::files::{self, Wanted};
 use crate::ui::profiles::chosen;
 use crate::ui::proxies::{entries, words};
@@ -55,6 +56,7 @@ pub struct List {
 }
 
 impl EventEmitter<Added> for List {}
+impl EventEmitter<Refused> for List {}
 
 impl List {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -149,6 +151,9 @@ impl List {
                     cx.emit(Added::Proxies(added));
                 } else {
                     this.problem.clone_from(&problem);
+                    if let Some(problem) = problem.clone() {
+                        cx.emit(Refused(problem));
+                    }
                 }
                 this.add_files(window, cx);
                 cx.notify();
@@ -232,11 +237,18 @@ impl List {
                     proxies.update(cx, |proxies, cx| proxies.learn_subscription(card, cx));
                     cx.emit(Added::Subscription);
                 }
-                Err(error) => this.problem = Some(window::explain(&error, cx)),
+                Err(error) => this.refuse(&error, cx),
             }
             this.add_files(window, cx);
         });
         cx.notify();
+    }
+
+    /// Tells of it here, and to whoever has closed the window.
+    fn refuse(&mut self, error: &CommandError, cx: &mut Context<Self>) {
+        let problem = window::explain(error, cx);
+        self.problem = Some(problem.clone());
+        cx.emit(Refused(problem));
     }
 
     fn new_ones(&self) -> usize {
@@ -274,7 +286,7 @@ impl List {
                     let added = done.lines.iter().filter_map(added);
                     cx.emit(Added::Proxies(added.collect()));
                 }
-                Err(error) => this.problem = Some(window::explain(&error, cx)),
+                Err(error) => this.refuse(&error, cx),
             }
             this.add_files(window, cx);
         });

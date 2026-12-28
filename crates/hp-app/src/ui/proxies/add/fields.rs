@@ -24,6 +24,7 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::draft::{Draft, Group, Kind, Reason, Shield, Slot, Transport};
 use super::read_text;
+use crate::ui::card::Refused;
 use crate::ui::files::{self, Wanted};
 use crate::ui::profiles::{chosen, explain_text};
 use crate::ui::proxies::{entries, words};
@@ -49,6 +50,7 @@ pub struct Fields {
 }
 
 impl EventEmitter<Filled> for Fields {}
+impl EventEmitter<Refused> for Fields {}
 
 impl Fields {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -389,7 +391,9 @@ impl Fields {
                 }
                 // Nothing but the name may be refused after all that was looked at here.
                 Err(error) => {
-                    this.problem = Some((Slot::Name, window::explain(&error, cx)));
+                    let problem = window::explain(&error, cx);
+                    this.problem = Some((Slot::Name, problem.clone()));
+                    cx.emit(Refused(problem));
                 }
             }
         });

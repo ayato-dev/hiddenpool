@@ -24,7 +24,7 @@ use hp_ui::components::Callback;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::metrics;
 
-use super::create::{Create, Ended};
+use super::create::{Create, Created};
 use super::details::{Details, Page};
 use super::opening::{self, Press};
 use super::rows::{Rows, Tab};
@@ -40,7 +40,7 @@ use crate::ui::list_page::ChoosesRows;
 use crate::ui::proxies::{self, pick};
 use crate::ui::selection::Selection;
 use crate::ui::transfer;
-use crate::ui::{Ui, engines, exchange, i18n};
+use crate::ui::{Ui, engines, i18n};
 
 /// The search waits this long for the next letter.
 const TYPING: Duration = Duration::from_millis(120);
@@ -208,22 +208,12 @@ impl ProfilesScreen {
                     });
                 }
             }),
-            cx.subscribe_in(&create, window, |this, create, event, window, cx| {
-                // The person may have gone on to another window meanwhile.
-                let is_open = matches!(this.opened, Some(Opened::Create));
-                let cards = match event {
-                    Ended::Created(cards) => cards,
-                    Ended::Refused(error) if is_open => {
-                        return create.update(cx, |create, cx| create.refuse(error, cx));
-                    }
-                    Ended::Refused(error) => {
-                        let error = error.clone();
-                        return cx.defer(move |cx| exchange::refuse(&error, cx));
-                    }
-                };
+            Self::hears_refusals(&create, |open| matches!(open, Opened::Create), cx),
+            cx.subscribe_in(&create, window, |this, _, Created(cards), window, cx| {
                 let Some(first) = cards.first() else { return };
                 this.awaited = Some(first.id);
-                if is_open {
+                // The person may have gone on to another window meanwhile.
+                if matches!(this.opened, Some(Opened::Create)) {
                     // Ready for the next `Ctrl+N` or for a start with the keyboard.
                     this.close_card(window, cx);
                     this.selection.put_cursor(first.id);

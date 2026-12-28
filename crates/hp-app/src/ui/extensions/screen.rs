@@ -102,6 +102,7 @@ impl ExtensionsScreen {
                     _ => this.close_card(window, cx),
                 }
             }),
+            Self::hears_refusals(&add, |open| matches!(open, Opened::Add), cx),
             cx.observe_in(&settings, window, |this, _, window, cx| {
                 // The language may have changed, and the field keeps its own copy of the text.
                 let placeholder = i18n::text("proxies.search", cx);

@@ -187,6 +187,7 @@ impl ProxiesScreen {
                 let text = i18n::text_counted("proxies.added", new.len(), cx);
                 toast::show(ToastKind::Info, text, None, window, cx);
             }),
+            Self::hears_refusals(&add, |open| matches!(open, Opened::Add), cx),
             cx.observe_in(&settings, window, |this, _, window, cx| {
                 let locale = i18n::locale(cx);
                 if std::mem::replace(&mut this.locale, locale) == locale {

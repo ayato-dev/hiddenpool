@@ -42,6 +42,7 @@ use super::{
     ENGINES, device, engine_logo, engine_name, entries, explain_text, figure, label_color,
     password, picture, presets,
 };
+use crate::ui::card::Refused;
 use crate::ui::choose::Foot;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
@@ -91,11 +92,7 @@ struct BuildPage {
     _done: Subscription,
 }
 
-/// What has come of a press on the button.
-pub enum Ended {
-    Created(Vec<ProfileCard>),
-    Refused(CommandError),
-}
+pub struct Created(pub Vec<ProfileCard>);
 
 #[allow(
     clippy::struct_excessive_bools,
@@ -142,7 +139,8 @@ pub struct Create {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<Ended> for Create {}
+impl EventEmitter<Created> for Create {}
+impl EventEmitter<Refused> for Create {}
 
 impl Create {
     pub fn new(close: Callback, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -375,9 +373,9 @@ impl Create {
                         store.keep_nothing();
                         store.learn(profiles.clone(), cx);
                     });
-                    cx.emit(Ended::Created(profiles));
+                    cx.emit(Created(profiles));
                 }
-                Err(error) => cx.emit(Ended::Refused(error)),
+                Err(error) => this.refuse(&error, cx),
             }
         });
     }
@@ -395,7 +393,7 @@ impl Create {
     }
 
     /// The same with what the core did not like.
-    pub fn refuse(&mut self, error: &CommandError, cx: &mut Context<Self>) {
+    fn refuse(&mut self, error: &CommandError, cx: &mut Context<Self>) {
         let reason = error.message.args.get("reason");
         let is_password = reason.is_some_and(|reason| reason.starts_with("password_"));
         let field = match error.code {
@@ -403,7 +401,9 @@ impl Create {
             ErrorCode::RouteNotFound => Field::Proxy,
             _ => Field::Name,
         };
-        self.blame((field, window::explain(error, cx)), cx);
+        let problem = window::explain(error, cx);
+        self.blame((field, problem.clone()), cx);
+        cx.emit(Refused(problem));
     }
 
     /// Empties the draft. The browser and the device stay, though not one nobody has finished: the
@@ -1138,7 +1138,7 @@ mod tests {
         page.press("home");
         page.press("enter");
         page.window
-            .update(|_, cx| create.update(cx, |_, cx| cx.emit(Ended::Created(vec![card]))));
+            .update(|_, cx| create.update(cx, |_, cx| cx.emit(Created(vec![card]))));
         page.settle();
         assert!(page.window.debug_bounds("profile-press").is_some());
     }

@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, FocusHandle, Pixels, SharedString, Stateful, Window, div,
-    linear_color_stop, linear_gradient, px,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Pixels, SharedString,
+    Stateful, Subscription, Window, div, linear_color_stop, linear_gradient, px,
 };
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::TextField;
@@ -17,7 +17,11 @@ pub use hp_ui::components::words;
 use hp_ui::components::{Callback, spoken};
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::i18n;
+use super::{i18n, window};
+
+/// Something a window has asked for was refused, and why. The window tells it itself.
+#[derive(Clone)]
+pub struct Refused(pub SharedString);
 
 /// A page that opens windows over its list.
 pub trait OpensCards: Sized + 'static {
@@ -31,6 +35,20 @@ pub trait OpensCards: Sized + 'static {
         *opened = None;
         window.focus(list, cx);
         cx.notify();
+    }
+
+    /// Tells what this window is refused while it is closed: nobody would see it there.
+    fn hears_refusals<W: EventEmitter<Refused>>(
+        window: &Entity<W>,
+        is_it: fn(&Self::Card) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe(window, move |this, _, Refused(problem), cx| {
+            if this.opened().0.as_ref().is_none_or(|open| !is_it(open)) {
+                let problem = problem.clone();
+                cx.defer(move |cx| window::tell_error(&problem, cx));
+            }
+        })
     }
 
     /// What the cross of an open window does.

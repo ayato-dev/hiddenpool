@@ -22,7 +22,8 @@ use hp_ui::components::dialog;
 use hp_ui::components::tile::Tile;
 use hp_ui::{Icon, Tone, metrics};
 
-use crate::ui::{card, i18n};
+use crate::ui::card::{self, Refused};
+use crate::ui::i18n;
 use draft::Group;
 use fields::{Fields, Filled};
 use list::List;
@@ -52,10 +53,11 @@ pub struct Add {
     list: Entity<List>,
     /// The list is shown and not the fields.
     is_list: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
 }
 
 impl EventEmitter<Added> for Add {}
+impl EventEmitter<Refused> for Add {}
 
 impl Add {
     pub fn new(close: Callback, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -68,6 +70,8 @@ impl Add {
                     Filled::Other(text) => this.take_text(text, window, cx),
                 }),
                 cx.subscribe(&list, |_, _, event: &Added, cx| cx.emit(event.clone())),
+                cx.subscribe(&fields, |_, _, event: &Refused, cx| cx.emit(event.clone())),
+                cx.subscribe(&list, |_, _, event: &Refused, cx| cx.emit(event.clone())),
             ],
             close,
             fields,

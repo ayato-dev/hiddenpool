@@ -708,6 +708,25 @@ fn a_late_answer_leaves_the_window_that_is_open_now(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui_kit::test]
+fn a_new_proxy_that_is_refused_is_told_of_when_the_window_is_closed(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://198.51.100.1:1080#Paris");
+    let shell = page.shell();
+    // The name is taken.
+    page.in_window(|window, cx| {
+        let screen = shell.read(cx).proxies().clone();
+        let add = screen.update(cx, |screen, cx| screen.pretend_add(window, cx));
+        add.update(cx, |add, cx| {
+            add.pretend_line("socks5://198.51.100.2:1080#Paris", window, cx);
+        });
+    });
+    let add = page.bounds("add-proxy").center();
+    page.window.simulate_click(add, Modifiers::default());
+    page.press("escape");
+    assert_eq!((page.proxies().len(), page.toasts()), (1, 1));
+}
+
 /// The button that had the keyboard goes with the bar.
 #[gpui_kit::test]
 fn escape_chooses_nothing_wherever_the_keyboard_is(cx: &mut TestAppContext) {

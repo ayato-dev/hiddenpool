@@ -17,6 +17,7 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::TextField;
 use hp_ui::{Icon, metrics};
 
+use crate::ui::card::Refused;
 use crate::ui::files::{self, Wanted};
 use crate::ui::{Ui, card, i18n, window};
 
@@ -24,6 +25,7 @@ use crate::ui::{Ui, card, i18n, window};
 pub struct Added(pub Vec<ExtensionId>);
 
 impl EventEmitter<Added> for Add {}
+impl EventEmitter<Refused> for Add {}
 
 pub struct Add {
     close: Callback,
@@ -115,7 +117,9 @@ impl Add {
                 if refused.is_empty() {
                     cx.emit(Added(ids));
                 } else {
-                    this.problem = Some(problem_of(&refused, is_one, cx));
+                    let problem = problem_of(&refused, is_one, cx);
+                    this.problem = Some(problem.clone());
+                    cx.emit(Refused(problem));
                 }
                 cx.notify();
             });

@@ -10,9 +10,10 @@ use hp_domain::route::tor::{Bridges, Tor, TorProblem};
 use hp_domain::route::tunnel::{TunnelProblem, read_key};
 use hp_domain::route::xray::{Carrier, Cover, Server, ServerKeys, ServerProblem, Speech, Web};
 use hp_domain::route::{
-    Cipher, ConfProblem, Line, ListedProxy, Password, Protocol, Proxy, ProxyProblem, Way, is_conf,
-    parse_conf, parse_line,
+    Cipher, ConfProblem, Line, LineProblem, Listed, ListedProxy, Password, Protocol, Proxy,
+    ProxyProblem, Way, is_conf, parse_any, parse_conf,
 };
+use hp_domain::subscription::address_of;
 
 /// One field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -720,32 +721,35 @@ impl Draft {
         })
     }
 
-    /// The fields after one proxy, link or file has been pasted. `None`: it is something else, or
-    /// many of them.
-    pub fn with_pasted(&self, text: &str) -> Option<Self> {
-        let text = text.trim();
+    /// The fields after one proxy, link or file has been pasted. `None`: there are several, or
+    /// one has more to it than there are fields.
+    pub fn with_pasted(&self, text: &str) -> Result<Option<Self>, LineProblem> {
         if is_conf(text) {
-            return Self::read_file(text);
+            return Ok(Self::read_file(text));
         }
-        if text.split_whitespace().count() != 1 {
-            return None;
+        let lines = text.lines().filter(|line| !line.trim().is_empty());
+        if lines.count() > 1 || address_of(text).is_some() {
+            return Ok(None);
         }
-        match parse_line(text, &Protocol::Unknown) {
+        // One line may still be a whole file.
+        let Some(mut found) = parse_any(text, &Protocol::Unknown, 1) else {
+            return Ok(None);
+        };
+        let (_, line) = found.pop().ok_or(LineProblem::Form)?;
+        Ok(match line {
             Line::Proxy(listed)
             | Line::Unclear {
                 address_first: listed,
                 ..
             } => Some(self.with_proxy(&listed)),
-            Line::Other(listed) => match &listed.way {
-                Way::Xray(server) => Some(Self::of_server(
-                    server,
-                    &listed.password,
-                    listed.name.as_deref(),
-                )),
-                _ => None,
-            },
-            Line::Bad(_) => None,
-        }
+            Line::Other(Listed {
+                name,
+                way: Way::Xray(server),
+                password,
+            }) => Some(Self::of_server(&server, &password, name.as_deref())),
+            Line::Other(_) => None,
+            Line::Bad(problem) => return Err(problem),
+        })
     }
 
     fn put(&mut self, slot: Slot, text: impl Into<String>) {
@@ -914,14 +918,14 @@ fn below(above: usize, problem: ConfProblem) -> ConfProblem {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::route::Listed;
+    use hp_domain::route::parse_line;
     use hp_domain::route::tunnel::Tunnel;
 
     use super::*;
 
     const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 
-    fn pasted(text: &str) -> Option<Draft> {
+    fn pasted(text: &str) -> Result<Option<Draft>, LineProblem> {
         Draft::new(Kind::Any).with_pasted(text)
     }
 
@@ -1064,7 +1068,7 @@ mod tests {
             reality,
             &file,
         ] {
-            let draft = pasted(text).unwrap();
+            let draft = pasted(text).unwrap().unwrap();
             let made = draft.build().unwrap();
             let meant = if is_conf(text) {
                 let conf = parse_conf(text).unwrap();
@@ -1091,16 +1095,60 @@ mod tests {
             };
             assert!(same && made.1 == meant.1, "{text}: {made:?}");
         }
+        let plain = pasted("203.0.113.5:1080:alice:s3cret").unwrap().unwrap();
+        assert_eq!((plain.kind, plain.text(Slot::Login)), (Kind::Any, "alice"));
+    }
+
+    #[test]
+    fn what_has_no_place_in_the_fields_is_told_from_what_is_wrong() {
+        let one = r#"{"type":"socks","server":"1.1.1.1","server_port":1}"#;
+        let two = format!(r#"{{"outbounds":[{one},{one}]}}"#);
+        let vpn = format!(
+            r#"{{"endpoints":[{{"type":"wireguard","address":"10.8.1.2/32","private_key":"{KEY}",
+            "peers":[{{"address":"h.example","port":1,"public_key":"{KEY}"}}]}}]}}"#
+        )
+        .replace('\n', "");
         for text in [
-            "",
-            "hello",
             "1.1.1.1:80\n2.2.2.2:80",
             "https://example.com/list",
+            &two,
+            &vpn,
         ] {
-            assert_eq!(pasted(text), None, "{text}");
+            assert_eq!(pasted(text), Ok(None), "{text}");
         }
-        let plain = pasted("203.0.113.5:1080:alice:s3cret").unwrap();
-        assert_eq!((plain.kind, plain.text(Slot::Login)), (Kind::Any, "alice"));
+        let id = "0a1b2c3d-0000-4000-8000-000000000001";
+        for (text, wanted) in [
+            (String::new(), LineProblem::Form),
+            ("hello".to_owned(), LineProblem::Form),
+            (
+                format!("vless://{id}@h.example:443?type=kcp#NL Server"),
+                LineProblem::Carrier { name: "kcp".into() },
+            ),
+            (
+                format!("vless://{id}@h.example:80?security=none&type=ws"),
+                ServerProblem::Open.into(),
+            ),
+        ] {
+            assert_eq!(pasted(&text), Err(wanted), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_link_may_have_spaces_in_its_name_and_a_file_may_be_one_line() {
+        let id = "0a1b2c3d-0000-4000-8000-000000000001";
+        let link = pasted(&format!(
+            "vless://{id}@h.example:443?security=tls#NL Server 1"
+        ));
+        let link = link.unwrap().unwrap();
+        assert_eq!(
+            (link.kind, link.text(Slot::Name)),
+            (Kind::Vless, "NL Server 1")
+        );
+        let file = format!(
+            r#"{{"outbounds":[{{"type":"vless","tag":"NL 1","server":"h.example","server_port":443,"uuid":"{id}","tls":{{"enabled":true}}}},{{"type":"direct","tag":"direct"}}]}}"#
+        );
+        let file = pasted(&file).unwrap().unwrap();
+        assert_eq!((file.kind, file.text(Slot::Name)), (Kind::Vless, "NL 1"));
     }
 
     #[test]
@@ -1137,15 +1185,16 @@ mod tests {
             Kind::Http,
             &[(Slot::Login, "alice"), (Slot::Password, "s3cret")],
         );
-        let moved = filled.with_pasted("203.0.113.5:8080").unwrap();
+        let moved = filled.with_pasted("203.0.113.5:8080").unwrap().unwrap();
         let texts =
             [Slot::Host, Slot::Port, Slot::Login, Slot::Password].map(|slot| moved.text(slot));
         assert_eq!(texts, ["203.0.113.5", "8080", "alice", "s3cret"]);
         assert_eq!(moved.kind, Kind::Http);
         let vpn = Draft::new(Kind::WireGuard).with_pasted("vpn.example.com:51820");
-        assert_eq!(vpn.unwrap().kind, Kind::WireGuard);
+        assert_eq!(vpn.unwrap().unwrap().kind, Kind::WireGuard);
         // A link says everything.
         let whole = filled.with_pasted("socks5://203.0.113.5:1080").unwrap();
+        let whole = whole.unwrap();
         assert_eq!((whole.kind, whole.text(Slot::Login)), (Kind::Socks5, ""));
     }
 

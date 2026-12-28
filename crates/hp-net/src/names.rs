@@ -789,10 +789,13 @@ pub mod tests {
 
     #[tokio::test]
     async fn an_answer_too_long_for_a_datagram_comes_by_a_connection() {
-        let router = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let door = TcpListener::bind(router.local_addr().unwrap())
-            .await
-            .unwrap();
+        let (router, door) = loop {
+            let router = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            // For connections somebody else may have the same number.
+            if let Ok(door) = TcpListener::bind(router.local_addr().unwrap()).await {
+                break (router, door);
+            }
+        };
         let names = only_near(&router);
         let answers = async {
             let mut buffer = [0; 512];

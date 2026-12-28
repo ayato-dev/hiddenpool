@@ -211,8 +211,8 @@ impl Edits {
     }
 }
 
-/// Waits for the answer to what `this` has asked for, and `take` puts it there. Of a refusal that finds
-/// nobody there any more nobody else would know.
+/// Waits for the answer to what `this` has asked for, and `take` puts it there. A refusal is told even
+/// when `this` has gone meanwhile with its window.
 pub fn hear<S, T>(
     answer: impl Future<Output = Result<T, CommandError>> + 'static,
     window: &Window,

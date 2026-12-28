@@ -181,6 +181,7 @@ impl HasErrorCode for CoreError {
                 PackageProblem::OldManifest => "extension_old_manifest",
                 PackageProblem::ChangesProxy => "extension_changes_proxy",
                 PackageProblem::Disk => "extension_disk",
+                PackageProblem::Known => "extension_known",
             }),
             Self::Packages(PackagesError::Unknown { .. }) => Some("engine_unknown"),
             _ => None,

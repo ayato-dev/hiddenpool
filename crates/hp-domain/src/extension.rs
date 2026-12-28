@@ -294,6 +294,9 @@ pub enum PackageProblem {
     ChangesProxy,
     #[error("the files of the program cannot be written")]
     Disk,
+    /// Anybody can write the name of another extension into a file.
+    #[error("the library has this extension, and a file does not take its place: delete it first")]
+    Known,
 }
 
 impl fmt::Display for Family {

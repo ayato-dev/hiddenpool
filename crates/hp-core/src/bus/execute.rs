@@ -364,9 +364,11 @@ impl Core {
                 answer(Box::pin(sessions.cookie_clear(request, caller))).await
             }
             Command::ExtensionList(_) => answer(extensions.list()).await,
-            Command::ExtensionAdd(request) => answer(extensions.add(&request.source)).await,
+            Command::ExtensionAdd(request) => answer(extensions.add(&request.source, caller)).await,
             Command::ExtensionCatalogue(_) => answer(extensions.catalogue()).await,
-            Command::ExtensionCatalogueAdd(request) => answer(extensions.add_ready(request)).await,
+            Command::ExtensionCatalogueAdd(request) => {
+                answer(extensions.add_ready(request, caller)).await
+            }
             Command::ExtensionDelete(request) => {
                 self.change(acked(extensions.delete(request.extension_ids)))
                     .await

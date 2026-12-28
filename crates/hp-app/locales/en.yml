@@ -1426,6 +1426,7 @@ refusals:
   extension_old_manifest: "This extension is too old. It needs Manifest V2 or V3."
   extension_changes_proxy: "This extension can change the proxy and reveal your real IP address to sites, so it cannot be added."
   extension_disk: "The files could not be written. Check free disk space."
+  extension_known: "The library already has the original of this extension. A file cannot replace it: delete the extension first."
   another_version: "A newer version has been released. Check its permissions."
   name_taken: "This name is already in use."
   too_many_stages: "You can create up to 20 stages."

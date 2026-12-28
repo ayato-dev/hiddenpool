@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use common::{TestCore, core_in, core_with_catalogue, core_with_stores, test_core, ui_env};
 use hp_core::TestHooks;
-use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::AgentId;
+use hp_domain::command::{Caller, CommandBus as _, Envelope, Reply};
 use hp_domain::error::ErrorCode;
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
@@ -480,7 +481,7 @@ async fn a_newer_program_brings_newer_ready_extensions() {
 async fn the_library_has_one_card_for_the_same_extension() {
     let shelf = Shelf::open().await;
     shelf.put_addon("3.0", &json!([]));
-    let list = shelf.release("1.0", &json!([]));
+    let list = shelf.release("1.0", &json!(["storage"]));
     let core = core_with(&shelf, tempfile::tempdir().unwrap(), list).await;
     let builds = async || {
         let catalogue = ask(&core, "extension_catalogue", json!({})).await;
@@ -512,7 +513,62 @@ async fn the_library_has_one_card_for_the_same_extension() {
         (&json!("mozilla"), &json!("3.0"))
     );
     assert_eq!(builds().await, real["id"]);
-    assert_eq!(cards(&library(&core).await).len(), 1);
+    let known = library(&core).await;
+    assert_eq!(cards(&known).len(), 1);
+
+    // Profiles have it with its data, and nobody gets to them with a file.
+    let file = json!({ "source": core.dir.path().join("notes.zip") });
+    let answer = refused(&core, "extension_add", file).await;
+    assert!(answer.contains("extension_known"), "{answer}");
+    assert_eq!(library(&core).await, known);
+}
+
+/// Whoever adds it again has not agreed to anything new.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extension_that_is_added_again_gets_no_new_rights_by_that() {
+    let shelf = Shelf::open().await;
+    shelf.put_addon("1.0", &json!(["storage"]));
+    let core = core_with_stores(shelf.stores()).await;
+    let page = json!({ "source": "https://addons.mozilla.org/firefox/addon/notes/" });
+    ask(&core, "extension_add", page.clone()).await;
+    shelf.put_addon("2.0", &json!(["storage", "cookies"]));
+    let of_store = ask(&core, "extension_add", page).await;
+
+    let file = core.dir.path().join("own.zip");
+    let put = |version: &str, permissions: &Value| {
+        let manifest = json!({ "manifest_version": 2, "name": "Own", "version": version,
+            "permissions": permissions,
+            "browser_specific_settings": { "gecko": { "id": "own@example.com" } } });
+        std::fs::write(&file, package(&manifest)).unwrap();
+    };
+    let add = json!({ "source": file });
+    put("1.0", &json!(["storage"]));
+    ask(&core, "extension_add", add.clone()).await;
+    put("2.0", &json!(["storage", "cookies"]));
+    let of_file = ask(&core, "extension_add", add.clone()).await;
+    for card in [&of_store, &of_file] {
+        assert_eq!(
+            (&card["version"], &card["waiting"]["version"]),
+            (&json!("1.0"), &json!("2.0"))
+        );
+        let wants = &card["waiting"]["wants"]["permissions"];
+        assert_eq!(wants, &json!(["cookies"]));
+    }
+    // One that wants nothing new is simply there.
+    put("3.0", &json!([]));
+    let own = ask(&core, "extension_add", add.clone()).await;
+    assert_eq!((&own["version"], own.get("waiting")), (&json!("3.0"), None));
+
+    // An agent puts no other code in its place at all.
+    let of_agent = Envelope {
+        caller: Caller::Mcp {
+            agent_id: AgentId::new(),
+            name: "Claude".to_owned(),
+        },
+        ..ui_env("extension_add", add)
+    };
+    let answer = format!("{:?}", core.dispatch(of_agent).await.unwrap_err());
+    assert!(answer.contains("extension_known"), "{answer}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

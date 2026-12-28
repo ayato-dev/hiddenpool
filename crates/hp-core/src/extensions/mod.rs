@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use hp_domain::command::Caller;
 use hp_domain::command::extensions::{
     ExtensionAcceptUpdate, ExtensionListOutput, ExtensionSetCreate, ExtensionSetUpdate,
     ExtensionUpdates, ProfileExtensions,
@@ -130,6 +131,15 @@ fn to_package(problem: FetchProblem) -> PackageProblem {
     }
 }
 
+fn version_in(folder: Uuid, prepared: Prepared) -> Version {
+    Version {
+        folder,
+        description: prepared.description,
+        size: prepared.size,
+        icon: prepared.icon,
+    }
+}
+
 impl ExtensionsService {
     pub fn new(
         store: Store,
@@ -205,14 +215,18 @@ impl ExtensionsService {
     }
 
     /// Nothing is kept of what does not get into the library.
-    pub async fn add(&self, source: &str) -> Result<ExtensionCard, CoreError> {
+    pub async fn add(&self, source: &str, caller: &Caller) -> Result<ExtensionCard, CoreError> {
         let wanted = Wanted::read(source).ok_or(PackageProblem::Unclear)?;
         let _turn = self.inner.turn.lock().await;
-        self.add_wanted(wanted).await
+        self.add_wanted(wanted, caller).await
     }
 
     /// For whoever has the turn.
-    async fn add_wanted(&self, wanted: Wanted) -> Result<ExtensionCard, CoreError> {
+    async fn add_wanted(
+        &self,
+        wanted: Wanted,
+        caller: &Caller,
+    ) -> Result<ExtensionCard, CoreError> {
         let (files, asked, origin) = match wanted {
             Wanted::Chrome(id) => {
                 let browser_id = id.to_string();
@@ -267,7 +281,7 @@ impl ExtensionsService {
         } else {
             origin
         };
-        self.keep((folder, prepared), origin).await
+        self.keep((folder, prepared), origin, caller).await
     }
 
     /// Puts a version into the library, in the place of the one that is there.
@@ -275,33 +289,57 @@ impl ExtensionsService {
         &self,
         (folder, prepared): (Uuid, Prepared),
         origin: Origin,
+        caller: &Caller,
     ) -> Result<ExtensionCard, CoreError> {
-        let known = self.inner.store.extensions().list().await?;
-        let known = known.into_iter().find(|known| {
+        let library = self.inner.store.extensions().list().await?;
+        let is_same = |known: &Stored| {
             let (one, other) = (&known.card.description, &prepared.description);
             (one.family, &one.browser_id) == (other.family, &other.browser_id)
-        });
-        let now = self.inner.clock.now_ms();
-        let card = ExtensionCard {
-            id: known
-                .as_ref()
-                .map_or_else(ExtensionId::new, |known| known.card.id),
-            description: prepared.description,
-            origin,
-            added_at: known.as_ref().map_or(now, |known| known.card.added_at),
-            updated_at: now,
-            size: prepared.size,
-            icon: prepared.icon,
-            waiting: None,
-            problem: None,
         };
-        let new = Stored {
-            card,
-            folder,
-            waiting: None,
+        let is_file = |known: &Stored| known.card.origin == Origin::File;
+        // There may be more of them, which have come with profiles.
+        let known = library.into_iter().filter(is_same).min_by_key(is_file);
+        let gives_way = |known: &Stored| is_file(known) && !matches!(caller, Caller::Mcp { .. });
+        if origin == Origin::File && !known.as_ref().is_none_or(gives_way) {
+            self.throw_away(folder);
+            return Err(PackageProblem::Known.into());
+        }
+        let version = version_in(folder, prepared);
+        let new = match &known {
+            Some(known) => {
+                let mut new = known.clone();
+                if origin != Origin::File && is_file(known) {
+                    // Until now there may have been anything under this name.
+                    self.replace(&mut new, version);
+                } else {
+                    self.renew(&mut new, version);
+                }
+                new.card.origin = origin;
+                new
+            }
+            None => self.one_more(version, origin),
         };
         self.put(new.clone(), known).await?;
         Ok(self.shown(new))
+    }
+
+    fn one_more(&self, version: Version, origin: Origin) -> Stored {
+        let now = self.inner.clock.now_ms();
+        Stored {
+            card: ExtensionCard {
+                id: ExtensionId::new(),
+                description: version.description,
+                origin,
+                added_at: now,
+                updated_at: now,
+                size: version.size,
+                icon: version.icon,
+                waiting: None,
+                problem: None,
+            },
+            folder: version.folder,
+            waiting: None,
+        }
     }
 
     /// An extension that has come with profiles from another computer; its files lie in the
@@ -322,22 +360,7 @@ impl ExtensionsService {
             ..Asked::default()
         };
         let (folder, prepared) = self.prepare(files, asked).await?;
-        let now = self.inner.clock.now_ms();
-        Ok(Stored {
-            card: ExtensionCard {
-                id: ExtensionId::new(),
-                description: prepared.description,
-                origin: Origin::File,
-                added_at: now,
-                updated_at: now,
-                size: prepared.size,
-                icon: prepared.icon,
-                waiting: None,
-                problem: None,
-            },
-            folder,
-            waiting: None,
-        })
+        Ok(self.one_more(version_in(folder, prepared), Origin::File))
     }
 
     /// Writes the new version down and forgets the files of the `old` one.
@@ -552,23 +575,7 @@ impl ExtensionsService {
         match brought {
             Ok(None) if known.card.problem.is_none() => return Ok(()),
             Ok(None) => new.card.problem = None,
-            Ok(Some(version)) => {
-                let wants = version
-                    .description
-                    .rights
-                    .beyond(&known.card.description.rights);
-                new.card.problem = None;
-                if wants.is_empty() {
-                    self.replace(&mut new, version);
-                    round.updated += 1;
-                } else {
-                    new.card.waiting = Some(Waiting {
-                        version: version.description.version.clone(),
-                        wants,
-                    });
-                    new.waiting = Some(version);
-                }
-            }
+            Ok(Some(version)) => round.updated += usize::from(self.renew(&mut new, version)),
             // Nothing is wrong with the extension: the person may simply be offline.
             Err(problem @ (PackageProblem::Network | PackageProblem::Proxy)) => {
                 round.unreachable = Some(problem);
@@ -607,12 +614,25 @@ impl ExtensionsService {
             key,
         };
         let (folder, prepared) = self.prepare(Files::Package(package), asked).await?;
-        Ok(Version {
-            folder,
-            description: prepared.description,
-            size: prepared.size,
-            icon: prepared.icon,
-        })
+        Ok(version_in(folder, prepared))
+    }
+
+    /// Another version takes the place of the one that is there, unless it wants more than the
+    /// person has agreed to: then it waits for their word. Tells whether it is there now.
+    fn renew(&self, stored: &mut Stored, version: Version) -> bool {
+        let agreed = &stored.card.description.rights;
+        let wants = version.description.rights.beyond(agreed);
+        if wants.is_empty() {
+            self.replace(stored, version);
+            return true;
+        }
+        stored.card.waiting = Some(Waiting {
+            version: version.description.version.clone(),
+            wants,
+        });
+        stored.waiting = Some(version);
+        stored.card.problem = None;
+        false
     }
 
     fn replace(&self, stored: &mut Stored, version: Version) {
@@ -622,6 +642,7 @@ impl ExtensionsService {
         stored.card.size = version.size;
         stored.card.icon = version.icon;
         stored.card.waiting = None;
+        stored.card.problem = None;
         stored.card.updated_at = self.inner.clock.now_ms();
     }
 

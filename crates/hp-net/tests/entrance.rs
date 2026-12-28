@@ -278,7 +278,6 @@ async fn datagrams_go_through_the_proxies_that_carry_them() {
     }
 }
 
-/// Datagrams go where the proxy has answered, whatever it says about itself.
 /// The next server of a program beside us carries none, and the program sends them past it.
 #[tokio::test]
 async fn datagrams_that_come_out_elsewhere_go_out_no_more() {
@@ -305,6 +304,7 @@ async fn datagrams_that_come_out_elsewhere_go_out_no_more() {
     talk(&mut browse(&entrance, SITE, 80).await.unwrap(), b"hello").await;
 }
 
+/// Datagrams go where the proxy has answered, whatever it says about itself.
 #[tokio::test]
 async fn datagrams_follow_the_connection_to_the_proxy() {
     let outside = Outside::with_a_site().await;

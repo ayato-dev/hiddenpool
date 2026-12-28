@@ -265,6 +265,36 @@ async fn a_glance_follows_the_datagrams_of_a_program_beside_us() {
     assert!(!asked.iter().any(|name| name == "stun.test"), "{asked:?}");
 }
 
+/// They end for good, so a hiccup of the way must not be enough.
+#[tokio::test]
+async fn one_silence_does_not_end_the_datagrams() {
+    let outside = Outside::default();
+    let server = Ipv4Addr::new(198, 51, 100, 1);
+    outside.exits_at(server).await;
+    let socks = proxy(&outside, Kind::Socks5, "", "").await;
+    let (pipe, _running) = start_among(Outside::services(), vec![hop(Kind::Socks5, socks, "", "")]);
+    let app = App::enter(&pipe).await;
+    let id = Uuid::new_v4();
+    app.open(id, 0, &[]).await.unwrap();
+    let nobody = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    for comes_back in [true, false] {
+        outside.names("stun.test", nobody.local_addr().unwrap());
+        let wanted = json!({ "depth": "glance", "now_ms": 1, "listener_id": id });
+        let back = async {
+            // By then nobody waits for the first answer any more.
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            if comes_back {
+                outside.stun("stun.test", server).await;
+            }
+        };
+        let (report, ()) = tokio::join!(app.call(ROUTE_CHECK, wanted), back);
+        report.unwrap();
+        assert_eq!(app.dump().await.listeners[0].datagrams, comes_back);
+    }
+}
+
 #[tokio::test]
 async fn a_port_of_somebody_else_is_told_apart() {
     let (pipe, _running) = start(Vec::new());

@@ -271,7 +271,7 @@ pub async fn glance(route: &Route, probes: &Probes, datagrams: bool, now_ms: i64
 }
 
 /// Whether datagrams come out at the `exit` of the way as well.
-async fn follow(route: &Route, probes: &Probes, exit: &Exit) -> DatagramCheck {
+pub(crate) async fn follow(route: &Route, probes: &Probes, exit: &Exit) -> DatagramCheck {
     let mapped = mapped(route, &probes.stun).await;
     let ipv6 = match mapped {
         DatagramCheck::OtherAddress { ip } if ip.is_ipv6() => ipv6(route, &probes.v6).await,

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hp_domain::Secret;
-use hp_domain::route::{FullWay, Hop, HopProblem, NetProblem};
+use hp_domain::route::{DatagramCheck, FullWay, Hop, HopProblem, NetProblem};
 use hp_ipc::server::{Notices, Service, parse_params, serve, to_value};
 use hp_ipc::worker::{
     AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LARGEST_INIT,
@@ -30,7 +30,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::check::{Depth, Services, check, glance};
+use crate::check::{Depth, Services, check, follow, glance};
 use crate::here::Here;
 use crate::port::listen_beside;
 use crate::{Counts, Dialer, Entrance, Limits, Look, Opening, Route, Straight, System, Unexplored};
@@ -328,14 +328,20 @@ impl Worker {
             ..depth
         };
         let (probes, now) = (self.services.of(&route), wanted.now_ms);
-        let report = match wanted.depth {
+        let mut report = match wanted.depth {
             CheckDepth::Glance => glance(&route, probes, has_datagrams, now).await,
             CheckDepth::Launch => check(&route, probes, depth(Depth::LAUNCH), now).await,
             CheckDepth::Full => check(&route, probes, depth(Depth::FULL), now).await,
         };
         if let Some(look) = look {
-            if has_datagrams && report.works() && !report.carries_datagrams() {
-                look.ends_datagrams();
+            if has_datagrams && report.works() {
+                // They end for good, and one silence may be a hiccup.
+                if report.datagrams == DatagramCheck::No {
+                    report.datagrams = follow(&route, probes, &report.exit).await;
+                }
+                if !report.carries_datagrams() {
+                    look.ends_datagrams();
+                }
             }
             look.done();
         }

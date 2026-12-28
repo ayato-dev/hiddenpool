@@ -1505,6 +1505,7 @@ cli:
 
 mcp:
   no_key: "No agent key given. Create one on the Agents page of HiddenPool and pass it in the HIDDENPOOL_MCP_KEY variable."
+  not_running: "HiddenPool is not running or did not start in time. Start it and try again."
   closed: "Agent access is off. Turn it on on the Agents page of HiddenPool."
   unknown_key: "Unknown agent key. Create a new one on the Agents page of HiddenPool."
 

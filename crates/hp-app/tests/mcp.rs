@@ -109,3 +109,17 @@ fn the_helper_says_what_is_missing() {
     assert_eq!((out.code, out.stdout.as_str()), (2, ""));
     assert!(says(&out.stderr, "mcp.no_key"), "{out:?}");
 }
+
+/// Agents may be switched on all the same: whoever reads that has to know what to do.
+#[tokio::test]
+async fn a_program_that_does_not_run_is_not_one_without_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = "[mcp]\nstart_app_for_stdio = false\n";
+    std::fs::write(dir.path().join("settings.toml"), settings).unwrap();
+    for data in [dir.path(), &dir.path().join("moved")] {
+        let out = helper(data, KEY).output().await.unwrap();
+        let told = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(5), "{told}");
+        assert!(says(&told, "mcp.not_running"), "{told}");
+    }
+}

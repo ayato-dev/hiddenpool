@@ -639,6 +639,38 @@ async fn an_agent_without_the_right_opens_nothing_that_goes_without_a_proxy() {
     assert_eq!(opened[0]["state"], "running", "{opened}");
 }
 
+/// The texts themselves are too secret to be shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_hears_whose_servers_and_cookies_an_agent_brings() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let id = profile(&core).await;
+    // Which half is the address depends on what the agent says about it.
+    let list = "1.1.1.1:80:ada:hunter2\n2.2.2.2:90:3.3.3.3:91\nnot a proxy";
+    let list = json!({ "text": list, "unclear": "login_first" });
+    let (told, asked) = tokio::join!(
+        claude.call("route_import", list),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    let servers = &asked["params"]["servers"];
+    assert_eq!(servers, &json!(["1.1.1.1:80", "3.3.3.3:91"]));
+    let cookie = |site: &str, name: &str| json!({ "name": name, "value": "hunter2", "domain": site, "path": "/" });
+    let cookies = json!([
+        cookie(".shop.example", "a"),
+        cookie(".shop.example", "b"),
+        cookie("bank.example", "c")
+    ]);
+    let cookies = json!({ "profile_id": id, "text": cookies.to_string() });
+    let (_, asked) = tokio::join!(
+        claude.call("cookie_import", cookies),
+        answers(&core, false, "no")
+    );
+    let sites = &asked["params"]["sites"];
+    assert_eq!(sites, &json!(["bank.example", "shop.example"]));
+    assert!(!asked.to_string().contains("hunter2"), "{asked}");
+}
+
 /// An agent may say it all the time, and the person must not learn to press "Allow".
 #[tokio::test(flavor = "multi_thread")]
 async fn a_start_without_a_proxy_is_asked_about_only_where_there_is_none() {

@@ -9,6 +9,7 @@ mod start;
 mod testing;
 mod upkeep;
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -17,10 +18,12 @@ use hp_domain::command::cookies::{CookieClear, CookieExport, CookieImport, Cooki
 use hp_domain::command::pages::{PageNavigate, Place, TabOpen};
 use hp_domain::command::profiles::ProfilePurge;
 use hp_domain::command::registry::CommandName;
+use hp_domain::command::routes::{LineResult, RouteImport};
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute, ProfileStop};
 use hp_domain::command::{
     BusFuture, Caller, Command, CommandBus, CommandMeta, Envelope, OperationOutcome, Reply,
 };
+use hp_domain::cookie::{Cookie, parse_cookies};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::{OperationId, RequestId};
@@ -291,6 +294,34 @@ impl Core {
             }
             other => other,
         })
+    }
+
+    /// Whose servers or cookies are in the text of a command, which is too secret to be shown.
+    pub(crate) async fn names_in(&self, command: &Command) -> Option<(&'static str, Vec<String>)> {
+        match command {
+            Command::RouteImport(request) => {
+                let look = RouteImport {
+                    dry_run: true,
+                    ..request.clone()
+                };
+                let found = self.inner.routes.import(look).await.ok()?;
+                let lines = found.lines.into_iter();
+                let servers = lines.filter_map(|line| match line.result {
+                    LineResult::New { way, .. } => way.address(),
+                    LineResult::Known { name, .. } => Some(name.into()),
+                    _ => None,
+                });
+                Some(("servers", servers.collect()))
+            }
+            Command::CookieImport(CookieImport {
+                text: Some(text), ..
+            }) => {
+                let cookies = parse_cookies(text).cookies;
+                let sites: BTreeSet<_> = cookies.iter().map(Cookie::site).collect();
+                Some(("sites", sites.into_iter().map(str::to_owned).collect()))
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn dismiss_agents(&self, agent: Option<AgentId>) {

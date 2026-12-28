@@ -314,6 +314,9 @@ impl AgentsService {
             if is_allowed(&call, &wanted) {
                 call.consent = Some(Consent::Remembered);
             } else {
+                if let Some((what, names)) = core.names_in(&command).await {
+                    call.params[what] = json!(names);
+                }
                 self.ask(wanted, &mut call).await?;
                 // The word was for what the person has seen.
                 let wanted_now = core.wish(&command).await;

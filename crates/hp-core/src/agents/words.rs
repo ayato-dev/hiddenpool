@@ -79,9 +79,9 @@ fn hint(code: ErrorCode) -> &'static str {
 /// The parameters of a call as a person may see them.
 pub fn shown(command: &Command) -> Value {
     let mut params = command.params();
-    // Their addresses open them to anybody.
-    if let Command::SubscriptionAdd(_) = command {
-        params["url"] = json!("…");
+    // The whole address opens it to anybody.
+    if let Command::SubscriptionAdd(request) = command {
+        params["url"] = json!(site(request.url.expose()));
     }
     let text = match command {
         Command::PageType(request) => Some(request.text.as_str()),
@@ -186,7 +186,8 @@ mod tests {
         let list = json!({ "text": "1.1.1.1:80:ada:hunter2" });
         assert_eq!(shown(&command("route_import", list))["text"], "… 22");
         let subscription = json!({ "url": "https://a.example/sub/abc" });
-        assert!(!short(&shown(&command("subscription_add", subscription))).contains("abc"));
+        let kept = shown(&command("subscription_add", subscription));
+        assert_eq!(kept, json!({ "url": "https://a.example" }));
     }
 
     #[test]

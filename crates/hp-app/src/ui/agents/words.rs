@@ -4,13 +4,14 @@ use gpui_kit::{App, Hsla, SharedString};
 use hp_domain::agent::{Area, Ask, Consent, JournalEntry, Rights, Rule};
 use hp_domain::command::CommandName;
 use hp_domain::error::ErrorCode;
-use hp_domain::profile::{ProfileCard, ProfileKind};
+use hp_domain::profile::{EngineId, ProfileCard, ProfileKind};
 use hp_domain::{
     ExtensionId, ExtensionSetId, GroupId, PresetId, ProfileId, RouteId, StageId, SubscriptionId,
 };
 use hp_ui::Tone;
 use serde_json::Value;
 
+use crate::ui::profiles::engine_name;
 use crate::ui::{Ui, extensions, i18n, proxies};
 
 /// What a command does: "Open a page".
@@ -111,16 +112,28 @@ pub fn name_of(id: &str, cx: &App) -> Option<SharedString> {
     extension.or_else(|| names.into_iter().flatten().next().map(Into::into))
 }
 
-/// The names of everything else a call is about.
-fn things(params: &Value, cx: &App) -> Option<SharedString> {
-    let mut ids = Vec::new();
-    find_ids(params, &mut ids);
-    let names = ids.iter().filter_map(|id| name_of(id, cx)).take(SHOWN);
-    let names: Vec<String> = names.map(|name| name.to_string()).collect();
-    (!names.is_empty()).then(|| first_names(&names, ids.len(), cx))
+/// The names of everything else a call is about, but for the site it names already.
+fn things(ask: &Ask, cx: &App) -> Option<SharedString> {
+    let mut things = Vec::new();
+    find_things(&ask.params, false, &mut things);
+    let site = ask.site.as_deref();
+    things.retain(|thing| !matches!(thing, Thing::Text(text) if Some(text.as_str()) == site));
+    let names = things.iter().filter_map(|thing| match thing {
+        Thing::Id(id) => name_of(id, cx).map(|name| name.to_string()),
+        Thing::Text(text) => Some(in_one_line(text)),
+    });
+    let names: Vec<String> = names.take(SHOWN).collect();
+    (!names.is_empty()).then(|| first_names(&names, things.len(), cx))
 }
 
-fn find_ids<'a>(params: &'a Value, ids: &mut Vec<&'a str>) {
+enum Thing<'a> {
+    /// Of something the person has a name for.
+    Id(&'a str),
+    Text(String),
+}
+
+/// `is_name`: a text here names something by itself.
+fn find_things<'a>(params: &'a Value, is_name: bool, things: &mut Vec<Thing<'a>>) {
     // Profiles have a place of their own. Whatever only takes the place of the others would look
     // as if the same happened to it.
     const LEFT_OUT: [&str; 4] = [
@@ -129,16 +142,47 @@ fn find_ids<'a>(params: &'a Value, ids: &mut Vec<&'a str>) {
         "reassign_to",
         "move_to_stage_id",
     ];
+    // `servers` and `sites` are those in a text the agent has brought.
+    const NAMES: [&str; 11] = [
+        "entry", "from", "host", "name", "pages", "path", "servers", "sites", "source", "tag",
+        "url",
+    ];
     match params {
-        Value::String(text) if text.parse::<RouteId>().is_ok() => ids.push(text),
-        Value::Array(values) => values.iter().for_each(|value| find_ids(value, ids)),
+        Value::String(text) if text.parse::<RouteId>().is_ok() => things.push(Thing::Id(text)),
+        Value::String(text) if is_name => things.push(Thing::Text(text.clone())),
+        Value::Array(values) => {
+            let values = values.iter();
+            values.for_each(|value| find_things(value, is_name, things));
+        }
         Value::Object(fields) => {
-            let fields = fields.iter();
-            let told = fields.filter(|(field, _)| !LEFT_OUT.contains(&field.as_str()));
-            told.for_each(|(_, value)| find_ids(value, ids));
+            let text = |field: &str| fields.get(field).and_then(Value::as_str);
+            if let (Some(engine), Some(version)) = (text("engine"), text("version"))
+                && let Ok(engine) = EngineId::try_from(engine.to_owned())
+            {
+                let engine = engine_name(&engine);
+                things.push(Thing::Text(format!("{engine} {version}")));
+            }
+            for (field, value) in fields {
+                let field = field.as_str();
+                if !LEFT_OUT.contains(&field) {
+                    find_things(value, NAMES.contains(&field), things);
+                }
+            }
         }
         _ => {}
     }
+}
+
+/// A text of the agent or of a stranger. It neither pushes the question out of sight nor passes
+/// for a part of it.
+fn in_one_line(text: &str) -> String {
+    const LONGEST: usize = 80;
+    // Those that cannot be seen turn letters around or hide them.
+    let is_seen = |c: &char| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}');
+    let seen: String = text.chars().filter(is_seen).collect();
+    let words = seen.split(|c: char| c.is_whitespace() || c.is_control());
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    i18n::shortened(&words.join(" "), LONGEST)
 }
 
 /// What a newer version of an extension wants, when that is what the person is asked about.
@@ -166,10 +210,14 @@ pub fn wants(ask: &Ask, cx: &App) -> SharedString {
 
 /// And with what: "Move profiles to Trash: Shop 1".
 pub fn asks_about(ask: &Ask, cx: &App) -> SharedString {
+    with(ask, things(ask, cx), cx)
+}
+
+fn with(ask: &Ask, things: Option<SharedString>, cx: &App) -> SharedString {
     let does = wants(ask, cx);
     let about = [
         profiles(&ask.profile_ids, cx),
-        things(&ask.params, cx),
+        things,
         ask.site.clone().map(Into::into),
     ];
     let about: Vec<SharedString> = about.into_iter().flatten().collect();
@@ -179,14 +227,14 @@ pub fn asks_about(ask: &Ask, cx: &App) -> SharedString {
     format!("{does}: {}", about.join(", ")).into()
 }
 
-/// The same for a notice of the system, which writes it down where everybody finds it. What the
+/// Less of it for a notice of the system, which writes it down where everybody finds it. What the
 /// journal does not keep is not told there either, and a profile nobody knows yet may be of those.
 pub fn notice(ask: &Ask, cx: &App) -> SharedString {
     let may_be_named =
         |card: &ProfileCard| card.seal.is_none() && card.kind != ProfileKind::Disposable;
     let mut ids = ask.profile_ids.iter();
     if ids.all(|id| card(*id, cx).is_some_and(may_be_named)) {
-        asks_about(ask, cx)
+        with(ask, None, cx)
     } else {
         wants(ask, cx)
     }
@@ -263,6 +311,41 @@ mod tests {
             let gone = ask(json!({ "route_ids": gone }));
             assert_eq!(asks_about(&gone, cx), does);
             assert_eq!(name_of(&other.to_string(), cx).unwrap(), "Other");
+
+            // What the agent has written is told too, and cannot pass for the words around it.
+            let told = |params: Value| {
+                let told = asks_about(&ask(params), cx);
+                told.strip_prefix(&*does).unwrap().to_owned()
+            };
+            for (params, wanted) in [
+                (json!({ "source": "C:\\clock.zip" }), ": C:\\clock.zip"),
+                (json!({ "entry": "notes", "families": [] }), ": notes"),
+                (json!({ "tag": "shops" }), ": shops"),
+                (
+                    json!({ "engine": "aliasmode", "version": "159.0" }),
+                    ": Chrome 159.0",
+                ),
+                (
+                    json!({ "kind": "proxy", "host": "a.example", "port": 1, "login": "ada" }),
+                    ": a.example",
+                ),
+                (
+                    json!({ "text": "… 9", "servers": ["a.example:1", "b.example:2"] }),
+                    ": a.example:1, b.example:2",
+                ),
+                (json!({ "engine": "aliasmode", "count": 3 }), ""),
+                (json!({ "source": "a\n\nb \u{202e}c\u{200b}d" }), ": a b cd"),
+            ] {
+                assert_eq!(told(params), wanted);
+            }
+            let long = told(json!({ "source": "x".repeat(500) }));
+            assert!(long.chars().count() < 90 && long.ends_with('…'), "{long}");
+            // The site is named once.
+            let page = Ask {
+                site: Some("https://a.example".to_owned()),
+                ..ask(json!({ "url": "https://a.example" }))
+            };
+            assert_eq!(asks_about(&page, cx), format!("{does}: https://a.example"));
         });
     }
 

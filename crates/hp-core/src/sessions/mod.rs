@@ -429,10 +429,16 @@ impl SessionsService {
     }
 
     /// Whether one of these would open now and go straight to the network, with nobody asked
-    /// about it.
-    pub async fn goes_direct(&self, ids: &[ProfileId], purpose: Purpose) -> bool {
+    /// about it. `allow_direct`: as whoever opens them says.
+    pub async fn goes_direct(
+        &self,
+        ids: &[ProfileId],
+        purpose: Purpose,
+        allow_direct: bool,
+    ) -> bool {
         let parts = &self.inner.parts;
         let wishes = Wishes {
+            allow_direct,
             purpose,
             ..Wishes::default()
         };

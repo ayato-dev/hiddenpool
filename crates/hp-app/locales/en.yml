@@ -2029,7 +2029,7 @@ agents:
     route_import: "Add a list of proxies"
     route_check: "Check proxies"
     route_distribute: "Assign proxies to profiles"
-    route_distribute_direct: "Assign proxies to profiles and leave some without one"
+    route_distribute_direct: "Change the proxies of profiles and leave some or all of them without one"
     subscription_list: "View subscriptions"
     subscription_add: "Add a subscription"
     subscription_refresh: "Update subscriptions"

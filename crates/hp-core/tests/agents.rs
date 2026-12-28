@@ -639,6 +639,27 @@ async fn an_agent_without_the_right_opens_nothing_that_goes_without_a_proxy() {
     assert_eq!(opened[0]["state"], "running", "{opened}");
 }
 
+/// An agent may say it all the time, and the person must not learn to press "Allow".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_without_a_proxy_is_asked_about_only_where_there_is_none() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let nobody = json!({ "kind": "proxy", "protocol": "socks5", "host": "127.0.0.1", "port": 9 });
+    let route = ask(&core, "route_create", nobody).await["id"].take();
+    let new = json!({ "name": "Shop", "engine": "aliasmode", "route_ids": [route] });
+    let shop = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+    let launch = |ids: Value| json!({ "profile_ids": ids, "allow_direct": true, "wait_s": 30 });
+    let opened = claude.json("profile_launch", launch(json!([shop]))).await;
+    assert_eq!(opened[0]["state"], "failed", "{opened}");
+    let mine = profile(&core).await;
+    let (told, asked) = tokio::join!(
+        claude.call("profile_launch", launch(json!([shop, mine]))),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(asked["command"], "profile_launch_direct");
+}
+
 /// The question shows neither of the passwords, but a yes to one is no yes to the other.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_with_another_password_is_another_question() {

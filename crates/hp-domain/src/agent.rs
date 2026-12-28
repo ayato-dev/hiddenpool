@@ -243,10 +243,9 @@ impl Command {
     }
 
     /// Sites will see the address of this computer, now or whenever the profile opens. A new
-    /// profile has nothing to give away yet.
+    /// profile has nothing to give away yet, and of a start only the cards of its profiles tell.
     fn is_direct(&self) -> bool {
         match self {
-            Self::ProfileLaunch(request) => request.allow_direct,
             Self::ProfileReroute(request) => request.route_id == RouteId::DIRECT,
             Self::ProfileUpdate(request) => {
                 let patch = &request.patch;
@@ -521,10 +520,6 @@ mod tests {
     #[test]
     fn whoever_goes_past_the_proxy_needs_two_rights() {
         let id = ProfileId::new();
-        let launch = |direct: bool| json!({ "profile_ids": [id], "allow_direct": direct });
-        assert_eq!(areas("profile_launch", launch(false)), [Area::Open]);
-        let both = [Area::Open, Area::Direct];
-        assert_eq!(areas("profile_launch", launch(true)), both);
         let patch = |patch: serde_json::Value| json!({ "profile_id": id, "patch": patch });
         let named = patch(json!({ "name": "A" }));
         assert_eq!(areas("profile_update", named), [Area::Edit]);

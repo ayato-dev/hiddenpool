@@ -233,9 +233,11 @@ impl Core {
             Command::ProfileLaunch(ProfileLaunch {
                 profile_ids,
                 remove_foreign,
+                allow_direct,
                 ..
             }) => {
-                if sessions.goes_direct(profile_ids, Purpose::Work).await {
+                let work = Purpose::Work;
+                if sessions.goes_direct(profile_ids, work, *allow_direct).await {
                     wish.add(Area::Direct);
                 }
                 // The person has put those extensions there, with whatever they keep.
@@ -259,7 +261,7 @@ impl Core {
                 if sessions.make_sure_closed(&ids).is_ok() {
                     wish.add(Area::Open);
                 }
-                if sessions.goes_direct(&ids, Purpose::Cookies).await {
+                if sessions.goes_direct(&ids, Purpose::Cookies, false).await {
                     wish.add(Area::Direct);
                 }
             }
@@ -274,6 +276,12 @@ impl Core {
             Command::ExtensionAcceptUpdate(mut request) if request.version.is_none() => {
                 let id = request.extension_id;
                 request.version = self.inner.extensions.newest_version(id).await;
+                request.into()
+            }
+            // About those that have a proxy nobody is asked, and it may be gone when they open.
+            Command::ProfileLaunch(mut request) if request.allow_direct => {
+                let (sessions, ids) = (&self.inner.sessions, &request.profile_ids);
+                request.allow_direct = sessions.goes_direct(ids, Purpose::Work, true).await;
                 request.into()
             }
             Command::TrashEmpty(_) => {

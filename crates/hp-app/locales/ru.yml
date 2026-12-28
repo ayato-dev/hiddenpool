@@ -2029,7 +2029,7 @@ agents:
     route_import: "Добавить список прокси"
     route_check: "Проверить прокси"
     route_distribute: "Назначить прокси профилям"
-    route_distribute_direct: "Назначить прокси профилям и оставить некоторые без прокси"
+    route_distribute_direct: "Сменить прокси профилей и оставить некоторые или все без прокси"
     subscription_list: "Посмотреть подписки"
     subscription_add: "Добавить подписку"
     subscription_refresh: "Обновить подписки"

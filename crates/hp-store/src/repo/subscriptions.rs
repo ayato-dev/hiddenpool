@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use hp_domain::profile::RouteName;
-use hp_domain::route::{Listed, Password};
+use hp_domain::route::{Listed, Password, Way};
 use hp_domain::subscription::{FetchProblem, SubscriptionCard, Usage};
 use hp_domain::{RouteId, Secret, SubscriptionId};
 use rusqlite::{Connection, Row};
@@ -219,6 +219,10 @@ fn take(
                     renewed.push(kept.id);
                 }
             }
+            // The person has saved this VPN as well, and its keys are for one way only.
+            None if matches!(listed.way, Way::Tunnel(_))
+                && routes::same(conn, &listed.way, listed.password.expose(), Some(key))?
+                    .is_some() => {}
             None => new.push(listed),
         }
     }

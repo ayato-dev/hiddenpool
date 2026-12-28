@@ -501,6 +501,8 @@ pub enum Aspect {
     Gpu,
     /// Whether it answers to fingers as a phone does.
     Touch,
+    /// What the bars of the system leave of the screen.
+    Available,
     /// The points of the screen in one CSS pixel.
     Density,
     Battery,

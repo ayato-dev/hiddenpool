@@ -130,17 +130,16 @@ fn seen(machine: &Value, data: &Path, lies: bool) -> Value {
         "memory": memory.map_or(8, |bytes| bytes >> 30),
         "languages": languages,
         "zone": zone.unwrap_or("Asia/Tokyo"),
+        "locale": languages[0],
     });
     let screen = &machine["screen"];
-    let has_battery = machine["battery"]["present"] == true;
-    let none = json!({ "charging": true, "level": 1 });
     json!({
         "page": page, "frame": page, "worker": page,
         "screen": [screen["width"], screen["height"]],
-        "free": [screen["avail_top"], screen["avail_height"]],
+        "free": screen["avail_height"],
         "density": screen["device_pixel_ratio"].as_f64().unwrap_or(1.),
         "version": machine["platform"]["version"],
-        "battery": if has_battery { &machine["battery"] } else { &none },
+        "battery": machine["battery"]["level"].as_f64().unwrap_or(1.),
         "driven": false, "calls": [], "location": if may_ask { "prompt" } else { "denied" },
     })
 }

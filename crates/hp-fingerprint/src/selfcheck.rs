@@ -103,8 +103,13 @@ pub fn compare(identity: &Identity, stand: &Stand, seen: &Value) -> Vec<Finding>
             );
         }
     }
-    if let Some(size) = identity.screen {
-        note(Aspect::Screen, screen(identity, size, seen));
+    let monitor = stand.monitor.map(Monitor::css_size);
+    // This computer shows whatever monitor the window stands on.
+    let is_told = identity.device.is_some() || identity.is_drawn() || identity.screen != monitor;
+    if let Some(size) = identity.screen.filter(|_| is_told) {
+        for (aspect, outcome) in screen(identity, size, seen) {
+            note(aspect, outcome);
+        }
     }
     for (aspect, outcome) in scale(identity, stand.monitor, seen) {
         note(aspect, outcome);
@@ -120,7 +125,12 @@ pub fn compare(identity: &Identity, stand: &Stand, seen: &Value) -> Vec<Finding>
                 .join(", ")
         };
         let (wanted, shown) = (geo.languages.join(", "), list(&page["languages"]));
-        note(Aspect::Language, told(wanted == shown, &wanted, &shown));
+        let language = if wanted == shown {
+            language(&wanted, page["locale"].as_str().unwrap_or_default())
+        } else {
+            told(false, &wanted, &shown)
+        };
+        note(Aspect::Language, language);
         let shown = page["zone"].as_str().unwrap_or_default();
         let is_so = is_same_zone(shown, &geo.time_zone);
         note(Aspect::TimeZone, told(is_so, &geo.time_zone, shown));
@@ -172,20 +182,29 @@ fn version(identity: &Identity, shown: Option<&str>) -> Outcome {
     told(is_so, wanted, shown)
 }
 
-/// The size, and that the bars every Windows and every Mac has take something of it.
-fn screen(identity: &Identity, size: ScreenSize, seen: &Value) -> Outcome {
-    let numbers = |shown: &Value| (shown[0].as_u64(), shown[1].as_u64());
-    let whole = (Some(size.width.into()), Some(size.height.into()));
+/// Whether the browser itself writes in the first of the languages it `tells`.
+fn language(tells: &str, writes: &str) -> Outcome {
+    let ends = ['-', ','];
+    let is_so = tells.split(ends).next() == writes.split(ends).next();
+    told(is_so, tells, writes)
+}
+
+/// Its size, and that every device with Windows or macOS has bars that take something of it. Those of
+/// this computer are where the person has put them.
+fn screen(identity: &Identity, size: ScreenSize, seen: &Value) -> Vec<(Aspect, Outcome)> {
+    let shown = &seen["screen"];
+    let is_so = shown[0] == size.width && shown[1] == size.height;
+    let wanted = format!("{} × {}", size.width, size.height);
+    let shown = format!("{} × {}", shown[0], shown[1]);
+    let mut found = vec![(Aspect::Screen, told(is_so, &wanted, &shown))];
     let has_bars = matches!(identity.os.family, OsFamily::Windows | OsFamily::Macos);
-    let (_, free) = numbers(&seen["free"]);
-    let is_free = free.is_some_and(|free| free < size.height.into());
-    // Those of this computer are where the person has put them.
-    let fits = is_free || !has_bars || identity.device.is_none();
-    let words = |width: &Value, height: &Value| format!("{width} × {height}");
-    let shown = words(&seen["screen"][0], &seen["screen"][1]);
-    let shown = format!("{shown} ({})", seen["free"][1]);
-    let wanted = words(&size.width.into(), &size.height.into());
-    told(numbers(&seen["screen"]) == whole && fits, &wanted, &shown)
+    if has_bars && identity.device.is_some() {
+        let free = &seen["free"];
+        let is_less = free.as_u64().is_some_and(|free| free < size.height.into());
+        let wanted = format!("< {}", size.height);
+        found.push((Aspect::Available, told(is_less, &wanted, &free.to_string())));
+    }
+    found
 }
 
 /// The scale of the page and that of its headers, where the browser is told one: of this computer it
@@ -199,7 +218,6 @@ fn scale(identity: &Identity, monitor: Option<Monitor>, seen: &Value) -> Vec<(As
     let Some(wanted) = own.or(real) else {
         return Vec::new();
     };
-    let percent = |shown: f64| format!("{} %", (shown * 100.).round() / 100.);
     let compared = |shown: Option<f64>| {
         let is_so = shown.is_some_and(|shown| (shown - wanted).abs() < 0.01);
         let shown = shown.map_or_else(|| "-".to_owned(), percent);
@@ -222,12 +240,17 @@ fn scale(identity: &Identity, monitor: Option<Monitor>, seen: &Value) -> Vec<(As
 }
 
 /// A computer without a battery tells of a full one.
-fn battery(identity: &Identity, seen: &Value) -> Outcome {
+fn battery(identity: &Identity, level: &Value) -> Outcome {
     let charge = identity.device.as_ref().and_then(|device| device.battery);
-    let charge = charge.unwrap_or(Device::FULL);
-    let is_so = seen["charging"] == (charge >= Device::FULL)
-        && seen["level"].as_f64() == Some(f64::from(charge) / 100.);
-    told(is_so, &format!("{charge} %"), &seen.to_string())
+    let wanted = format!("{} %", charge.unwrap_or(Device::FULL));
+    level.as_f64().map_or(Outcome::Unknown, |level| {
+        let shown = percent(level * 100.);
+        told(shown == wanted, &wanted, &shown)
+    })
+}
+
+fn percent(number: f64) -> String {
+    format!("{} %", (number * 100.).round() / 100.)
 }
 
 fn told(is_so: bool, expected: &str, actual: &str) -> Outcome {
@@ -323,9 +346,9 @@ mod tests {
         let page = json!({ "agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) \
                 Gecko/20100101 Firefox/159.0",
             "platform": "Win32", "cores": cores, "memory": null, "languages": geo.languages,
-            "zone": "Europe/Kyiv", "offset": -120 });
+            "zone": "Europe/Kyiv", "locale": "de", "offset": -120 });
         json!({ "page": page, "frame": page, "worker": page, "screen": [1920, 1080],
-            "free": [0, 1032], "density": 1, "version": null, "battery": null, "asked": null,
+            "free": 1032, "density": 1, "version": null, "battery": null, "asked": null,
             "driven": false, "location": "prompt", "calls": [
                 "candidate:0 1 UDP 2122252543 4e2033db.local 49937 typ host",
                 "candidate:1 1 UDP 1686052863 198.51.100.1 80 typ srflx raddr 0.0.0.0 rport 0" ] })
@@ -372,6 +395,9 @@ mod tests {
             [Aspect::Worker]
         );
         assert_eq!(break_("/driven", json!(true)), [Aspect::Driven]);
+        // It has no interface in German and writes its dates in English.
+        let broken = break_("/page/locale", json!("en-US"));
+        assert_eq!(broken, [Aspect::Language, Aspect::Frame, Aspect::Worker]);
         assert_eq!(break_("/location", json!("granted")), [Aspect::Location]);
         // Nobody knows where the exit is, so sites have to be refused.
         let nowhere = Stand {
@@ -425,10 +451,8 @@ mod tests {
             wrong.filter(|aspect| own.contains(aspect)).collect()
         };
         let told = |version: &str, density: f64, header: &str, charge: u8| {
-            let level = f64::from(charge) / 100.;
             json!({ "page": { "platform": "Win32" }, "version": version, "density": density,
-                "asked": { "sec-ch-dpr": header },
-                "battery": { "charging": charge == Device::FULL, "level": level } })
+                "asked": { "sec-ch-dpr": header }, "battery": f64::from(charge) / 100. })
         };
         let windows = device(DeviceKind::Windows);
         let good = told("19.0.0", 1.25, "1.25", 40);
@@ -458,6 +482,40 @@ mod tests {
         let frozen = told("10.0.0", 1.5, "1.5", 62);
         let both = [Aspect::System, Aspect::Battery];
         assert_eq!(wrong(&this, Some(real), frozen), both);
+    }
+
+    #[test]
+    fn a_device_has_bars_and_this_computer_the_monitor_its_window_is_on() {
+        let size = |width, height| ScreenSize { width, height };
+        let wrong = |identity: &Identity, monitor: Option<Monitor>, free: u32| {
+            let stand = Stand { monitor, ..stand() };
+            let seen = json!({ "screen": [1920, 1080], "free": free });
+            let found = compare(identity, &stand, &seen).into_iter();
+            let found = found.filter(|found| found.outcome != Outcome::Fine);
+            let own = [Aspect::Screen, Aspect::Available];
+            let found = found.map(|found| found.aspect);
+            found
+                .filter(|aspect| own.contains(aspect))
+                .collect::<Vec<_>>()
+        };
+        let mut windows = identity_of(DeviceKind::Windows);
+        windows.screen = Some(size(1920, 1080));
+        assert_eq!(wrong(&windows, None, 1032), []);
+        assert_eq!(wrong(&windows, None, 1080), [Aspect::Available]);
+        windows.screen = Some(size(1536, 864));
+        assert_eq!(wrong(&windows, None, 816), [Aspect::Screen]);
+
+        // Its check may open on the second one, and the bars may hide.
+        let mut this = identity();
+        this.screen = Some(size(2560, 1440));
+        let own = Monitor {
+            width: 2560,
+            height: 1440,
+            scale_percent: 100,
+        };
+        assert_eq!(wrong(&this, Some(own), 1080), []);
+        this.screen = Some(size(1536, 864));
+        assert_eq!(wrong(&this, Some(own), 1080), [Aspect::Screen]);
     }
 
     #[test]

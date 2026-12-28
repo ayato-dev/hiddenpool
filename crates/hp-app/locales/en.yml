@@ -757,6 +757,7 @@ profiles:
         driven: "Automation"
         gpu: "Graphics card (WebGL)"
         touch: "Touchscreen"
+        available: "Available screen height"
         density: "Scale"
         battery: "Battery"
         headers: "Scale in request headers"

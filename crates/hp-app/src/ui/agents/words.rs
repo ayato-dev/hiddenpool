@@ -387,6 +387,10 @@ mod tests {
                 "route_distribute_direct",
             ];
             for name in names.map(|name| name.as_str()).chain(beyond) {
+                "profile_launch_edit",
+                "profile_launch_edit_delete",
+                "profile_launch_edit_direct",
+                "profile_launch_edit_direct_delete",
                 let words = does(name, cx);
                 assert!(!words.contains("agents.does"), "{words}");
             }

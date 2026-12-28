@@ -11,6 +11,7 @@ use crate::command::{Command, CommandName};
 use crate::error::ErrorCode;
 use crate::id::{AgentId, AskId, ProfileId, RouteId};
 use crate::profile::{AgentName, LaunchMode, Startup};
+use crate::session::OnMismatch;
 
 /// What the person has decided about one kind of things an agent does. The later is the stricter.
 #[derive(
@@ -220,6 +221,7 @@ impl Command {
         }
         let name = self.name();
         let besides = [
+            (self.changes_fingerprints(), Area::Edit),
             (self.is_direct(), Area::Direct),
             (self.gives_proxies(), Area::Proxies),
             (self.names_pages(), Area::UsePages),
@@ -240,6 +242,12 @@ impl Command {
             _ => None,
         };
         mode == Some(LaunchMode::Managed)
+    }
+
+    /// To another place or another computer, for every start after this one too.
+    fn changes_fingerprints(&self) -> bool {
+        matches!(self, Self::ProfileLaunch(request)
+            if [request.on_geo_mismatch, request.on_computer_change].contains(&OnMismatch::Fit))
     }
 
     /// Sites will see the address of this computer, now or whenever the profile opens. A new
@@ -538,6 +546,18 @@ mod tests {
             areas("cookie_list", json!({ "profile_id": id })),
             [Area::See]
         );
+    }
+
+    #[test]
+    fn whoever_changes_a_fingerprint_with_a_start_needs_the_right_to_edit() {
+        let launch = |field: &str, answer: &str| {
+            let params = json!({ "profile_ids": [ProfileId::new()], field: answer });
+            areas("profile_launch", params)
+        };
+        for field in ["on_geo_mismatch", "on_computer_change"] {
+            assert_eq!(launch(field, "align"), [Area::Open, Area::Edit]);
+            assert_eq!(launch(field, "as_is"), [Area::Open]);
+        }
     }
 
     #[test]

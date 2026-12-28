@@ -137,8 +137,20 @@ struct Kept {
     is_refused: bool,
 }
 
+/// How the names of all the keys begin.
+const ENTRIES: &str = "HiddenPool vault-dek-";
+
 fn entry(instance: &str, version: i64) -> String {
-    format!("HiddenPool vault-dek-{instance}-v{version}")
+    format!("{ENTRIES}{instance}-v{version}")
+}
+
+fn read(keychain: &dyn Keychain, entry: &str) -> Result<Option<Key>, StoreError> {
+    let bytes = keychain.read(entry)?;
+    Ok(bytes.and_then(|bytes| Key::from_bytes(bytes.expose())))
+}
+
+fn write(keychain: &dyn Keychain, entry: &str, key: &Key) -> Result<(), StoreError> {
+    Ok(keychain.write(entry, &Secret::new(key.expose().to_vec()))?)
 }
 
 /// Takes the key of the secrets out of the system, together with the data they belong to.
@@ -168,7 +180,7 @@ impl Vault {
             return Ok(Arc::clone(key));
         }
         let key = match self.check_value().await? {
-            Some((version, check)) => self.find(version, &check).await,
+            Some((version, check)) => self.find(version, check).await,
             None => self.make().await,
         };
         kept.is_refused = matches!(key, Err(StoreError::Keychain(_)));
@@ -230,33 +242,45 @@ impl Vault {
         self.store.read(read).await
     }
 
-    async fn find(&self, version: i64, check: &Sealed) -> Result<VaultKey, StoreError> {
-        let (keychain, entry) = (Arc::clone(&self.keychain), self.entry(version));
-        let bytes = blocking(move || Ok(keychain.read(&entry)?)).await?;
-        let key = bytes.and_then(|bytes| Key::from_bytes(bytes.expose()));
-        let key = key.ok_or(StoreError::VaultKeyMissing)?;
-        // The key of another database under our name.
-        key.open(check_place(version), check)
-            .map_err(|_| StoreError::VaultKeyMissing)?;
-        Ok(VaultKey { key, version })
+    async fn find(&self, version: i64, check: Sealed) -> Result<VaultKey, StoreError> {
+        let (keychain, own) = (Arc::clone(&self.keychain), self.entry(version));
+        blocking(move || {
+            // Under our name there may be the key of another database.
+            let opens = |key: &Key| key.open(check_place(version), &check).is_ok();
+            let kept = read(&*keychain, &own)?;
+            let is_vacant = kept.is_none();
+            if let Some(key) = kept.filter(opens) {
+                return Ok(VaultKey { key, version });
+            }
+            // The folder has moved since, or its drive has got another letter.
+            for before in keychain.names(ENTRIES)? {
+                let Some(key) = read(&*keychain, &before)?.filter(opens) else {
+                    continue;
+                };
+                // The folder may have been copied, and whoever deletes the other one takes its key
+                // along.
+                if is_vacant && let Err(error) = write(&*keychain, &own, &key) {
+                    tracing::warn!(%error, "the key stays under the name it had before");
+                }
+                return Ok(VaultKey { key, version });
+            }
+            Err(StoreError::VaultKeyMissing)
+        })
+        .await
     }
 
     async fn make(&self) -> Result<VaultKey, StoreError> {
         let version = FIRST_VERSION;
         let (keychain, entry) = (Arc::clone(&self.keychain), self.entry(version));
         let key = blocking(move || {
-            let kept = || {
-                let kept = keychain.read(&entry)?;
-                Ok::<_, StoreError>(kept.and_then(|kept| Key::from_bytes(kept.expose())))
-            };
             // Copies of this database may have secrets under it.
-            if let Some(key) = kept()? {
+            if let Some(key) = read(&*keychain, &entry)? {
                 return Ok(key);
             }
             let key = Key::random()?;
-            keychain.write(&entry, &Secret::new(key.expose().to_vec()))?;
+            write(&*keychain, &entry, &key)?;
             // A keychain that lost the key silently would lose every password later.
-            if kept()?.is_none_or(|kept| kept.expose() != key.expose()) {
+            if read(&*keychain, &entry)?.is_none_or(|kept| kept.expose() != key.expose()) {
                 return Err(StoreError::VaultKeyMissing);
             }
             Ok(key)

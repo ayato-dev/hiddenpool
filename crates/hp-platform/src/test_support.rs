@@ -232,6 +232,12 @@ impl crate::keychain::Keychain for MemoryKeychain {
         Ok(())
     }
 
+    fn names(&self, beginning: &str) -> Result<Vec<String>, crate::PlatformError> {
+        let mut names: Vec<_> = self.entries().keys().cloned().collect();
+        names.retain(|name| name.starts_with(beginning));
+        Ok(names)
+    }
+
     fn remove(&self, name: &str) -> Result<(), crate::PlatformError> {
         self.entries().remove(name);
         Ok(())

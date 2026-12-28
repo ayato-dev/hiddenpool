@@ -199,7 +199,7 @@ hiddenpool-console cli profile_list
 hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
 ```
 
-Для опасных команд нужен флаг `--yes`. В PowerShell 5 кавычки внутри JSON экранируются: `\"`.
+Для опасных команд нужен флаг `--yes`. С флагом `--wait` команда `engine_install` отвечает, когда браузер установлен. В PowerShell 5 кавычки внутри JSON экранируются: `\"`.
 
 На Mac команды принимает сама программа:
 

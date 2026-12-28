@@ -199,7 +199,7 @@ hiddenpool-console cli profile_list
 hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
 ```
 
-Dangerous commands need the `--yes` flag. In PowerShell 5, escape quotes inside JSON as `\"`.
+Dangerous commands need the `--yes` flag. With `--wait`, `engine_install` answers when the browser is installed. In PowerShell 5, escape quotes inside JSON as `\"`.
 
 On a Mac, the program itself takes the commands:
 

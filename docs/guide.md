@@ -65,6 +65,8 @@ There are two cases HiddenPool can't close:
 - **Bypass rules in the client itself.** Happ and similar programs often come with a rule such as "Russian sites go direct". Those sites see your real address although all the others see the VPN. Turn the rule off.
 - **The client starts passing traffic straight through without breaking a single connection.** A site may then see your real address until the next comparison, up to 5 seconds.
 
+Through a local proxy, the names of the sites a profile opens are also asked of Cloudflare, Google or Quad9: a name that leads to your computer or your router is not opened. They are asked through the same proxy, so they see its address and not yours.
+
 It is safer not to depend on another program: add your subscription link or your VLESS, Trojan, Shadowsocks or WireGuard server to HiddenPool itself. Then the profile has no other way out at all.
 
 ## Going without a proxy, or through a VPN

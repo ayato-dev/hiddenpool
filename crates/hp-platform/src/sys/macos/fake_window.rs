@@ -11,6 +11,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
 
+use super::browsers::programs;
 use crate::PlatformError;
 
 const FAR_AWAY: f64 = -32_000.0;
@@ -63,6 +64,12 @@ impl Delegate {
         // SAFETY: the signature is that of `init` of `NSObject`.
         unsafe { msg_send![super(this), init] }
     }
+}
+
+/// The names the system shows for these processes, in the Dock too.
+pub fn names_of(pids: &[u32]) -> Vec<String> {
+    let names = programs(pids).filter_map(|program| program.localizedName());
+    names.map(|name| name.to_string()).collect()
 }
 
 /// Shows the window and returns when it was asked to close. A `stubborn` one never does.

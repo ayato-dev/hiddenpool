@@ -1183,7 +1183,7 @@ async fn are_in_the_dock(core: &TestCore, ids: &Value, browsers: &Path) {
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 }
 
-/// Each with a button of its own, for the windows its pages open too, and the icon follows the picture.
+/// Each under a button of its own with its picture, and the windows its pages open are there too.
 #[cfg(windows)]
 async fn are_in_the_taskbar(core: &TestCore, ids: &Value, browsers: &Path) {
     use hp_platform::test_support::{Worn, worn_by};
@@ -1205,7 +1205,11 @@ async fn are_in_the_taskbar(core: &TestCore, ids: &Value, browsers: &Path) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    until(&|worn| numbers_of(worn) == [1, 2]).await;
+    let two = until(&|worn| numbers_of(worn) == [1, 2]).await;
+    let picture = json!({ "picture": { "shape": "star", "color": "plum" } });
+    let edit = json!({ "profile_id": ids[0], "patch": picture });
+    ask(core, "profile_update", edit).await;
+    until(&|worn| numbers_of(worn) == [1, 2] && worn != two).await;
 
     let agent = Caller::Mcp {
         agent_id: AgentId::new(),
@@ -1226,15 +1230,10 @@ async fn are_in_the_taskbar(core: &TestCore, ids: &Value, browsers: &Path) {
     let button = lines.find(|line| line.contains("button")).unwrap();
     let is_name = |word: &&str| word.starts_with('e') && word[1..].parse::<u32>().is_ok();
     let button = button.split(' ').find(is_name).unwrap();
-    call("page_click", json!({ "profile_id": ids[1], "ref": button })).await;
-    let three = until(&|worn| numbers_of(worn).len() == 3).await;
-    let both = three.windows(2).filter(|pair| pair[0] == pair[1]);
-    assert_eq!(both.count(), 1, "{three:?}");
-
-    let picture = json!({ "picture": { "shape": "star", "color": "plum" } });
-    let edit = json!({ "profile_id": ids[0], "patch": picture });
-    ask(core, "profile_update", edit).await;
-    until(&|worn| numbers_of(worn).len() == 3 && worn != three).await;
+    let click = json!({ "profile_id": ids[1], "ref": button });
+    call("page_click", click).await;
+    // Chromium gives this one the icon of its site.
+    until(&|worn| matches!(numbers_of(worn)[..], [1, 1 | 2, 2])).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

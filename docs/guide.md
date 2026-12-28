@@ -8,6 +8,7 @@ HiddenPool works the same way on Windows and macOS; differences are noted where 
 - [If a proxy stops working](#if-a-proxy-stops-working)
 - [Going without a proxy, or through a VPN](#going-without-a-proxy-or-through-a-vpn)
 - [Fingerprints](#fingerprints)
+- [Disposable profiles](#disposable-profiles)
 - [Profile passwords](#profile-passwords)
 - [Moving to another computer](#moving-to-another-computer)
 - [Extensions](#extensions)
@@ -122,6 +123,29 @@ To use the device again, click **Save as preset** in the configuration or in the
 - To rename or delete a preset, click **Edit presets** in the same list of models. Profiles with that device stay as they are.
 
 A preset works only in the browser it was made for: Chrome and Firefox name the same graphics card differently.
+
+## Disposable profiles
+
+A disposable profile starts from scratch on every launch: a new fingerprint and no cookies. When you close it, its cookies, history and downloaded files are gone. To create one, open **Additional settings** in the new profile window and set **Profile type** to **Disposable**.
+
+Where its data is kept while it is open:
+
+- **macOS**: in memory. HiddenPool does not write it to the disk.
+- **Windows with WinFsp**: the same.
+- **Windows without WinFsp**: on the disk, and deleted when the profile closes. A recovery program might still find some of it.
+
+WinFsp is a free driver. HiddenPool offers to install it the first time you open a disposable profile; Windows asks for administrator rights. If you chose **Not now**, choose **Disposable** in the new profile window and click **Data**. If another program has brought an older WinFsp, HiddenPool offers to update it: disconnect the disks of that program first. When you uninstall HiddenPool, WinFsp stays; remove it in Windows Settings if nothing else uses it.
+
+Good to know:
+
+- A profile gets up to a quarter of the computer's memory on Windows, and up to an eighth, but no more than 4 GB, on a Mac. When that is full, the browser says that the disk is full. On Windows it says so earlier if less than a sixteenth of the computer's memory is free, but the first 128 MB are always there for a profile. Don't use a disposable profile for large downloads.
+- Move a downloaded file out of the profile's folder before you close the profile if you want to keep it.
+- On Windows, SmartScreen doesn't check programs downloaded in such a profile: the mark "from the internet" is lost in memory. Run only files you trust.
+- Other programs keep their own traces: a downloaded file you open in one of them may stay in its list of recent files or among the temporary files.
+- If HiddenPool crashes, the browser and its data stay until you close the browser.
+- **Hibernation** writes the whole memory to the disk, open profiles included. Windows can also move parts of the browser's own memory and the names of open files to its page file; in Firefox, some of those names contain the addresses of sites. HiddenPool can't prevent either. So a trace of a site may stay on the disk after the profile is closed. Turn on BitLocker or device encryption, or turn hibernation off with `powercfg /hibernate off`. A Mac encrypts what it writes there.
+
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos: https://github.com/winfsp/winfsp
 
 ## Profile passwords
 
@@ -266,5 +290,6 @@ A new version may bring newer browsers. Your profiles stay on the one they have 
 | macOS won't open the program | Click **Done**, then go to **System Settings** → **Privacy & Security** and click **Open Anyway** at the bottom |
 | HiddenPool asks to be moved to Applications | It was opened from inside the `.dmg` file. Drag it to Applications and open it there |
 | A profile won't open | The reason is shown in its row. If it is the proxy, HiddenPool offers to try again or to choose another one |
+| WinFsp does not start | Restart the computer. If that doesn't help, remove WinFsp in Windows Settings and open a disposable profile again |
 | A proxy doesn't respond | Click **Check** on the **Proxies** page to see which step failed |
 | Support asks for details | Settings, **Diagnostics**, **Support information**. It contains no passwords or profile names |

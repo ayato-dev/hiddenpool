@@ -21,6 +21,10 @@ Downloaded when they are needed, each from its author and under its own license:
   https://github.com/daijro/camoufox
 - Xray-core, Mozilla Public License 2.0: https://github.com/XTLS/Xray-core
 - Tor, BSD 3-Clause, and lyrebird, BSD 2-Clause: https://www.torproject.org
+- WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, GNU General Public License 3.0
+  with an exception for free software: https://github.com/winfsp/winfsp. It is installed only on Windows
+  and only when the person asks for it. HiddenPool loads its library under that exception; whoever makes
+  a program out of HiddenPool that is not free software needs a license from its author.
 - IP to City Lite and IP to ASN Lite by DB-IP, Creative Commons Attribution 4.0:
   https://db-ip.com
 

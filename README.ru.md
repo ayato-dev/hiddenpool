@@ -228,7 +228,7 @@ hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
 
 В HiddenPool нет телеметрии и учётных записей. Сама программа выходит в интернет только сюда:
 
-- GitHub: обновления, браузеры, Xray и готовые расширения; сайт Tor Project: Tor;
+- GitHub: обновления, браузеры, Xray, готовые расширения, а на Windows и WinFsp; сайт Tor Project: Tor;
 - DB-IP: база стран и городов;
 - Chrome Web Store и Firefox Add-ons: расширения, которые вы добавляете, и дважды в день их новые версии;
 - серверы подписок, которые вы добавляете;
@@ -262,5 +262,7 @@ cargo run -p hp-app
 ## Лицензия
 
 [MIT](LICENSE-MIT) или [Apache 2.0](LICENSE-APACHE), на ваш выбор. Браузеры распространяются под своими лицензиями: AliasMode под GPL-3.0, Camoucat под MPL-2.0. Остальные компоненты перечислены в [NOTICE](NOTICE).
+
+На Windows [одноразовые профили](docs/guide.ru.md#одноразовые-профили) хранит в памяти необязательный драйвер: WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp. Его лицензия разрешает это свободным программам. Для закрытой программы на основе HiddenPool нужна отдельная лицензия WinFsp.
 
 Правила сайтов и законы своей страны каждый соблюдает сам.

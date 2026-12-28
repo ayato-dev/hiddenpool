@@ -228,7 +228,7 @@ On a Mac the app itself takes the same commands: `/Applications/HiddenPool.app/C
 
 HiddenPool has no telemetry and no accounts. By itself it goes online only to:
 
-- GitHub for its updates, the browsers, Xray and ready-made extensions, and the Tor Project for Tor;
+- GitHub for its updates, the browsers, Xray, ready-made extensions and, on Windows, WinFsp, and the Tor Project for Tor;
 - DB-IP for the list of countries and cities;
 - Chrome Web Store and Firefox Add-ons for the extensions you add, and twice a day for their new versions;
 - the servers of the subscriptions you add;
@@ -262,5 +262,7 @@ Please report vulnerabilities privately, as described in [SECURITY.md](SECURITY.
 ## License
 
 [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your choice. The browsers come under their own licenses: AliasMode under GPL-3.0, Camoucat under MPL-2.0. The other components are listed in [NOTICE](NOTICE).
+
+On Windows, [disposable profiles](docs/guide.md#disposable-profiles) are kept in memory by an optional driver: WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos, https://github.com/winfsp/winfsp. Its license lets free software use it; a closed-source program made from HiddenPool needs a license of its own.
 
 You are responsible for following the rules of the sites you use and the laws of your country.

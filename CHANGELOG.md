@@ -5,8 +5,14 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 
 ## Unreleased
 
+### Added
+
+- On Windows, cookies, history and downloads of a disposable profile are kept in memory, and HiddenPool does not write them to the disk. This needs WinFsp, a free driver: HiddenPool offers to install it when you create or open such a profile. Without it, they are on the disk until the profile closes, and the new profile window says so. Windows itself can still write parts of the browser's memory and the names of open files to its page file or hibernation file; the [guide](docs/guide.md#disposable-profiles) tells how to live with that.
+
 ### Fixed
 
+- On Windows, a browser that crashed could leave a report with a part of its memory on the disk.
+- On Windows, Firefox put the names of downloaded files into the list of recent files, and notifications of sites went into the database of Windows. Both browsers show them themselves now.
 - A profile whose proxy does not work did not open and only its row said why. A window tells the reason now: try again, or choose another proxy, and the profile opens with it.
 
 ## 0.3.0 - 2026-12-28

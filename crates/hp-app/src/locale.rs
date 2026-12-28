@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 
+use hp_domain::error::CommandError;
 use hp_domain::settings::Language;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +65,16 @@ impl Locale {
             .fold(self.text(key).into_owned(), |text, (name, value)| {
                 text.replace(&format!("%{{{name}}}"), value)
             })
+    }
+
+    /// The words for an error of the core. A refused value may come with a reason that has words of
+    /// its own.
+    pub fn explain(self, error: &CommandError) -> String {
+        let reason = error.message.args.get("reason");
+        let reason = reason.map(|reason| format!("refusals.{reason}"));
+        let key = reason.filter(|key| self.text(key) != *key);
+        self.text(key.as_ref().unwrap_or(&error.message.key))
+            .into_owned()
     }
 }
 

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 
 use schemars::JsonSchema;
@@ -38,6 +39,17 @@ macro_rules! names {
                 let room = Self::MAX_CHARS - number.len() - 1;
                 let start: String = self.0.chars().take(room).collect();
                 Self(format!("{} {number}", start.trim_end()))
+            }
+
+            /// The name with 1, 2 and so on after it, without end. Those whose [`Self::key`] is
+            /// `taken` are left out, so a second batch goes on where the first one has ended.
+            pub fn each_numbered(
+                &self,
+                taken: HashSet<String>,
+            ) -> impl Iterator<Item = Self> + use<> {
+                let name = self.clone();
+                let numbered = (1..).map(move |number| name.numbered(number));
+                numbered.filter(move |name| !taken.contains(&name.key()))
             }
 
             /// The name itself, or with 2, 3 and so on after it: the first one whose

@@ -19,7 +19,7 @@ use hp_domain::extension::Chosen;
 use hp_domain::identity::{DeviceKind, DeviceParts, Model, Preset};
 use hp_domain::profile::{
     EngineId, LaunchMode, LaunchOptions, Note, Picture as ChosenPicture, ProfileCard, ProfileKind,
-    ProfileName, Tag, numbered_names,
+    ProfileName, Tag,
 };
 use hp_domain::route::Password;
 use hp_domain::{GroupId, RouteId, StageId};
@@ -251,9 +251,9 @@ impl Create {
             Some(group) => group.name.to_string(),
             None => i18n::text("profiles.default_name", cx).to_string(),
         };
-        let taken = lists.profiles.iter().map(|card| card.name.as_str());
+        let taken = lists.profiles.iter().map(|card| card.name.key()).collect();
         self.suggested = ProfileName::new(&base).ok().and_then(|base| {
-            let first = numbered_names(&base, taken).next()?;
+            let first = base.each_numbered(taken).next()?;
             Some(Suggested { base, first })
         });
         let name = self.suggested.as_ref();

@@ -10,7 +10,7 @@ use hp_domain::command::profiles::{
 use hp_domain::identity::Identity;
 use hp_domain::profile::{
     EngineId, LAUNCH_SCHEMA, MAX_TAGS, Note, ProfileCard, ProfileKind, ProfileName, Seal, Tag,
-    VersionId, numbered_names,
+    VersionId,
 };
 use hp_domain::{ProfileId, RouteId};
 use rusqlite::{Connection, OptionalExtension as _, Row, ToSql, params};
@@ -649,10 +649,12 @@ fn first_stage(conn: &Connection) -> Result<Option<hp_domain::StageId>, StoreErr
         .transpose()
 }
 
-fn names_in_use(conn: &Connection) -> Result<Vec<String>, StoreError> {
-    let mut statement = conn.prepare_cached("SELECT name FROM profile WHERE deleted_at IS NULL")?;
-    let names = statement.query_map([], |row| row.get(0))?;
-    Ok(names.collect::<Result<_, _>>()?)
+/// Their keys.
+fn names_in_use(conn: &Connection) -> Result<HashSet<String>, StoreError> {
+    let sql = "SELECT name_key FROM profile WHERE deleted_at IS NULL";
+    let mut statement = conn.prepare_cached(sql)?;
+    let keys = statement.query_map([], |row| row.get(0))?;
+    Ok(keys.collect::<Result<_, _>>()?)
 }
 
 #[derive(Debug, Clone)]
@@ -723,10 +725,8 @@ impl ProfilesRepo {
                 let names = if identities.len() == 1 {
                     vec![request.name]
                 } else {
-                    let taken = names_in_use(conn)?;
-                    numbered_names(&request.name, taken.iter().map(String::as_str))
-                        .take(identities.len())
-                        .collect()
+                    let names = request.name.each_numbered(names_in_use(conn)?);
+                    names.take(identities.len()).collect()
                 };
                 let tags = distinct(None, request.tags)?;
                 let routes = in_turn(&request.route_ids);

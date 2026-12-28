@@ -1,11 +1,13 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+use std::collections::HashSet;
+
 use hp_domain::ProfileId;
 use hp_domain::command::engines::EngineRemove;
 use hp_domain::command::profiles::{ProfileCreate, ProfilePatch};
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, Note, ProfileCard, ProfileName, RouteName, StageName,
-    StartPage, Tag, VersionId, numbered_names,
+    StartPage, Tag, VersionId,
 };
 use hp_domain::text::{TextProblem, natural_key, search_key, text_key};
 use serde_json::json;
@@ -68,16 +70,16 @@ fn names_sort_the_way_people_count() {
 fn a_batch_is_numbered_and_goes_on_where_the_last_one_ended() {
     let base = ProfileName::new("Shop").unwrap();
     let two = |taken: &[&str]| -> Vec<String> {
-        numbered_names(&base, taken.iter().copied())
+        base.each_numbered(taken.iter().map(|&key| key.to_owned()).collect())
             .take(2)
             .map(|name| name.to_string())
             .collect()
     };
     assert_eq!(two(&[]), ["Shop 1", "Shop 2"]);
-    assert_eq!(two(&["shop 1", "Shop 3"]), ["Shop 2", "Shop 4"]);
+    assert_eq!(two(&["shop 1", "shop 3"]), ["Shop 2", "Shop 4"]);
 
     let long = ProfileName::new(&"ж".repeat(100)).unwrap();
-    let names: Vec<ProfileName> = numbered_names(&long, []).take(100).collect();
+    let names: Vec<ProfileName> = long.each_numbered(HashSet::new()).take(100).collect();
     assert_eq!(names.len(), 100);
     assert!(names[99].as_str().ends_with("ж 100"));
 }

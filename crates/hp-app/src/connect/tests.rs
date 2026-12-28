@@ -305,7 +305,7 @@ fn a_command_for_the_terminal_takes_the_old_entry_away_first() {
         let recipes = Program::Claude.by_hand(&places, &way());
         let spots: Vec<_> = recipes.iter().map(|recipe| recipe.spot.clone()).collect();
         assert!(
-            matches!(spots[..], [Spot::Terminal, Spot::File(_)]),
+            matches!(spots[..], [Spot::Terminal, Spot::File(_), Spot::File(_)]),
             "{spots:?}"
         );
         recipes[0].text.clone()

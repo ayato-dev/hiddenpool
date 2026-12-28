@@ -331,8 +331,6 @@ impl Program {
         if files.is_empty() {
             files.extend(self.usual_file(places));
         }
-        // Several files of one kind are the same file for its older and newer versions.
-        files.dedup_by_key(|(shape, _)| *shape);
         let recipes = files
             .iter()
             .flat_map(|(shape, file)| shape.recipes(file, way));

@@ -12,6 +12,7 @@ use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
 use super::labels;
 use super::opening::{Press, press};
 use super::password::{self, Work};
+use super::tests::session;
 use crate::ui::testing::Page;
 use crate::ui::{self, Ui};
 
@@ -137,6 +138,22 @@ fn a_password_opens_the_locked_ones_among_the_chosen(cx: &mut TestAppContext) {
     page.write(PASSWORD);
     page.press("enter");
     assert!(!page.has_dialog() && !page.card(locked).is_locked());
+}
+
+#[gpui_kit::test]
+fn whoever_locks_an_open_profile_hears_that_it_is_locked_later(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let (open, closed) = (page.sealed("Shop"), page.sealed("Ads"));
+    for (id, toasts) in [(closed, 0), (open, 1)] {
+        page.window.update(|window, cx| {
+            let store = Ui::global(cx).profiles.clone();
+            let runs = session(open, SessionState::Running { since: 0 });
+            store.update(cx, |store, cx| store.take_sessions(vec![runs], cx));
+            password::run(Work::Lock, vec![id], window, cx);
+        });
+        page.settle();
+        assert_eq!(page.toasts(), toasts);
+    }
 }
 
 #[gpui_kit::test]

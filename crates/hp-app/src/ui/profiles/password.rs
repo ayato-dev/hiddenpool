@@ -54,13 +54,22 @@ pub fn run(work: Work, ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
     open(purpose, ids, window, cx);
 }
 
-/// Everything that is unlocked is locked; what is open is locked when it closes.
+/// Everything that is unlocked is locked.
 pub fn lock_all(cx: &mut App) {
-    send(ProfileLock::default(), cx, |_, window, cx| {
+    lock(Vec::new(), cx);
+}
+
+/// `ids`: nobody means everybody. What is open is locked when it closes.
+fn lock(ids: Vec<ProfileId>, cx: &mut App) {
+    let request = ProfileLock {
+        profile_ids: ids.clone(),
+    };
+    send(request, cx, move |_, window, cx| {
         let lists = entries::lists(cx);
         let stays_open = |card: &ProfileCard| {
+            let is_meant = ids.is_empty() || ids.contains(&card.id);
             let session = lists.session(card.id);
-            card.seal.is_some() && session.is_some_and(SessionState::is_active)
+            is_meant && card.seal.is_some() && session.is_some_and(SessionState::is_active)
         };
         if lists.profiles.iter().any(stays_open) {
             let text = i18n::text("password.locked_later", cx);

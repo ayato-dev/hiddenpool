@@ -371,7 +371,7 @@ impl Page {
     }
 }
 
-fn session(profile_id: ProfileId, state: SessionState) -> Session {
+pub(super) fn session(profile_id: ProfileId, state: SessionState) -> Session {
     Session {
         profile_id,
         state,

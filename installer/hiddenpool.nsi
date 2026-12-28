@@ -322,7 +322,8 @@ Function StartAgain
       ${If} ${Errors}
         Exec '"$INSTDIR\${EXE}"'
       ${Else}
-        Exec '"$INSTDIR\${EXE}" --data-dir "$2"'
+        ; The same folder: a backslash before the quote would belong to the name.
+        Exec '"$INSTDIR\${EXE}" --data-dir "$2\."'
       ${EndIf}
     ${EndIf}
   ${EndIf}

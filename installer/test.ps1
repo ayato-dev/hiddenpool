@@ -19,6 +19,7 @@ if ((Test-Path $place) -or (Test-Path $key)) { throw "$Product is installed here
 # The data of whoever runs this stay out of it, and no window appears.
 $data = Join-Path ([IO.Path]::GetTempPath()) "hiddenpool-installer-$PID"
 $elsewhere = "$data in another place"
+$disk = 'P:'
 $env:HIDDENPOOL_DATA_DIR = $data
 $env:HIDDENPOOL_HEADLESS = '1'
 
@@ -115,6 +116,18 @@ try {
     Start-Sleep -Seconds 3
     $env:HIDDENPOOL_DATA_DIR = $data
 
+    # They lie in the root of a disk.
+    New-Item -ItemType Directory $elsewhere -Force > $null
+    subst $disk $elsewhere
+    (Start-Process $Setup -ArgumentList '/S', '/R', '/DATA', "$disk\" -PassThru).WaitForExit()
+    $env:HIDDENPOOL_DATA_DIR = "$disk\"
+    Wait-Program
+    Assert $true 'it finds its data in the root of a disk'
+    Invoke-Program @('cli', 'app_quit') *> $null
+    Start-Sleep -Seconds 3
+    subst $disk /D
+    $env:HIDDENPOOL_DATA_DIR = $data
+
     # An update that cannot be finished: one of the files is held.
     $before = (Get-ChildItem -Force $place).Name
     $held = [IO.File]::Open((Join-Path $place 'NOTICE'), 'Open', 'Read', 'None')
@@ -201,6 +214,7 @@ try {
     Assert (-not (Get-ItemProperty $autostart).HiddenPool) 'Windows does not start it any more'
     Assert (-not (Test-Path $key)) 'nothing of it is left'
 } finally {
+    if (Test-Path "$disk\") { subst $disk /D }
     foreach ($folder in $data, $elsewhere, $another) {
         if (Test-Path $folder) { Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue }
     }

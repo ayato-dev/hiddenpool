@@ -210,12 +210,12 @@ impl SessionsService {
     }
 
     /// Seals those of the profiles that lie in the open though nobody works with them.
-    async fn seal_late(&self, ids: &[ProfileId]) -> Result<(), CoreError> {
+    pub(super) async fn seal_late(&self, ids: &[ProfileId]) -> Result<(), CoreError> {
         for row in self.inner.parts.store.seals().list().await? {
             let id = row.profile_id;
             let is_waiting = ids.contains(&id) && self.seals().lies_open(&row);
             if is_waiting && self.seals().is_known(id) {
-                self.seal_open(id);
+                self.clear_up(id, &sealing(0, 0));
             }
         }
         Ok(())
@@ -245,7 +245,7 @@ impl SessionsService {
                 self.seals().lock(id, is_open || is_active(&entries, id));
             }
             if is_open && self.seals().is_known(id) {
-                self.seal_open(id);
+                self.clear_up(id, &sealing(0, 0));
             }
         }
         Ok(())
@@ -272,7 +272,7 @@ impl SessionsService {
             }
             for id in left_open {
                 tracing::info!(profile = %id, "the last start has left the profile open");
-                this.seal_open(*id);
+                this.clear_up(*id, &sealing(0, 0));
             }
             let waiting = this.seals().left_waiting().await;
             for id in waiting {
@@ -284,13 +284,6 @@ impl SessionsService {
                 this.tell();
             }
         });
-    }
-
-    /// Seals what lies in the open. Whoever works with the profile does it at the end anyway.
-    fn seal_open(&self, id: ProfileId) {
-        if let Ok(mut held) = self.hold_to_seal(&[id]) {
-            self.work_on(&mut held, id, |_, _| async { Ok(()) });
-        }
     }
 
     /// Nobody opens the profiles from now on, even if the work begins only later.

@@ -20,6 +20,8 @@ use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::session::{LaunchProblem, SealProblem, Session, SessionState};
 use hp_engines::Packages;
 use hp_platform::process::Identity;
+#[cfg(windows)]
+use hp_platform::process::Process;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 
@@ -162,6 +164,18 @@ impl Shop {
     async fn card(&self) -> ProfileCard {
         let card = json!({ "profile_id": self.card.id });
         serde_json::from_value(ask(&self.core, "profile_get", card).await).unwrap()
+    }
+
+    /// The program that shows a document from its browser.
+    #[cfg(windows)]
+    async fn reader(&self) -> Process {
+        loop {
+            let pid = self.kept("reader.txt").unwrap_or_default();
+            if let Ok(pid) = String::from_utf8(pid).unwrap().parse() {
+                return Process::open(pid).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// The main process of its browser, as the program would find it again.
@@ -593,6 +607,25 @@ async fn open_data_that_do_not_go_away_are_told_and_tried_again() {
     shop.open().await;
     assert_eq!(shop.kept("Cookies").unwrap(), b"new cookies");
     shop.close().await;
+}
+
+/// The document lies among the data, so they cannot go before it is closed.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn data_a_document_holds_go_when_it_is_closed() {
+    let shop = Shop::sealed().await;
+    let reads = json!({ "profile_id": shop.card.id, "patch": { "name": "Reads" } });
+    ask(&shop.core, "profile_update", reads).await;
+    shop.open().await;
+    let reader = shop.reader().await;
+    shop.ask("profile_stop", json!({})).await;
+    let problem = LaunchProblem::NotSealed(SealProblem::Busy);
+    assert_eq!(shop.failure().await, problem);
+    assert!(shop.folder().exists());
+    reader.terminate().unwrap();
+    shop.is_closed().await;
+    assert!(!shop.folder().exists());
+    assert_eq!(shop.archives(), ["2.hpa"]);
 }
 
 /// Whoever deletes the open data does not delete the archive with them.

@@ -162,8 +162,7 @@ impl SessionsService {
             Ok(pages) => pages,
             Err(problem) => {
                 // Without a window there is nothing a person could lose.
-                browser.end();
-                browser.everybody_left().await;
+                browser.end().await;
                 return Err(problem);
             }
         };
@@ -240,8 +239,7 @@ impl SessionsService {
         };
         // It has been asked to close, or its channel is gone, and it closes for that too.
         let _ = tokio::time::timeout(CLOSES_IN, browser.exited()).await;
-        browser.end();
-        browser.everybody_left().await;
+        browser.end().await;
         done
     }
 }

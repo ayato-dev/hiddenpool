@@ -517,18 +517,13 @@ fn image(process: HANDLE) -> Result<PathBuf, PlatformError> {
 }
 
 /// What a process that has ended has started and left behind: Windows still tells whose children
-/// they were. Its id may belong to somebody else by now, so only those from the same program count.
+/// they were. Its id may belong to somebody else by now, and then so do some of them.
 pub fn orphans(of: &Identity) -> Vec<Process> {
     let children = parents().into_iter();
     children
         .filter(|(_, parent)| *parent == of.pid)
         .filter_map(|(pid, _)| Process::open(pid))
-        .filter(|child| {
-            let Identity {
-                created, program, ..
-            } = child.identity();
-            *created >= of.created && *program == of.program
-        })
+        .filter(|child| child.identity().created >= of.created)
         .collect()
 }
 

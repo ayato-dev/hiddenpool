@@ -297,6 +297,7 @@ mod tests {
             LaunchProblem::Silent,
             LaunchProblem::Disk,
             LaunchProblem::NoMemory,
+            LaunchProblem::NotErased,
             LaunchProblem::NoNetwork,
             LaunchProblem::PasswordLost,
             LaunchProblem::KeyRefused,

@@ -405,7 +405,11 @@ impl Parts {
         let begun = tokio::task::spawn_blocking(move || {
             folders.begin_anew(&folder).map_err(|error| {
                 tracing::error!(profile = %id, %error, "cannot begin a profile anew");
-                LaunchProblem::Disk
+                if folder.exists() {
+                    LaunchProblem::NotErased
+                } else {
+                    LaunchProblem::Disk
+                }
             })?;
             memory::cover(&folder).map_err(|error| {
                 tracing::error!(profile = %id, %error, "cannot put a profile into memory");

@@ -25,7 +25,9 @@ use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::command::{Ack, Caller};
 use hp_domain::event::CoreEvent;
 use hp_domain::profile::{LaunchMode, ProfileCard};
-use hp_domain::session::{Cut, Hold, LaunchProblem, NewAddress, OnMismatch, Session, SessionState};
+use hp_domain::session::{
+    Cut, Hold, LaunchProblem, NewAddress, OnMismatch, SealProblem, Session, SessionState,
+};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{AgentId, Clock, ProfileId, RouteId};
 use hp_platform::PlatformError;
@@ -58,6 +60,8 @@ use windows::Windows;
 
 /// A browser that has not closed after this long is probably asking the person something.
 const CLOSES_IN: Duration = Duration::from_secs(10);
+/// How often somebody looks whether another program has let go of a profile.
+const LETS_GO_IN: Duration = Duration::from_secs(15);
 /// Clients of agents break a call off after a minute.
 const LONGEST_WAIT_S: u16 = 60;
 
@@ -644,10 +648,10 @@ impl SessionsService {
         };
         tokio::select! {
             _ = browser.exited() => {}
-            () = wishes.force.cancelled() => browser.end(),
-            () = patience => browser.end(),
+            () = wishes.force.cancelled() => browser.end().await,
+            () = patience => browser.end().await,
             // The person wanted it closed anyway.
-            _ = lost => browser.end(),
+            _ = lost => browser.end().await,
         }
         browser.exited().await.map_err(cannot_follow(id))?;
         browser.everybody_left().await;
@@ -659,28 +663,29 @@ impl SessionsService {
         browser.ask_to_close();
         tokio::select! {
             _ = browser.exited() => {}
-            () = wishes.force.cancelled() => browser.end(),
-            () = tokio::time::sleep(CLOSES_IN) => browser.end(),
+            () = wishes.force.cancelled() => browser.end().await,
+            () = tokio::time::sleep(CLOSES_IN) => browser.end().await,
         }
         browser.everybody_left().await;
     }
 
     async fn finish(&self, id: ProfileId, ended: Result<(), LaunchProblem>) {
         let was_open = self.entries().get(&id).is_some_and(|entry| {
-            matches!(
+            let is_late = matches!(
                 entry.state,
                 SessionState::Running { .. } | SessionState::Closing { .. }
-            )
+            );
+            is_late && entry.route_id.is_some()
         });
         if was_open {
             self.note(id, false).await;
         }
         // One that goes on works with the same open data.
         if ended.is_err() || !self.opens_again(id) {
-            let ended = self.seal_again(id, ended).await;
+            let mut ended = self.seal_again(id, ended).await;
             // Somebody else works with the data: they are not ours to erase now.
             if ended != Err(LaunchProblem::InUse) {
-                self.erase_disposable(id).await;
+                ended = self.erase_disposable(id).await.and(ended);
             }
             if self.let_go(id, ended) {
                 self.tell_of_profiles();
@@ -708,6 +713,29 @@ impl SessionsService {
         false
     }
 
+    /// Whatever still lies in the open goes as at the end of every session. Whoever works with the
+    /// profile does it at the end anyway.
+    fn clear_up(&self, id: ProfileId, state: &SessionState) {
+        if self.hold(&[id], state).pass(id).is_some() {
+            self.see_to_the_end(id, |_| async { Ok(()) });
+        }
+    }
+
+    /// Another program holds something of the profile, a document that was opened from its browser
+    /// for example, and nobody tells when it lets go.
+    fn clear_up_later(&self, id: ProfileId) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(LETS_GO_IN).await;
+            if let Ok(card) = this.inner.parts.store.profiles().get(id).await {
+                this.erase_late(&card).await;
+            }
+            if let Err(error) = this.seal_late(&[id]).await {
+                tracing::error!(profile = %id, %error, "open data stay for now");
+            }
+        });
+    }
+
     /// Closes a session. Tells whether the profile is locked now.
     fn let_go(&self, id: ProfileId, ended: Result<(), LaunchProblem>) -> bool {
         let mut entries = self.entries();
@@ -721,6 +749,10 @@ impl SessionsService {
             }
             Err(problem) => {
                 tracing::warn!(profile = %id, problem = problem.name(), "a profile is not open");
+                let busy = LaunchProblem::NotSealed(SealProblem::Busy);
+                if problem == LaunchProblem::NotErased || problem == busy {
+                    self.clear_up_later(id);
+                }
                 // What lies in the open is sealed with its key.
                 let is_sealed = !matches!(problem, LaunchProblem::NotSealed(_));
                 *entry = Entry::new(SessionState::Failed(problem), entry.wishes.clone());

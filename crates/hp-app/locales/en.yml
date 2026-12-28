@@ -585,6 +585,7 @@ profiles:
     program_damaged: "The program for this connection is damaged. Check your antivirus."
     disk: "Profile files could not be written. Check free disk space."
     no_memory: "Not enough memory for a disposable profile. Close programs you do not need."
+    not_erased: "A profile file is in use by another program. The profile’s data is not deleted yet."
     crashed: "The browser closed unexpectedly (code %{code})."
     internal: "Internal error. See the log for details."
     stuck: "The browser is not closing. It may be waiting for an answer in its window."

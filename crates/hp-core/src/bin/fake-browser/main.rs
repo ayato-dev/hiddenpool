@@ -104,6 +104,27 @@ fn start_helper(data: &Path) -> std::io::Result<Option<ChildStdin>> {
     Ok(helper.spawn()?.stdin)
 }
 
+/// Another program with a document the person has downloaded and opened from the browser.
+fn open_document(data: &Path) -> std::io::Result<()> {
+    let downloads = data.with_file_name("downloads");
+    std::fs::create_dir_all(&downloads)?;
+    let letter = downloads.join("letter.txt");
+    std::fs::write(&letter, "Dear Alice")?;
+    let browser = std::env::current_exe()?;
+    // Beside the folders of the browsers and of the profiles.
+    let reader = browser.ancestors().nth(4).unwrap_or(&browser);
+    let reader = reader.join("reader.exe");
+    std::fs::copy(&browser, &reader)?;
+    let reader = Command::new(reader).arg("reader").arg(letter).spawn()?;
+    std::fs::write(data.join("reader.txt"), reader.id().to_string())
+}
+
+/// Holds the document as long as its window is open.
+fn read_document() {
+    let _letter = std::env::args_os().nth(2).map(std::fs::File::open);
+    let _ = show_until_closed(false);
+}
+
 /// What a page would see of a browser with these arguments.
 fn seen(args: &[String], lies: bool) -> Value {
     let value = |name: &str| {
@@ -145,6 +166,9 @@ fn main() {
             std::env::args_os().nth(2).unwrap_or_default(),
         ));
     }
+    if role.as_deref() == Some("reader") {
+        return read_document();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().find_map(|arg| arg.strip_prefix(name));
     let data = PathBuf::from(value("--user-data-dir=").unwrap_or_default());
@@ -177,6 +201,9 @@ fn main() {
         std::thread::spawn(speak);
     }
     let _helper = is("Helped").then(|| start_helper(&data));
+    if is("Reads") {
+        let _ = open_document(&data);
+    }
     if is("Slow") {
         std::thread::sleep(MOMENT * 3);
     }

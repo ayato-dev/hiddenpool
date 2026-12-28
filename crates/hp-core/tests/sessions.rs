@@ -377,6 +377,69 @@ async fn a_browser_found_again_is_closed_only_when_its_helpers_have_written_ever
     drop(old);
 }
 
+/// The program that shows a document from the browser.
+#[cfg(windows)]
+async fn reader(core: &TestCore, card: &ProfileCard) -> Process {
+    let told = data(core, card).join("reader.txt");
+    loop {
+        let pid = std::fs::read_to_string(&told).unwrap_or_default();
+        if let Ok(pid) = pid.parse() {
+            return Process::open(pid).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// It may ask whether to save what the person has written. A Mac starts such programs itself.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_opened_from_a_browser_stays_open_without_it() {
+    for (launch_mode, is_found_again) in [("normal", false), ("normal", true), ("managed", false)] {
+        let mut core = core_with_browser().await;
+        let card = one(&core, "Reads").await;
+        let launch = json!({
+            "profile_ids": [card.id], "allow_direct": true, "launch_mode": launch_mode,
+        });
+        ask(&core, "profile_launch", launch).await.unwrap();
+        until(&core, &card, runs).await;
+        let reader = reader(&core, &card).await;
+        let mut before = None;
+        if is_found_again {
+            let TestCore { dir, core: old, .. } = core;
+            before = Some(old);
+            core = core_in(dir, TestHooks::default()).await;
+        }
+        let since = std::time::Instant::now();
+        stop(&core, &card, false).await;
+        until(&core, &card, |state| state.is_none()).await;
+        assert!(since.elapsed() < Duration::from_secs(5), "{launch_mode}");
+        assert!(is_free(&data(&core, &card)));
+        // Whatever it was told would have reached it by now.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(reader.exit_code(), None, "{launch_mode}, {is_found_again}");
+        reader.terminate().unwrap();
+        drop(before);
+    }
+}
+
+/// It lies among the data, so they cannot go before it is closed.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disposable_profile_is_erased_when_the_document_from_it_is_closed() {
+    let core = core_with_browser().await;
+    let card = disposable(&core, "Reads").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    let reader = reader(&core, &card).await;
+    stop(&core, &card, false).await;
+    let held = SessionState::Failed(LaunchProblem::NotErased);
+    until(&core, &card, |state| state == Some(&held)).await;
+    assert_eq!(failure(&core, &card).await, LaunchProblem::NotErased);
+    reader.terminate().unwrap();
+    until(&core, &card, |state| state.is_none()).await;
+    assert!(!data(&core, &card).exists());
+}
+
 /// Tor may need minutes to find its way again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_found_again_can_be_closed_while_its_network_begins() {

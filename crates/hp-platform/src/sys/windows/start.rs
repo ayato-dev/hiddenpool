@@ -18,7 +18,8 @@ pub async fn start_with_channel(spec: SpawnSpec) -> Result<(Child, Channel), Spa
     let names = [name("to"), name("from")];
     let mut to = PipeServer::bind(&names[0])?;
     let mut from = PipeServer::bind(&names[1])?;
-    let child = start_with_pipes(spec, false, Secret::new(Vec::new()), Some(names)).await?;
+    // It ends by itself with the channel. Its job would take along what a person has opened from it.
+    let child = start_with_pipes(spec, true, Secret::new(Vec::new()), Some(names)).await?;
     // The child has opened its ends already, so this does not wait.
     let channel = Channel {
         to: to.accept().await?,

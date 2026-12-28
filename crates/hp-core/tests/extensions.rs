@@ -13,10 +13,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestCore, core_in, core_with_catalogue, core_with_stores, test_core, ui_env};
+use common::{
+    TestCore, core_in, core_with_catalogue, core_with_stores, env_for, test_core, ui_env,
+};
 use hp_core::TestHooks;
 use hp_domain::AgentId;
-use hp_domain::command::{Caller, CommandBus as _, Envelope, Reply};
+use hp_domain::command::{Caller, CommandBus as _, Reply};
 use hp_domain::error::ErrorCode;
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
@@ -560,14 +562,12 @@ async fn an_extension_that_is_added_again_gets_no_new_rights_by_that() {
     assert_eq!((&own["version"], own.get("waiting")), (&json!("3.0"), None));
 
     // An agent puts no other code in its place at all.
-    let of_agent = Envelope {
-        caller: Caller::Mcp {
-            agent_id: AgentId::new(),
-            name: "Claude".to_owned(),
-        },
-        ..ui_env("extension_add", add)
+    let agent = Caller::Mcp {
+        agent_id: AgentId::new(),
+        name: "Claude".to_owned(),
     };
-    let answer = format!("{:?}", core.dispatch(of_agent).await.unwrap_err());
+    let add = env_for(agent, "extension_add", add);
+    let answer = format!("{:?}", core.dispatch(add).await.unwrap_err());
     assert!(answer.contains("extension_known"), "{answer}");
 }
 

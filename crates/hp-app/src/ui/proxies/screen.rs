@@ -529,7 +529,16 @@ impl ProxiesScreen {
         notes
     }
 
-    fn list_or_nothing(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The keys work here even while there are no rows, and on the bar about the chosen ones.
+    fn list_or_nothing(
+        &self,
+        room: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let knows_places = matches!(self.store.read(cx).places(), GeoBaseState::Ready { .. });
+        let places = (knows_places && !self.rows.is_empty()).then(|| places_by(cx));
+        let chosen = self.chosen_bar(window, cx);
         let content = if self.rows.is_empty() {
             self.nothing(cx)
         } else {
@@ -557,7 +566,10 @@ impl ProxiesScreen {
             .min_h_0()
             .flex()
             .flex_col()
+            .gap(metrics::GAP)
             .child(content)
+            .children(places)
+            .children(chosen)
     }
 
     /// `room`: there is room to tell how many profiles go through a proxy.
@@ -744,7 +756,7 @@ pub(super) fn picture(card: &RouteCard, height: gpui_kit::Pixels) -> AnyElement 
 }
 
 /// Whom the places come from.
-fn places_by(cx: &App) -> impl IntoElement {
+fn places_by(cx: &App) -> impl IntoElement + use<> {
     let (text, link) = PLACES_BY;
     let face = div()
         .px(px(6.))
@@ -859,10 +871,7 @@ impl Render for ProxiesScreen {
             };
             card(id, name, content, Self::closer(cx))
         });
-        let store = self.store.read(cx);
-        let knows_places = matches!(store.places(), GeoBaseState::Ready { .. });
-        let has_proxies = !store.cards().is_empty();
-        let chosen = self.chosen_bar(window, cx);
+        let has_proxies = !self.store.read(cx).cards().is_empty();
         div()
             .key_context(PROXIES)
             .on_action(cx.listener(|this, _: &NewProxy, window, cx| this.show_add(window, cx)))
@@ -874,9 +883,7 @@ impl Render for ProxiesScreen {
             .child(self.head(cx))
             .children(has_proxies.then(|| self.finder(cx)))
             .children(self.notes(cx))
-            .child(self.list_or_nothing(room, cx))
-            .children((knows_places && !self.rows.is_empty()).then(|| places_by(cx)))
-            .children(chosen)
+            .child(self.list_or_nothing(room, window, cx))
             .children(opened)
     }
 }

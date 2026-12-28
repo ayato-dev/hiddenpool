@@ -708,6 +708,32 @@ fn a_late_answer_leaves_the_window_that_is_open_now(cx: &mut TestAppContext) {
     }
 }
 
+/// The button that had the keyboard goes with the bar.
+#[gpui_kit::test]
+fn escape_chooses_nothing_wherever_the_keyboard_is(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import(THREE);
+    page.create("Shop", 3);
+    let bars = [
+        (Section::Routes, "chosen-check"),
+        (Section::Profiles, "chosen-more"),
+    ];
+    for (section, button) in bars {
+        page.go_to(section);
+        page.press("home");
+        page.press("space");
+        assert!(page.window.debug_bounds(button).is_some());
+        page.press("tab");
+        page.press("escape");
+        assert!(page.window.debug_bounds(button).is_none(), "{section:?}");
+        // The keyboard is in the list again.
+        page.press("down");
+        page.press("enter");
+        assert!(page.window.debug_bounds("card-close").is_some());
+        page.press("escape");
+    }
+}
+
 #[gpui_kit::test]
 fn what_is_wrong_with_files_is_told(cx: &mut TestAppContext) {
     let mut page = Page::on_proxies(cx);

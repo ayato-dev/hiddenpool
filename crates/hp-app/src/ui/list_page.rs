@@ -88,7 +88,11 @@ pub trait ChoosesRows: Sized + 'static {
             return;
         }
         match (key, cursor) {
-            ("escape", _) => self.selection_mut().clear(),
+            ("escape", _) => {
+                self.selection_mut().clear();
+                // The bar goes, and the keyboard may be on one of its buttons.
+                window.focus(self.list().0, cx);
+            }
             ("space", Some(row)) => self.selection_mut().toggle(row),
             ("enter", Some(row)) => self.open_row(row, window, cx),
             _ => {

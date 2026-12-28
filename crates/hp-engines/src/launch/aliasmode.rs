@@ -39,12 +39,16 @@ const WITHOUT_FINGERS: [&str; 2] = [
 ];
 /// What a phone has and a computer has not, and the other way round. Flags of Blink would do it
 /// too, but Chromium complains about them in a bar above the page.
-const PHONE: [&str; 4] = [
+const PHONE: [&str; 3] = [
     "--touch-events=enabled",
     "--blink-settings=maxTouchPoints=5",
     "--enable-features=OrientationEvent,ContactsManager",
-    "--disable-features=EyeDropperAPI,WebHID",
 ];
+const NOT_ON_A_PHONE: [&str; 2] = ["EyeDropperAPI", "WebHID"];
+/// At every start Chromium makes a copy of itself for its own updates, which it does not get here. The
+/// copy has the name of the profile, and after a forced end it stays outside of all our folders.
+#[cfg(target_os = "macos")]
+const COPY_OF_ITSELF: &str = "MacAppCodeSignClone";
 
 /// For a browser nobody may see. On Windows its window is beside every screen from the
 /// beginning; the last position wins.
@@ -181,6 +185,16 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     };
     for arg in fingers {
         add((*arg).to_owned());
+    }
+    let mut unwanted = Vec::new();
+    if identity.kind().is_phone() {
+        unwanted.extend(NOT_ON_A_PHONE);
+    }
+    #[cfg(target_os = "macos")]
+    unwanted.push(COPY_OF_ITSELF);
+    if !unwanted.is_empty() {
+        // Of two such arguments only the last one counts.
+        add(format!("--disable-features={}", unwanted.join(",")));
     }
     // Even when every site is refused: the person can still allow one in the browser.
     let exit = launch.network.point;
@@ -459,6 +473,29 @@ mod tests {
     }
 
     #[test]
+    fn everything_unwanted_is_switched_off_at_once() {
+        let mut identity = identity(Machine::ALIASMODE);
+        let options = LaunchOptions::default();
+        let (own, on_a_phone) = if cfg!(target_os = "macos") {
+            (
+                &["--disable-features=MacAppCodeSignClone"][..],
+                "--disable-features=EyeDropperAPI,WebHID,MacAppCodeSignClone",
+            )
+        } else {
+            (&[][..], "--disable-features=EyeDropperAPI,WebHID")
+        };
+        for (kind, wanted) in [(None, own), (Some(DeviceKind::Android), &[on_a_phone])] {
+            identity.device = kind.map(device);
+            let args = arguments(&launch(&identity, &options), None, None);
+            let args = args.iter().filter_map(|arg| arg.to_str());
+            let told: Vec<_> = args
+                .filter(|arg| arg.starts_with("--disable-features"))
+                .collect();
+            assert_eq!(told, wanted, "{kind:?}");
+        }
+    }
+
+    #[test]
     fn the_fingerprint_goes_into_the_arguments() {
         assert_eq!(
             args(&LaunchOptions::default()),
@@ -476,6 +513,8 @@ mod tests {
                 "--fingerprint-screen-height=1080",
                 "--fingerprint-locale=de-DE,de",
                 "--fingerprint-timezone=Europe/Berlin",
+                #[cfg(target_os = "macos")]
+                "--disable-features=MacAppCodeSignClone",
                 "--proxy-server=socks5://127.0.0.1:40123",
                 "--proxy-bypass-list=<-loopback>",
                 "--host-resolver-rules=MAP * 192.0.2.1 , EXCLUDE 127.0.0.1",

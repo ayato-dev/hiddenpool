@@ -296,6 +296,7 @@ pub fn describe(launch: &Launch<'_>) -> Value {
     for (key, value) in around(identity) {
         tell(key, value);
     }
+    tell("network", network(launch));
     for (key, value) in card(identity, OsFamily::HERE) {
         tell(key, value);
     }
@@ -341,7 +342,7 @@ fn screen(launch: &Launch<'_>) -> Value {
 
 /// The system and what is plugged in. Around this computer there are only the usual things: all
 /// profiles of a person would have the real ones in common, and the charge of one battery.
-fn around(identity: &Identity) -> [(&'static str, Value); 9] {
+fn around(identity: &Identity) -> [(&'static str, Value); 8] {
     let kind = kind_of(identity);
     let device = identity.device.as_ref();
     let (pointer, hover) = if kind.is_phone() {
@@ -364,17 +365,24 @@ fn around(identity: &Identity) -> [(&'static str, Value); 9] {
         ),
         ("keyboard", json!({ "layout_map": keyboard(kind) })),
         ("input", json!({ "pointer_type": pointer, "hover": hover })),
-        (
-            "network",
-            json!({
-                "effective_type": "4g",
-                "http_rtt_ms": 50,
-                "downlink_mbps": 10,
-                "save_data": false,
-            }),
-        ),
         ("theme", json!({ "prefers_dark": false })),
     ]
+}
+
+/// What Chrome has learned of the way by the pages it has loaded. Pages take the time themselves, so it
+/// has to go with that of the way. Whether that is `4g` follows from it.
+fn network(launch: &Launch<'_>) -> Value {
+    // Nobody has taken the time: that of a line at home.
+    let latency = launch.network.latency.unwrap_or(100);
+    // Most computers tell from 1.4 to 2.9 megabits, whatever their line can do.
+    let drawn = (launch.chance)(&launch.identity.seed, "downlink", 31);
+    let downlink = 28 + u8::try_from(drawn).unwrap_or_default();
+    json!({
+        // The other half was the way to and fro that opens a connection.
+        "http_rtt_ms": (latency / 2).min(3000),
+        "downlink_mbps": f64::from(downlink) / 20.,
+        "save_data": false,
+    })
 }
 
 /// How much sound goes to the system at once, in frames: a page hears it as the delay. Computers
@@ -833,7 +841,8 @@ mod tests {
     use hp_domain::profile::LaunchOptions;
 
     use super::*;
-    use crate::launch::tests::{identity, launch, monitor};
+    use crate::launch::Network;
+    use crate::launch::tests::{NETWORK, identity, launch, monitor};
 
     fn device(kind: DeviceKind, model: &str, renderer: &str) -> Identity {
         let mut identity = identity(Machine::AliasMode {
@@ -1121,6 +1130,25 @@ mod tests {
             features.retain(|name| name.starts_with("subgroup"));
             features.sort_unstable();
             assert_eq!(features, wanted, "{renderer}");
+        }
+    }
+
+    #[test]
+    fn the_network_is_as_slow_as_the_way() {
+        let identity = device(DeviceKind::Windows, "", "x");
+        let options = LaunchOptions::default();
+        for (latency, wanted) in [(None, 50), (Some(480), 240), (Some(90_000), 3000)] {
+            let way = Network {
+                latency,
+                ..NETWORK.clone()
+            };
+            let launch = Launch {
+                network: &way,
+                ..launch(&identity, &options)
+            };
+            let told = network(&launch);
+            assert_eq!(told["http_rtt_ms"], wanted);
+            assert_eq!(told["downlink_mbps"], 2.15);
         }
     }
 

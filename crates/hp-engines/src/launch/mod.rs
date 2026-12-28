@@ -32,6 +32,8 @@ pub struct Network {
     pub onion: bool,
     /// Where the exit is, for a site that may ask about it.
     pub point: Option<Point>,
+    /// How long a new connection took to answer, in milliseconds, when it was checked.
+    pub latency: Option<u32>,
 }
 
 /// The task bar of Windows 11 and that of Windows 10, in CSS pixels.
@@ -329,6 +331,7 @@ mod tests {
         closed_ports: Vec::new(),
         onion: false,
         point: None,
+        latency: None,
     };
 
     /// One that shows as much as this screen.

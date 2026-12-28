@@ -94,6 +94,8 @@ pub struct Surroundings {
     /// Where that address is.
     pub place: Option<Place>,
     pub datagrams: bool,
+    /// How long an answer took, in milliseconds.
+    pub latency: Option<u32>,
 }
 
 /// For what nobody has foreseen: the log knows more.
@@ -334,6 +336,7 @@ impl Parts {
                     is_near,
                     place: Some(place),
                     datagrams,
+                    latency: report.latency_ms,
                 };
                 (surroundings, verdict)
             }
@@ -442,6 +445,7 @@ impl Parts {
             closed_ports: self.network.ports(),
             onion: ready.onion,
             point: point.map(|point| hp_fingerprint::around(point, &ready.identity.seed)),
+            latency: ready.surroundings.latency,
         };
         let are_unseen = self.are_unseen;
         let prepared = tokio::task::spawn_blocking(move || {

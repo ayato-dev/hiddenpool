@@ -508,6 +508,7 @@ mod tests {
             closed_ports: vec![5, 6],
             onion: false,
             point: None,
+            latency: None,
         };
         let launch = Launch {
             network: &network,

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::extension::compare_versions;
 use hp_domain::profile::{EngineId, VersionId};
-use hp_platform::files::remove_folder;
+use hp_platform::files::{patiently, remove_folder};
 use hp_platform::os::free_space;
 use hp_platform::process::is_run_from;
 use hp_platform::sync::lock;
@@ -45,9 +45,6 @@ const RESERVE: u64 = 1024 * 1024 * 1024;
 const TELL_EVERY: Duration = Duration::from_millis(250);
 /// An unfinished download nobody came back to.
 const FORGOTTEN: Duration = Duration::from_hours(14 * 24);
-/// An antivirus holds new files for a moment.
-const RENAME_ATTEMPTS: u32 = 10;
-const RENAME_PAUSE: Duration = Duration::from_secs(1);
 
 /// Why an installation ended before its end.
 #[derive(Debug, thiserror::Error)]
@@ -604,15 +601,9 @@ impl Packages {
             move_away(&folder, &trash).await?;
             tokio::task::spawn_blocking(move || delete_folder(&trash));
         }
-        let mut attempt = 0;
-        loop {
-            attempt += 1;
-            match tokio::fs::rename(staging, &folder).await {
-                Ok(()) => return Ok(()),
-                Err(e) if attempt == RENAME_ATTEMPTS => return Err(e.into()),
-                Err(_) => tokio::time::sleep(RENAME_PAUSE).await,
-            }
-        }
+        let staging = staging.to_path_buf();
+        let moves = move || patiently(|| std::fs::rename(&staging, &folder));
+        Ok(tokio::task::spawn_blocking(moves).await??)
     }
 
     /// `None` when something is going on with this version already.

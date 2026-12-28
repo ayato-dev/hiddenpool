@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use hp_domain::ProfileId;
 use hp_domain::profile::ProfileCard;
@@ -17,6 +18,7 @@ use hp_platform::files::remove_folder;
 use hp_platform::process::{is_run_from, running_from};
 use uuid::Uuid;
 
+use super::browser::{HELPERS_LEAVE_IN, LOOK_EVERY};
 use super::opening::{Opened, STOPPED};
 use super::ready::Ready;
 use super::{SessionsService, Wishes};
@@ -71,11 +73,19 @@ impl Dock {
             .inspect_err(|_| delete(&folder))
     }
 
-    /// Without the copy a browser that still runs cannot open pages any more.
+    /// Without the copy a browser that still runs cannot open pages any more. The one that writes down
+    /// the crashes of Chromium leaves a moment after it.
     fn undress(&self, id: ProfileId) {
-        let folder = self.of(id);
-        if folder.exists() && !is_run_from(&folder) {
-            delete(&folder);
+        let (folder, since) = (self.of(id), Instant::now());
+        while folder.exists() {
+            if !is_run_from(&folder) {
+                return delete(&folder);
+            }
+            if since.elapsed() > HELPERS_LEAVE_IN {
+                tracing::warn!(profile = %id, "somebody still works from a copy of a browser");
+                return;
+            }
+            std::thread::sleep(LOOK_EVERY);
         }
     }
 

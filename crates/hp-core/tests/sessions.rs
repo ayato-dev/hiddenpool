@@ -869,6 +869,24 @@ mod in_the_dock {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_goes_after_the_last_program_that_runs_from_it() {
+        let core = core_with_bundle(Path::new(BROWSER)).await;
+        let card = one(&core, "Shop").await;
+        let program = opened(&core, &card).await;
+        // It writes a file and ends a moment later.
+        let helper = SpawnSpec {
+            program,
+            args: vec!["helper".into(), core.dir.path().into()],
+            env: environment_without(|_| false),
+        };
+        spawn(helper, true).await.unwrap();
+        close(&core, &card).await;
+        assert!(core.dir.path().join("late.txt").exists());
+        let copies = std::fs::read_dir(core.dir.path().join(OPEN)).unwrap();
+        assert_eq!(copies.count(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_copy_that_does_not_work_gives_way_to_the_installed_browser() {
         let work = tempfile::tempdir().unwrap();
         let (browser, tried) = (work.path().join("browser"), work.path().join("tried"));

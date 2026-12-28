@@ -189,12 +189,10 @@ pub enum Source {
         without: BTreeSet<FilePart>,
     },
     /// The archive of a sealed one.
-    Sealed {
-        id: ProfileId,
-        archive: PathBuf,
-    },
+    Sealed { id: ProfileId, archive: PathBuf },
     Extension {
         id: Uuid,
+        name: String,
         folder: PathBuf,
     },
 }
@@ -238,6 +236,7 @@ impl Source {
                 let names = by_hand(folder, Family::Chromium).unwrap_or_default();
                 names.into_values().collect()
             }
+            Self::Extension { name, folder, .. } if !folder.exists() => vec![name.clone()],
             _ => Vec::new(),
         }
     }
@@ -260,7 +259,7 @@ impl Source {
             Self::Sealed { id, archive } => {
                 into.put_file(&format!("{SEALED}/{id}"), archive, hears)
             }
-            Self::Extension { id, folder } => {
+            Self::Extension { id, folder, .. } => {
                 into.put_folder(&format!("{EXTENSIONS}/{id}"), folder, &|_| false, hears)
             }
         }

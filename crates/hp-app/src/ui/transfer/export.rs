@@ -17,9 +17,8 @@ use hp_domain::session::SessionState;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::Contents;
 use hp_ui::components::form::FormGroup;
-use hp_ui::components::toast::{self, ToastKind};
 
-use super::{Kind, file_name, is_busy, parts, run, show_file};
+use super::{Kind, file_name, is_busy, parts, run, show_file, tell_end};
 use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::{Changed, entries};
@@ -176,22 +175,8 @@ impl Export {
             if left > 0 {
                 texts.push(i18n::text_counted("transfer.without_data", left, cx));
             }
-            let names = done.lost_extensions.join(", ");
-            if !names.is_empty() {
-                texts.push(i18n::text_with(
-                    "transfer.lost_extensions",
-                    "names",
-                    &names,
-                    cx,
-                ));
-            }
-            // Whatever there is to do about it must not leave by itself.
-            let kind = if texts.len() > 1 {
-                ToastKind::Error
-            } else {
-                ToastKind::Info
-            };
-            toast::show(kind, texts.join(" "), show, window, cx);
+            let lost = ("transfer.lost_extensions", &*done.lost_extensions);
+            tell_end(texts, lost, show, window, cx);
         };
         run(Kind::Export(count), request, cx, tell);
     }

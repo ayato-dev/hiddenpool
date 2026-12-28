@@ -149,12 +149,11 @@ impl TransferService {
         let count = luggage.profiles.len();
         let mut about = About::new(env!("CARGO_PKG_VERSION"), parts.clock.now_ms(), luggage);
         let written = blocking(move || {
-            let mut lost = BTreeSet::new();
             for source in &data {
                 about.data.push(describe(source)?);
-                lost.extend(source.lost_extensions());
             }
             sources.extend(data);
+            let lost: BTreeSet<_> = sources.iter().flat_map(Source::lost_extensions).collect();
             let hears = |done, whole| {
                 let are_free = held.tell(done, whole);
                 hears(done, whole) && are_free
@@ -178,6 +177,7 @@ impl TransferService {
             .iter()
             .map(|extension| Source::Extension {
                 id: extension.folder,
+                name: extension.card.description.name.first.clone(),
                 folder: self.0.extensions.folder(extension.folder),
             });
         extensions.collect()
@@ -321,13 +321,16 @@ impl TransferService {
             file::bring_out(&path, password.expose(), &wanted, into, &hears)
         });
         let brought = brought.await?;
-        let mut extensions = Vec::new();
+        let (mut extensions, mut lost_extensions) = (Vec::new(), Vec::new());
         for (folder, told) in new {
             let from = brought.extension(folder);
             match parts.extensions.take_in(&told, &from).await {
                 Ok(extension) => extensions.push(extension),
                 // The profile is worth more than one of its extensions.
-                Err(problem) => tracing::warn!(?problem, "an extension of a file is left out"),
+                Err(problem) => {
+                    tracing::warn!(?problem, "an extension of a file is left out");
+                    lost_extensions.push(told.name.first);
+                }
             }
         }
         let folders = parts.folders.clone();
@@ -351,7 +354,10 @@ impl TransferService {
         parts.sessions.look_at_new(&profile_ids).await?;
         parts.extensions.tell();
         parts.engines.leave_withdrawn().await?;
-        Ok(ProfileImportOutput { profile_ids })
+        Ok(ProfileImportOutput {
+            profile_ids,
+            lost_extensions,
+        })
     }
 
     /// The files of extensions nobody has taken in are not needed.

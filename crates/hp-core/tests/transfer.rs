@@ -515,6 +515,19 @@ async fn extensions_put_into_chrome_by_hand_are_named() {
     assert_eq!(made["lost_extensions"], json!([]));
 }
 
+/// Without a word the profile would open there and lack its blocker of advertisements.
+#[tokio::test(flavor = "multi_thread")]
+async fn extensions_whose_files_are_gone_are_named_on_both_computers() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    shop.extend().await;
+    std::fs::remove_dir_all(shop.core.dir.path().join("extensions")).unwrap();
+    let made = shop.export("").await;
+    assert_eq!(made["lost_extensions"], json!(["Counter"]));
+    let come = shop.import(&there, "").await.unwrap();
+    assert_eq!(come["lost_extensions"], json!(["Counter"]));
+    assert_eq!(come["profile_ids"], json!([shop.id]));
+}
+
 /// Something has held the folder when the profile came, and nobody has opened it since.
 #[tokio::test(flavor = "multi_thread")]
 async fn data_that_still_lie_beside_their_place_go_along() {

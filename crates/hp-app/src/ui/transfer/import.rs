@@ -23,10 +23,9 @@ use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::components::menu::{MenuButton, MenuEntry};
-use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
-use super::{Kind, is_busy, parts, run};
+use super::{Kind, is_busy, parts, run, tell_end};
 use crate::ui::files::Wanted;
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::{chosen, engine_name, entries, undo};
@@ -247,8 +246,9 @@ impl Import {
         let count = self.chosen.len();
         let tell = |done: ProfileImportOutput, window: &mut Window, cx: &mut App| {
             undo::forget(cx);
-            let text = i18n::text_counted("transfer.imported", done.profile_ids.len(), cx);
-            toast::show(ToastKind::Info, text, None, window, cx);
+            let imported = i18n::text_counted("transfer.imported", done.profile_ids.len(), cx);
+            let lost = ("transfer.missing_extensions", &*done.lost_extensions);
+            tell_end(vec![imported], lost, None, window, cx);
         };
         run(Kind::Import(count), request, cx, tell);
     }

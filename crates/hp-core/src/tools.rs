@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
+use hp_domain::extension::compare_versions;
 use hp_domain::profile::{EngineId, VersionId};
 use hp_domain::route::RouteCard;
 use hp_domain::session::LaunchProblem;
@@ -43,10 +44,15 @@ impl ToolsService {
         list.await.unwrap_or_default()
     }
 
-    /// Deletes what an earlier version of HiddenPool went by. A program that still runs stays
-    /// until the next time.
+    /// Deletes what an earlier version of HiddenPool went by, once the one of the list is here. A
+    /// program that still runs stays until the next time.
     pub async fn drop_old(&self) {
-        for tool in self.list().await.iter().filter(|tool| !tool.recommended) {
+        let list = self.list().await;
+        let is_replaced = |old: &EngineVersion| {
+            let mut new = list.iter().filter(|new| new.recommended);
+            new.any(|new| new.engine == old.engine && new.state == EngineState::Installed)
+        };
+        for tool in list.iter().filter(|t| !t.recommended && is_replaced(t)) {
             if let Err(error) = self.packages.remove(&tool.engine, &tool.version).await {
                 tracing::info!(%error, "an old program stays");
             }
@@ -74,14 +80,17 @@ impl ToolsService {
         let mut asked = false;
         let mut last = (EngineState::Available, Instant::now());
         loop {
-            let list = self.list().await;
-            let tool = list.iter().find(|t| t.engine == program && t.recommended);
+            let mut list = self.list().await;
+            list.retain(|tool| tool.engine == program);
+            if list.iter().any(|t| t.state == EngineState::Installed) {
+                return Ok(());
+            }
+            let tool = list.iter().find(|tool| tool.recommended);
             let tool = tool.ok_or(LaunchProblem::Internal)?;
             if tool.state != last.0 {
                 last = (tool.state, Instant::now());
             }
             match tool.state {
-                EngineState::Installed => return Ok(()),
                 state if state.is_busy() && last.1.elapsed() < PATIENCE => {}
                 EngineState::Failed(reason) if asked => {
                     return Err(LaunchProblem::NoProgram { reason });
@@ -100,21 +109,41 @@ impl ToolsService {
     }
 
     /// The program itself, if it is what was installed. Any other is brought anew, but it is
-    /// [`Self::ready`] that waits for it: the download may need the way that asks here.
+    /// [`Self::ready`] that waits for it: the download may need the way that asks here. Until the
+    /// version of the list is here, the one before it does its work.
     pub async fn path(&self, program: EngineId) -> Result<PathBuf, LaunchProblem> {
-        let tool = self.packages.index().recommended(&program);
-        let version = tool.ok_or(LaunchProblem::Internal)?.version.clone();
+        let new = self.packages.index().recommended(&program);
+        let new = &new.ok_or(LaunchProblem::Internal)?.version;
+        if let Some(path) = self.trusted(&program, new).await? {
+            return Ok(path);
+        }
+        self.begin(&program, new);
+        let mut old = self.list().await;
+        old.retain(|tool| tool.engine == program && tool.version != *new);
+        let newest = |a: &EngineVersion, b: &EngineVersion| {
+            compare_versions(a.version.as_str(), b.version.as_str())
+        };
+        let found = match old.into_iter().max_by(newest) {
+            Some(old) => self.trusted(&program, &old.version).await?,
+            None => None,
+        };
+        let reason = InstallProblem::Damaged;
+        found.ok_or(LaunchProblem::NoProgram { reason })
+    }
+
+    async fn trusted(
+        &self,
+        program: &EngineId,
+        version: &VersionId,
+    ) -> Result<Option<PathBuf>, LaunchProblem> {
         let packages = self.packages.clone();
-        let about = (program.clone(), version.clone());
-        let found =
-            tokio::task::spawn_blocking(move || packages.trusted_executable(&about.0, &about.1));
-        let found = found.await.map_err(|_| LaunchProblem::Internal)?;
-        found.map_err(|error| {
-            tracing::error!(%error, "a program is not fit for use");
-            self.begin(&program, &version);
-            let reason = InstallProblem::Damaged;
-            LaunchProblem::NoProgram { reason }
-        })
+        let (program, version) = (program.clone(), version.clone());
+        let look = move || packages.trusted_executable(&program, &version);
+        let found = tokio::task::spawn_blocking(look).await;
+        let found = found.map_err(|_| LaunchProblem::Internal)?;
+        Ok(found
+            .inspect_err(|error| tracing::error!(%error, "a program is not fit for use"))
+            .ok())
     }
 
     fn begin(&self, program: &EngineId, version: &VersionId) {
@@ -145,12 +174,15 @@ mod tests {
 
     const PROGRAM: EngineId = EngineId::CAMOUCAT;
 
-    /// The program in the version of the list and in an older one. Nobody answers where it could
-    /// be downloaded.
-    fn tools(folder: &Path) -> ToolsService {
+    /// The version of the list.
+    const NEW: &str = "158.0";
+    const OLD: &str = "157.0";
+
+    /// The program in these versions. Nobody answers where it could be downloaded.
+    fn tools(folder: &Path, versions: &[&str]) -> ToolsService {
         let program = folder.join("program");
         std::fs::write(&program, "program").unwrap();
-        for version in ["157.0", "158.0"] {
+        for version in versions {
             Packages::pretend_installed(folder, &PROGRAM, version, &program).unwrap();
         }
         let (index, downloads) = (EngineIndex::sample().unwrap(), folder.join("downloads"));
@@ -167,7 +199,7 @@ mod tests {
     #[tokio::test]
     async fn a_program_that_was_changed_is_brought_anew() {
         let folder = tempfile::tempdir().unwrap();
-        let tools = tools(folder.path());
+        let tools = tools(folder.path(), &[NEW]);
         let path = tools.path(PROGRAM).await.unwrap();
         assert_eq!(state(&tools).await, EngineState::Installed);
         std::fs::write(&path, "malware").unwrap();
@@ -181,7 +213,7 @@ mod tests {
     #[tokio::test]
     async fn a_program_that_was_taken_away_is_not_here() {
         let folder = tempfile::tempdir().unwrap();
-        let tools = tools(folder.path());
+        let tools = tools(folder.path(), &[OLD, NEW]);
         assert_eq!(tools.ready(Some(PROGRAM)).await, Ok(()));
         std::fs::remove_file(tools.path(PROGRAM).await.unwrap()).unwrap();
         assert_eq!(state(&tools).await, EngineState::Available);
@@ -190,10 +222,23 @@ mod tests {
     #[tokio::test]
     async fn only_the_version_of_the_list_stays() {
         let folder = tempfile::tempdir().unwrap();
-        let tools = tools(folder.path());
+        let tools = tools(folder.path(), &[OLD, NEW]);
         tools.drop_old().await;
         let versions = folder.path().join(PROGRAM.as_str());
-        assert!(!versions.join("157.0").exists());
+        assert!(!versions.join(OLD).exists());
         assert!(tools.path(PROGRAM).await.is_ok());
+    }
+
+    /// It may be the very one the new version is downloaded through.
+    #[tokio::test]
+    async fn an_old_program_works_until_the_new_one_is_here() {
+        let folder = tempfile::tempdir().unwrap();
+        let tools = tools(folder.path(), &[OLD]);
+        tools.drop_old().await;
+        assert_eq!(tools.ready(Some(PROGRAM)).await, Ok(()));
+        let path = tools.path(PROGRAM).await.unwrap();
+        assert!(path.starts_with(folder.path().join(PROGRAM.as_str()).join(OLD)));
+        // The new one is on its way.
+        assert_ne!(state(&tools).await, EngineState::Available);
     }
 }

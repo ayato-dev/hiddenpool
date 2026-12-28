@@ -15,8 +15,8 @@ use hp_domain::route::tor::{Bridges, Tor};
 use hp_domain::route::tunnel::Tunnel;
 use hp_domain::route::xray::{Cover, Server};
 use hp_domain::route::{
-    CheckReport, Exit, Line, LineProblem, Password, PasswordState, Protocol, Proxy, RouteCard, Way,
-    parse_line,
+    CheckReport, Exit, Line, LineProblem, ListedProxy, Password, PasswordState, Protocol, Proxy,
+    RouteCard, Way, parse_line,
 };
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
@@ -83,6 +83,38 @@ fn of_proxy(change: impl FnOnce(&mut Proxy) + 'static) -> Edit {
     })
 }
 
+/// The proxy of a pasted line. An address alone says nothing of the kind and of the login, and
+/// they stay.
+fn of_listed(listed: ListedProxy) -> Edit {
+    let ListedProxy {
+        proxy: told,
+        password,
+        ..
+    } = listed;
+    let is_link = told.protocol != Protocol::Unknown;
+    let names_user = is_link || !told.login.is_empty() || !password.is_empty();
+    let moved = of_proxy(move |proxy| {
+        proxy.host = told.host;
+        proxy.port = told.port;
+        if is_link {
+            proxy.protocol = told.protocol;
+        }
+        if names_user {
+            proxy.login = told.login;
+        }
+    });
+    if !names_user {
+        return moved;
+    }
+    // Otherwise the new server would hear the password of the old one.
+    Box::new(move |card| {
+        Some(RouteUpdate {
+            password: Some(password),
+            ..moved(card).unwrap_or_else(|| nothing(card))
+        })
+    })
+}
+
 fn of_tor(change: impl FnOnce(&mut Tor) + 'static) -> Edit {
     Box::new(move |card| {
         let Way::Tor(tor) = &card.way else {
@@ -139,24 +171,13 @@ impl SavesFields for Details {
             }
             Field::Address => {
                 let text = text.trim();
-                let (host, port) = match (text.parse(), parse_line(text, &Protocol::Unknown)) {
-                    (Ok(host), _) => (host, None),
-                    // An address may be pasted together with its port.
-                    (
-                        _,
-                        Line::Proxy(listed)
-                        | Line::Unclear {
-                            address_first: listed,
-                            ..
-                        },
-                    ) => (listed.proxy.host, Some(listed.proxy.port)),
+                match (text.parse(), parse_line(text, &Protocol::Unknown)) {
+                    (Ok(host), _) => of_proxy(move |proxy| proxy.host = host),
+                    // The whole proxy may be pasted here as well.
+                    (_, Line::Proxy(listed)) => of_listed(listed),
                     (_, Line::Bad(problem)) => return Err(line(&problem)),
                     _ => return Err(line(&LineProblem::Form)),
-                };
-                of_proxy(move |proxy| {
-                    proxy.host = host;
-                    proxy.port = port.unwrap_or(proxy.port);
-                })
+                }
             }
             Field::Port => {
                 let text = text.trim().to_owned();

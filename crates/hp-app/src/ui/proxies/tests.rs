@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Modifiers, Pixels, TestAppContext, Window, px, size};
 use hp_domain::command::profiles::ProfileUpdate;
-use hp_domain::command::routes::{RouteDelete, RouteImport, RouteUpdate};
+use hp_domain::command::routes::{RouteDelete, RouteImport, RouteLink, RouteUpdate};
 use hp_domain::command::sessions::ProfileStop;
 use hp_domain::profile::{ProfileCard, RouteName};
 use hp_domain::route::tor::Bridges;
@@ -423,6 +423,44 @@ fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut Te
     page.write("proxy.example.com");
     page.press("enter");
     assert_eq!(address(&mut page), "proxy.example.com:1091");
+}
+
+#[gpui_kit::test]
+fn a_whole_proxy_may_be_pasted_as_the_address(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://alice:old@198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    page.press("tab");
+    page.press("tab");
+    for (pasted, wanted) in [
+        (
+            "http://bob:new@198.51.100.9:3128",
+            "http://bob:new@198.51.100.9:3128#Paris",
+        ),
+        // An address alone changes nothing else.
+        (
+            "198.51.100.8:3129",
+            "http://bob:new@198.51.100.8:3129#Paris",
+        ),
+        (
+            "198.51.100.7:3130:carol:s3cret",
+            "http://carol:s3cret@198.51.100.7:3130#Paris",
+        ),
+        (
+            "socks5://198.51.100.6:1080",
+            "socks5://198.51.100.6:1080#Paris",
+        ),
+    ] {
+        page.press("secondary-a");
+        page.write(pasted);
+        page.press("enter");
+        let request = RouteLink {
+            route_id: page.proxies()[0].id,
+            with_password: true,
+        };
+        assert_eq!(page.ask(request).link, wanted, "{pasted}");
+    }
 }
 
 /// The core has not answered to the first change yet when the second one is made.

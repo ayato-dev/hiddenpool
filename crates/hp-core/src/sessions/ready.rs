@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::extension::Family;
-use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason, ScreenSize};
+use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind, Startup};
 use hp_domain::route::{DatagramCheck, Exit, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
@@ -39,7 +39,7 @@ pub struct Ready {
     program: Program,
     extensions: Vec<Installed>,
     pub surroundings: Surroundings,
-    monitor: Option<ScreenSize>,
+    monitor: Option<Monitor>,
     /// Its data are from a moment ago, even if it leaves nothing behind otherwise.
     goes_on: bool,
     /// The way is not that of the profile, and the next start goes the own one again.
@@ -250,7 +250,7 @@ impl Parts {
         &self,
         card: &ProfileCard,
         wishes: &Wishes,
-    ) -> Result<(Identity, Option<ScreenSize>), LaunchProblem> {
+    ) -> Result<(Identity, Option<Monitor>), LaunchProblem> {
         let id = card.id;
         let is_new_each_time = card.has_new_fingerprint_each_time();
         if is_new_each_time && wishes.purpose.is_seen() && !wishes.goes_on {
@@ -261,16 +261,15 @@ impl Parts {
         let identities = self.store.identities();
         let (identity, _) = identities.get(id).await.map_err(internal(id))?;
         let computer = self.profiles.read_computer().await.map_err(internal(id))?;
-        let monitor = computer.monitor.map(Monitor::css_size);
         let changes = hp_fingerprint::outgrown(&identity, &computer);
         if changes.is_empty() {
-            return Ok((identity, monitor));
+            return Ok((identity, computer.monitor));
         }
         // Sites have not seen a new profile yet, so it has nothing to lose.
         let is_new = card.last_launch_at.is_none();
         if !is_new && wishes.on_computer_change != OnMismatch::Fit {
             if !wishes.purpose.is_seen() {
-                return Ok((identity, monitor));
+                return Ok((identity, computer.monitor));
             }
             return Err(LaunchProblem::Computer { changes });
         }
@@ -279,7 +278,7 @@ impl Parts {
             let replaced = identities.replace(id, fitted.clone(), ReplaceReason::Computer);
             replaced.await.map_err(internal(id))?;
         }
-        Ok((fitted, monitor))
+        Ok((fitted, computer.monitor))
     }
 
     /// Where the profile goes online from, and whether its fingerprint agrees with it.

@@ -67,7 +67,8 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
         args.push(UNSEEN.into());
         // Without a window it does not look for the monitor and makes one up.
         if let Some(monitor) = launch.monitor {
-            let size = [("WIDTH", monitor.width), ("HEIGHT", monitor.height)];
+            let screen = monitor.css_size();
+            let size = [("WIDTH", screen.width), ("HEIGHT", screen.height)];
             env.extend(size.map(|(side, dots)| {
                 (
                     format!("MOZ_HEADLESS_{side}").into(),

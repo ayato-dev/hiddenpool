@@ -159,6 +159,11 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
             add(format!("--fingerprint-screen-width={}", screen.width));
             add(format!("--fingerprint-screen-height={}", screen.height));
         }
+        // The engine draws one for the page, and its headers go on telling the real one.
+        if let Some(monitor) = launch.monitor {
+            let scale = f64::from(monitor.scale_percent) / 100.;
+            add(format!("--force-device-scale-factor={scale}"));
+        }
         if let Some(cores) = cores {
             add(format!("--fingerprint-hardware-concurrency={cores}"));
         }
@@ -290,7 +295,7 @@ mod tests {
     use super::*;
     use crate::launch::Network;
     use crate::launch::tests::{identity, launch};
-    use hp_domain::identity::{Device, Geolocation, Gpu, Identity, Machine, ScreenSize, WebRtc};
+    use hp_domain::identity::{Device, Geolocation, Gpu, Identity, Machine, Monitor, WebRtc};
     use hp_domain::profile::{LaunchOptions, StartPage, WindowSize};
     use hp_domain::route::Point;
 
@@ -322,9 +327,10 @@ mod tests {
         let options = LaunchOptions::default();
         let launch = Launch {
             network: &network,
-            monitor: Some(ScreenSize {
-                width: 2560,
-                height: 1440,
+            monitor: Some(Monitor {
+                width: 3200,
+                height: 1800,
+                scale_percent: 125,
             }),
             ..launch(&identity, &options)
         };
@@ -332,6 +338,7 @@ mod tests {
         for wanted in [
             "--fingerprint-hardware-concurrency=8",
             "--fingerprint-device-memory=4",
+            "--force-device-scale-factor=1.25",
             #[cfg(not(target_os = "macos"))]
             "--fingerprint-geolocation=52.520000,-13.400000,1200",
             // The proxy carries datagrams, but the person does not want them.
@@ -474,6 +481,7 @@ mod tests {
                 "--fingerprint-gpu-host",
                 "--fingerprint-screen-width=1920",
                 "--fingerprint-screen-height=1080",
+                "--force-device-scale-factor=1",
                 "--fingerprint-locale=de-DE,de",
                 "--fingerprint-timezone=Europe/Berlin",
                 "--proxy-server=socks5://127.0.0.1:40123",

@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::identity::{
-    DeviceKind, Geolocation, Gpu, Identity, Machine, OsFamily, PhoneView, ScreenSize, WebRtc,
-    user_agent,
+    DeviceKind, Geolocation, Gpu, Identity, Machine, Monitor, OsFamily, PhoneView, ScreenSize,
+    WebRtc, user_agent,
 };
 use hp_domain::profile::{EngineId, LaunchOptions, Startup, WindowSize};
 use hp_domain::route::Point;
@@ -80,8 +80,8 @@ pub struct Launch<'a> {
     pub identity: &'a Identity,
     pub options: &'a LaunchOptions,
     pub network: &'a Network,
-    /// The real one, in CSS pixels.
-    pub monitor: Option<ScreenSize>,
+    /// The real one.
+    pub monitor: Option<Monitor>,
     /// The name of the profile.
     pub label: &'a str,
     pub hands: Hands,
@@ -112,7 +112,8 @@ impl Launch<'_> {
     /// The screen, when it is not simply the monitor.
     fn other_screen(&self) -> Option<ScreenSize> {
         let wanted = self.identity.screen?;
-        let is_other = Some(wanted) != self.monitor || self.identity.device.is_some();
+        let real = self.monitor.map(Monitor::css_size);
+        let is_other = Some(wanted) != real || self.identity.device.is_some();
         is_other.then_some(wanted)
     }
 
@@ -150,7 +151,8 @@ impl Launch<'_> {
             width: screen.width,
             height: screen.height.saturating_sub(PHONE_BARS),
         };
-        let height = self.monitor.map_or(1080, |monitor| monitor.height);
+        let monitor = self.monitor.map(Monitor::css_size);
+        let height = monitor.map_or(1080, |monitor| monitor.height);
         let room = height.saturating_sub(TASK_BAR + WINDOW_BARS);
         // As large as the window allows: the letters of a phone are small.
         let zoom = (NARROWEST * 100 / page.width.max(1)).min(room * 100 / page.height.max(1));
@@ -319,10 +321,19 @@ mod tests {
         point: None,
     };
 
+    /// One that shows as much as this screen.
+    pub fn monitor(screen: ScreenSize) -> Monitor {
+        Monitor {
+            width: screen.width,
+            height: screen.height,
+            scale_percent: 100,
+        }
+    }
+
     pub fn launch<'a>(identity: &'a Identity, options: &'a LaunchOptions) -> Launch<'a> {
         Launch {
             network: &NETWORK,
-            monitor: identity.screen,
+            monitor: identity.screen.map(monitor),
             executable: Path::new(r"C:\e\browser.exe"),
             version: "159.0.8154.34",
             folder: Path::new(r"C:\p"),

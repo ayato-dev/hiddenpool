@@ -119,10 +119,11 @@ fn things(ask: &Ask, cx: &App) -> Option<SharedString> {
     let site = ask.site.as_deref();
     things.retain(|thing| !matches!(thing, Thing::Text(text) if Some(text.as_str()) == site));
     let names = things.iter().filter_map(|thing| match thing {
-        Thing::Id(id) => name_of(id, cx).map(|name| name.to_string()),
-        Thing::Text(text) => Some(in_one_line(text)),
+        Thing::Id(id) => name_of(id, cx),
+        Thing::Text(text) => Some(text.into()),
     });
-    let names: Vec<String> = names.take(SHOWN).collect();
+    let names = names.map(|name| in_one_line(&name)).take(SHOWN);
+    let names: Vec<String> = names.collect();
     (!names.is_empty()).then(|| first_names(&names, things.len(), cx))
 }
 
@@ -148,8 +149,8 @@ fn find_things<'a>(params: &'a Value, is_name: bool, things: &mut Vec<Thing<'a>>
         "url",
     ];
     match params {
-        Value::String(text) if text.parse::<RouteId>().is_ok() => things.push(Thing::Id(text)),
         Value::String(text) if is_name => things.push(Thing::Text(text.clone())),
+        Value::String(text) if text.parse::<RouteId>().is_ok() => things.push(Thing::Id(text)),
         Value::Array(values) => {
             let values = values.iter();
             values.for_each(|value| find_things(value, is_name, things));
@@ -174,15 +175,22 @@ fn find_things<'a>(params: &'a Value, is_name: bool, things: &mut Vec<Thing<'a>>
 }
 
 /// A text of the agent or of a stranger. It neither pushes the question out of sight nor passes
-/// for a part of it.
+/// for a part of it. A long one is cut in the middle: the end of a host tells whose it is.
 fn in_one_line(text: &str) -> String {
-    const LONGEST: usize = 80;
+    const HALF: usize = 40;
     // Those that cannot be seen turn letters around or hide them.
-    let is_seen = |c: &char| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}');
+    let is_seen = |c: &char| {
+        !matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
     let seen: String = text.chars().filter(is_seen).collect();
     let words = seen.split(|c: char| c.is_whitespace() || c.is_control());
     let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
-    i18n::shortened(&words.join(" "), LONGEST)
+    let mut line: Vec<char> = words.join(" ").chars().collect();
+    if line.len() > 2 * HALF {
+        line.splice(HALF..=line.len() - HALF, ['…']);
+    }
+    line.into_iter().collect()
 }
 
 /// What a newer version of an extension wants, when that is what the person is asked about.
@@ -335,11 +343,19 @@ mod tests {
                 ),
                 (json!({ "engine": "aliasmode", "count": 3 }), ""),
                 (json!({ "source": "a\n\nb \u{202e}c\u{200b}d" }), ": a b cd"),
+                // Like an id, but the agent has made it up.
+                (
+                    json!({ "tag": "01900000-0000-7000-8000-000000000001" }),
+                    ": 01900000-0000-7000-8000-000000000001",
+                ),
             ] {
                 assert_eq!(told(params), wanted);
             }
-            let long = told(json!({ "source": "x".repeat(500) }));
-            assert!(long.chars().count() < 90 && long.ends_with('…'), "{long}");
+            let long = format!("a.example.{}.b.example", "x".repeat(500));
+            let long = told(json!({ "host": long }));
+            assert!(long.starts_with(": a.example.x"), "{long}");
+            assert!(long.ends_with("x.b.example"), "{long}");
+            assert_eq!(long.chars().count(), ": ".len() + 80);
             // The site is named once.
             let page = Ask {
                 site: Some("https://a.example".to_owned()),
@@ -371,6 +387,10 @@ mod tests {
                 "profile_launch_delete",
                 "profile_launch_direct",
                 "profile_launch_direct_delete",
+                "profile_launch_edit",
+                "profile_launch_edit_delete",
+                "profile_launch_edit_direct",
+                "profile_launch_edit_direct_delete",
                 "profile_reroute_delete",
                 "profile_reroute_direct",
                 "profile_reroute_direct_delete",
@@ -387,10 +407,6 @@ mod tests {
                 "route_distribute_direct",
             ];
             for name in names.map(|name| name.as_str()).chain(beyond) {
-                "profile_launch_edit",
-                "profile_launch_edit_delete",
-                "profile_launch_edit_direct",
-                "profile_launch_edit_direct_delete",
                 let words = does(name, cx);
                 assert!(!words.contains("agents.does"), "{words}");
             }

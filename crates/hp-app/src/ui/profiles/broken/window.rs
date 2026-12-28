@@ -178,9 +178,7 @@ pub fn in_names_order<T>(mut all: Vec<(ProfileId, T)>, cx: &App) -> Vec<(Profile
 pub fn naming(key: &str, ids: &[ProfileId], cx: &App) -> SharedString {
     let lists = entries::lists(cx);
     let names = ids.iter().filter_map(|id| lists.profile(*id));
-    let names = names
-        .take(NAMES)
-        .map(|card| i18n::shortened(card.name.as_str(), NAME_CHARS));
+    let names = names.take(NAMES).map(|card| short(card.name.as_str()));
     let names: Vec<String> = names.collect();
     let more = ids.len().saturating_sub(names.len());
     let names = names.join(", ");
@@ -191,6 +189,15 @@ pub fn naming(key: &str, ids: &[ProfileId], cx: &App) -> SharedString {
     let values = [("names", &*names), ("more", &*more)];
     let text = i18n::locale(cx).fill(&format!("{key}_more"), &values);
     text.into()
+}
+
+/// The beginning of a long name.
+fn short(name: &str) -> String {
+    if name.chars().count() <= NAME_CHARS {
+        return name.to_owned();
+    }
+    let start: String = name.chars().take(NAME_CHARS - 1).collect();
+    format!("{}…", start.trim_end())
 }
 
 /// Why nothing has come of the answer. The window is about one proxy, and what does not work may be

@@ -100,15 +100,6 @@ fn scaled(bytes: u64, locale: Locale) -> (String, &'static str) {
     (count, UNITS[unit])
 }
 
-/// The beginning of a long text: `most` characters with the sign that there is more.
-pub fn shortened(text: &str, most: usize) -> String {
-    if text.chars().count() <= most {
-        return text.to_owned();
-    }
-    let start: String = text.chars().take(most - 1).collect();
-    format!("{}…", start.trim_end())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

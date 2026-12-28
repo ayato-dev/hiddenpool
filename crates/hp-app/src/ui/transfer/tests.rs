@@ -363,18 +363,23 @@ fn the_end_of_the_program_is_asked_about_while_a_file_is_at_work(cx: &mut TestAp
         })
     };
     let title = "Остановить экспорт и выйти?";
-    let moving = SessionState::Moving { done: 0, whole: 9 };
-    let running = SessionState::Running { since: 0 };
+    let states = [
+        SessionState::Moving { done: 0, whole: 9 },
+        SessionState::Running { since: 0 },
+    ];
     assert_eq!(asks(false, &[]), None);
-    let file = asks(true, std::slice::from_ref(&moving)).unwrap();
-    assert_eq!(file, (title.to_owned(), "Файл не будет создан.".to_owned()));
-    let both = asks(true, &[moving, running]).unwrap();
+    // By an agent, and by the person.
+    for is_at_work in [false, true] {
+        let file = asks(is_at_work, &states[..1]).unwrap();
+        assert_eq!(file, (title.to_owned(), "Файл не будет создан.".to_owned()));
+    }
+    let both = asks(true, &states).unwrap();
     assert!(
         both.0 == title
             && both
                 .1
                 .starts_with("Файл не будет создан. Браузеры закроются")
     );
-    let browser = asks(false, &[]).unwrap();
-    assert_eq!(browser.0, "Закрыть 1\u{a0}открытый профиль и выйти?");
+    let browser = asks(false, &states[1..]).unwrap();
+    assert_eq!(browser.0, "Закрыть 2\u{a0}открытых профиля и выйти?");
 }

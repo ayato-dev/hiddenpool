@@ -256,10 +256,9 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
 fn ends_with_the_program(cx: &App) -> Option<Question> {
     let lists = Ui::global(cx).profiles.read(cx).lists();
     let stays_open = SettingsStore::read(cx).app.keep_browsers_on_exit;
-    // One whose data are on their way into a file is not open.
-    let is_open = |state: &&SessionState| {
-        state.is_active() && !stays_open && !matches!(state, SessionState::Moving { .. })
-    };
+    // Its data are on their way into a file, so it is not open.
+    let is_moving = |state: &SessionState| matches!(state, SessionState::Moving { .. });
+    let is_open = |state: &&SessionState| state.is_active() && !stays_open && !is_moving(state);
     let open = lists.sessions.values().filter(is_open).count();
     let browsers = (open > 0).then(|| {
         let text = if lists.is_disposable_open() {
@@ -270,7 +269,9 @@ fn ends_with_the_program(cx: &App) -> Option<Question> {
         let title = i18n::text_counted("closing.open", open, cx);
         (title, i18n::text(text, cx))
     });
-    let file = transfer::at_work(cx).map(|kind| {
+    // Of what an agent does with a file only the profiles tell.
+    let of_agent = || lists.sessions.values().any(is_moving).then_some("export");
+    let file = transfer::at_work(cx).or_else(of_agent).map(|kind| {
         let text = |part| i18n::text(&format!("closing.{kind}.{part}"), cx);
         (text("title"), text("text"))
     });

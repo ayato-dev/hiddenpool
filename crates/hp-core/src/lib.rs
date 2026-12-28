@@ -9,6 +9,7 @@ mod checks;
 pub mod control_server;
 mod engines;
 mod error;
+mod events;
 mod extensions;
 mod network;
 mod operations;

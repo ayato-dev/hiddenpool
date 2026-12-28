@@ -23,11 +23,12 @@ use hp_ipc::worker::{Holder, RouteCheck};
 use hp_platform::files::remove;
 use hp_platform::process::Identity;
 use hp_platform::sync::lock;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::app_env::AppEnv;
+use crate::events::Events;
 use crate::routes::RoutesService;
 use crate::run_state::{EntranceRecord, StateFile, WorkerRecord};
 use crate::tools::ToolsService;
@@ -53,7 +54,7 @@ struct Shared {
     home: Home,
     routes: RoutesService,
     state: Arc<StateFile>,
-    events: broadcast::Sender<CoreEvent>,
+    events: Events,
     ways: Mutex<Ways>,
     /// The programs of others that some ways need. They come through the network themselves,
     /// so they are told about a moment later.
@@ -109,7 +110,7 @@ impl NetworkService {
         instance: String,
         routes: RoutesService,
         state: Arc<StateFile>,
-        events: broadcast::Sender<CoreEvent>,
+        events: Events,
     ) -> Self {
         let home = Home {
             program: env.exe.clone(),
@@ -346,7 +347,7 @@ impl Shared {
     }
 
     fn tell(&self) {
-        let _ = self.events.send(CoreEvent::SessionsChanged);
+        self.events.tell(CoreEvent::SessionsChanged);
     }
 }
 

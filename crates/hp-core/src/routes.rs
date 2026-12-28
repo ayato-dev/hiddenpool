@@ -21,16 +21,15 @@ use hp_domain::{RouteId, Secret};
 use hp_ipc::worker::FoundKind;
 use hp_store::{NewRoute, RouteEdit, Store, StoreError, Vault, VaultKey};
 
-use tokio::sync::broadcast;
-
 use crate::error::CoreError;
+use crate::events::Events;
 
 /// A cheap handle; clones share one state.
 #[derive(Debug, Clone)]
 pub(crate) struct RoutesService {
     store: Store,
     vault: Vault,
-    events: broadcast::Sender<CoreEvent>,
+    events: Events,
     system_proxy: fn() -> Option<String>,
 }
 
@@ -38,7 +37,7 @@ impl RoutesService {
     pub fn new(
         store: Store,
         vault: Vault,
-        events: broadcast::Sender<CoreEvent>,
+        events: Events,
         system_proxy: fn() -> Option<String>,
     ) -> Self {
         Self {
@@ -345,7 +344,7 @@ impl RoutesService {
         if let Err(error) = noted.await {
             tracing::warn!(%error, route = %id, "the kind of a proxy is not written down");
         }
-        let _ = self.events.send(CoreEvent::RoutesChanged);
+        self.events.tell(CoreEvent::RoutesChanged);
     }
 
     /// These routes and the chains they are a part of.

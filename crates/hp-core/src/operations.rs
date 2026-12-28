@@ -10,11 +10,12 @@ use hp_domain::command::system::{OperationInfo, OperationState};
 use hp_domain::command::{Caller, OperationOutcome};
 use hp_domain::event::{CoreEvent, OperationEvent, OperationProgress};
 use hp_domain::id::OperationId;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::CoreError;
+use crate::events::Events;
 
 /// A finished result is kept this long.
 const RESULT_TTL: Duration = Duration::from_secs(600);
@@ -62,10 +63,7 @@ pub struct OperationRegistry {
 
 impl OperationRegistry {
     /// Starts the actor; it stops when the last handle is dropped. Needs a tokio runtime.
-    pub(crate) fn spawn(
-        events: broadcast::Sender<CoreEvent>,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Self, CoreError> {
+    pub(crate) fn spawn(events: Events, clock: Arc<dyn Clock>) -> Result<Self, CoreError> {
         tokio::runtime::Handle::try_current().map_err(|_| CoreError::NoRuntime)?;
         let (mailbox, inbox) = mpsc::channel(MAILBOX);
         let state = State {
@@ -202,7 +200,7 @@ struct State {
     finished: VecDeque<(OperationId, Instant)>,
     /// Operations that hold a progress value back.
     coalescing: Vec<OperationId>,
-    events: broadcast::Sender<CoreEvent>,
+    events: Events,
     clock: Arc<dyn Clock>,
 }
 
@@ -224,7 +222,7 @@ async fn run(mut inbox: mpsc::Receiver<Msg>, mut state: State) {
 
 impl State {
     fn emit(&self, event: OperationEvent) {
-        let _ = self.events.send(CoreEvent::Operation(event));
+        self.events.tell(CoreEvent::Operation(event));
     }
 
     fn handle(&mut self, msg: Msg) {

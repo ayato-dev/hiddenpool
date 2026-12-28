@@ -28,11 +28,12 @@ use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, is_picture
 use hp_platform::digits;
 use hp_store::{Store, Stored, Version};
 use sha2::{Digest as _, Sha256};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::again::again;
 use crate::error::CoreError;
+use crate::events::Events;
 
 const LARGEST: usize = 128 << 20;
 const LONGEST_ANSWER: usize = 4 << 20;
@@ -61,7 +62,7 @@ struct Inner {
     packages: Packages,
     way_out: Arc<dyn WayOut>,
     clock: Arc<dyn Clock>,
-    events: broadcast::Sender<CoreEvent>,
+    events: Events,
     sources: Sources,
     /// With a folder for each version.
     root: PathBuf,
@@ -144,7 +145,7 @@ impl ExtensionsService {
         packages: Packages,
         way_out: Arc<dyn WayOut>,
         clock: Arc<dyn Clock>,
-        events: broadcast::Sender<CoreEvent>,
+        events: Events,
         sources: Sources,
         root: PathBuf,
     ) -> Self {
@@ -183,8 +184,7 @@ impl ExtensionsService {
     }
 
     pub fn tell(&self) {
-        // No subscriber is not an error: events are for whoever listens.
-        let _ = self.inner.events.send(CoreEvent::ExtensionsChanged);
+        self.inner.events.tell(CoreEvent::ExtensionsChanged);
     }
 
     pub fn folder(&self, version: Uuid) -> PathBuf {

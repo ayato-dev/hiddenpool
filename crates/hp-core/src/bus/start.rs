@@ -7,7 +7,7 @@ use hp_engines::{ENGINES, EngineIndex, GeoFiles, Packages};
 use hp_platform::instance::{current_user_id, instance_id};
 use hp_platform::process::Process;
 use hp_store::Vault;
-use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore};
 
 use super::upkeep::{keep_copies, keep_trash_tidy, leave_withdrawn};
 use super::{Core, CoreDeps, Inner, ShutdownSignal};
@@ -16,6 +16,7 @@ use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
 use crate::error::CoreError;
+use crate::events::Events;
 use crate::extensions::{ExtensionsService, Sources};
 use crate::network::NetworkService;
 use crate::operations::OperationRegistry;
@@ -31,7 +32,6 @@ use crate::transfer::{TransferParts, TransferService};
 use crate::updates::{UpdateParts, UpdatesService};
 use crate::way_out::ProgramWay;
 
-const EVENT_CAPACITY: usize = 4096;
 /// Commands one CLI caller may have in flight (01 §4.3); the UI has no limit.
 const CLI_IN_FLIGHT: usize = 8;
 
@@ -42,7 +42,7 @@ fn packages_in(
     index: EngineIndex,
     folder: &str,
     way_out: &ProgramWay,
-    events: &broadcast::Sender<CoreEvent>,
+    events: &Events,
     news: CoreEvent,
 ) -> Packages {
     let events = events.clone();
@@ -52,8 +52,7 @@ fn packages_in(
         env.downloads(),
         Arc::new(way_out.clone()),
         move || {
-            // No subscriber is not an error: events are for whoever listens.
-            let _ = events.send(news.clone());
+            events.tell(news.clone());
         },
     );
     let leftovers = packages.clone();
@@ -62,12 +61,7 @@ fn packages_in(
 }
 
 /// The base that tells in which country an address is.
-fn geo_files(
-    env: &AppEnv,
-    source: &str,
-    way_out: &ProgramWay,
-    events: &broadcast::Sender<CoreEvent>,
-) -> GeoFiles {
+fn geo_files(env: &AppEnv, source: &str, way_out: &ProgramWay, events: &Events) -> GeoFiles {
     let events = events.clone();
     GeoFiles::from_source(
         source,
@@ -75,7 +69,7 @@ fn geo_files(
         env.downloads(),
         Arc::new(way_out.clone()),
         move || {
-            let _ = events.send(CoreEvent::RoutesChanged);
+            events.tell(CoreEvent::RoutesChanged);
         },
     )
 }
@@ -84,7 +78,7 @@ impl Core {
     /// Needs a running tokio runtime.
     pub fn start(deps: CoreDeps) -> Result<Self, CoreError> {
         tokio::runtime::Handle::try_current().map_err(|_| CoreError::NoRuntime)?;
-        let (events, _) = broadcast::channel(EVENT_CAPACITY);
+        let events = Events::new();
         let registry = OperationRegistry::spawn(events.clone(), Arc::clone(&deps.clock))?;
         let folders = ProfileFolders::new(deps.env.roots.profiles.clone());
         let state = Arc::new(StateFile::open(&deps.env.roots.data));

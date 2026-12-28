@@ -29,6 +29,7 @@ use crate::agents::AgentsService;
 use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
+use crate::events::Events;
 use crate::extensions::ExtensionsService;
 use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
@@ -71,7 +72,7 @@ struct Inner {
     shutdown: ShutdownSignal,
     /// The running `app_quit`, so a second call joins it instead of starting another.
     quit_op: AsyncMutex<Option<OperationId>>,
-    events: broadcast::Sender<CoreEvent>,
+    events: Events,
     cli_slots: Arc<Semaphore>,
     #[cfg(feature = "test-support")]
     hooks: TestHooks,
@@ -271,8 +272,7 @@ impl Core {
     }
 
     pub(crate) fn publish(&self, event: CoreEvent) {
-        // No subscriber is not an error: events are for whoever listens.
-        let _ = self.inner.events.send(event);
+        self.inner.events.tell(event);
     }
 }
 

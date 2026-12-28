@@ -22,13 +22,13 @@ use hp_platform::{desktop::bundle_of, paths::is_writable};
 use hp_store::Store;
 use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
-use tokio::sync::broadcast;
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
 use crate::again::again;
 use crate::app_env::AppEnv;
 use crate::error::CoreError;
+use crate::events::Events;
 use crate::settings::SettingsService;
 
 const FIRST_LOOK_IN: Duration = Duration::from_mins(2);
@@ -150,7 +150,7 @@ pub(crate) struct UpdateParts {
     pub settings: SettingsService,
     pub way_out: Arc<dyn WayOut>,
     pub clock: Arc<dyn Clock>,
-    pub events: broadcast::Sender<CoreEvent>,
+    pub events: Events,
     pub source: UpdateSource,
     pub env: Arc<AppEnv>,
 }
@@ -247,8 +247,7 @@ impl UpdatesService {
     }
 
     fn tell(&self) {
-        // No subscriber is not an error: events are for whoever listens.
-        let _ = self.0.parts.events.send(CoreEvent::UpdateChanged);
+        self.0.parts.events.tell(CoreEvent::UpdateChanged);
     }
 
     /// Looks for newer versions from time to time, unless the person does not want it.

@@ -267,6 +267,13 @@ impl ProfileCard {
         self.kind == ProfileKind::Disposable || self.launch.new_fingerprint
     }
 
+    /// Whether nothing of the profile may lie outside of its folder: it has a password or leaves
+    /// nothing behind.
+    #[must_use]
+    pub fn is_private(&self) -> bool {
+        self.seal.is_some() || self.kind == ProfileKind::Disposable
+    }
+
     /// The card as somebody without the password sees it.
     #[must_use]
     pub fn concealed(&self) -> Self {

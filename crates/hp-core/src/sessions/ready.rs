@@ -466,7 +466,7 @@ impl Parts {
                 extensions: &extensions,
             };
             let mut spec = launch.prepare()?;
-            if card.seal.is_some() || card.kind == ProfileKind::Disposable {
+            if card.is_private() {
                 keep_inside(&mut spec, &folder)?;
             }
             Ok::<_, std::io::Error>(Prepared {

@@ -99,6 +99,22 @@ try {
     Invoke-Program @('cli', 'app_quit') *> $null
     Start-Sleep -Seconds 3
 
+    # An update that is cut off, as when the computer is switched off.
+    $new = Join-Path $place 'hiddenpool.new'
+    $cut = Start-Process $Setup -ArgumentList '/S' -PassThru
+    while (-not (Test-Path (Join-Path $new 'hiddenpool.exe'))) {
+        if ($cut.HasExited) { throw 'nothing was cut off' }
+        Start-Sleep -Milliseconds 5
+    }
+    $cut.Kill()
+    $cut.WaitForExit()
+    Start-Process (Join-Path $place 'hiddenpool.exe') -ArgumentList '--background'
+    Wait-Program
+    Assert $true 'the old version is whole and runs'
+    Assert (-not (Test-Path $new)) 'what has come of the new one is swept'
+    Invoke-Program @('cli', 'app_quit') *> $null
+    Start-Sleep -Seconds 3
+
     # Into another folder and back again.
     Assert ((Invoke-Setup $Setup @('/S', '/FOLDER', "`"$another`"")) -eq 0) 'it is installed into another folder'
     Assert (Test-Path (Join-Path $another 'hiddenpool.exe')) 'it is in the other folder'

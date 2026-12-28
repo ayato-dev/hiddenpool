@@ -6,10 +6,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hp_platform::desktop::bundle_of;
-use hp_platform::files::remove_folder;
+use hp_platform::files::{flush, remove_folder};
 
 /// `from` is what the new `HiddenPool.app` has in it. Either all of it comes or nothing
-/// changes: the new one is made beside the old one, and then the names are given over.
+/// changes: the new one is made beside the old one, and once it is on the disk, the names are given
+/// over.
 pub fn replace(from: &Path, exe: &Path) -> io::Result<()> {
     let own = bundle_of(exe).ok_or_else(|| io::Error::other("the program is not in a bundle"))?;
     let [new, old] = [beside(&own, "new"), beside(&own, "old")];
@@ -19,7 +20,9 @@ pub fn replace(from: &Path, exe: &Path) -> io::Result<()> {
     }
     remove_folder(&new)?;
     remove_folder(&old)?;
-    let put = copy(from, &new)
+    let mut files = Vec::new();
+    let put = copy(from, &new, &mut files)
+        .and_then(|()| flush(&files))
         .and_then(|()| fs::rename(&own, &old))
         .and_then(|()| {
             fs::rename(&new, &own).inspect_err(|_| {
@@ -49,15 +52,16 @@ fn beside(own: &Path, kind: &str) -> PathBuf {
 }
 
 /// Files keep the permission to be run. There are no links in the program.
-fn copy(from: &Path, into: &Path) -> io::Result<()> {
+fn copy(from: &Path, into: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     fs::create_dir(into)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let place = into.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy(&entry.path(), &place)?;
+            copy(&entry.path(), &place, files)?;
         } else {
-            fs::copy(entry.path(), place)?;
+            fs::copy(entry.path(), &place)?;
+            files.push(place);
         }
     }
     Ok(())

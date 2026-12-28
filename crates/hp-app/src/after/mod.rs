@@ -16,6 +16,8 @@ use std::process::ExitCode;
 use anyhow::Context as _;
 use hp_core::AfterQuit;
 
+#[cfg(not(target_os = "macos"))]
+pub use self::place::NEW;
 pub use self::place::tidy;
 use crate::args::Args;
 use crate::paths::{data_arguments, folder_for_others};

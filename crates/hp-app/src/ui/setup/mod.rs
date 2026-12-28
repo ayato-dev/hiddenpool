@@ -23,7 +23,6 @@ use hp_ui::components::pool::Mood;
 use hp_ui::components::swap::Swap;
 use hp_ui::components::window_bar;
 
-use self::unpacked::Unpacked;
 use self::words::{Text, Words};
 use super::{appearance, i18n};
 use crate::ui::files::{self, Wanted};
@@ -103,10 +102,10 @@ impl Work {
         is_open || matches!(self, Self::Remove { folder } if uninstall::is_at_work(folder))
     }
 
-    /// The files of an installation as they grow. A removal has nothing to measure.
-    fn measured(&self) -> Option<Unpacked> {
+    /// How much of an installation is there already. A removal has nothing to measure.
+    fn share(&self) -> Option<f32> {
         match self {
-            Self::Install { folder, size, .. } => size.map(|size| Unpacked::new(folder, size)),
+            Self::Install { folder, size, .. } => size.map(|size| unpacked::share(folder, size)),
             Self::Remove { .. } => None,
         }
     }
@@ -273,25 +272,17 @@ impl Setup {
             if turn(&this, Stage::Works, cx).is_err() {
                 return;
             }
-            let mut unpacked = {
-                let work = work.clone();
-                cx.background_spawn(async move { work.measured() }).await
-            };
             let timer = cx.background_executor().clone();
             let data = data.filter(|_| with_data);
-            let doing = cx.background_spawn(carry_out(work, data, timer));
+            let doing = cx.background_spawn(carry_out(work.clone(), data, timer));
             let told = this.clone();
             let ending = cx.spawn(async move |cx| {
                 let ended = doing.await;
                 let _ = told.update(cx, |this, _| this.ended = Some(ended));
             });
             loop {
-                let looking = cx.background_spawn(async move {
-                    let share = unpacked.as_mut().map(Unpacked::share);
-                    (unpacked, share)
-                });
-                let share;
-                (unpacked, share) = looking.await;
+                let asked = work.clone();
+                let share = cx.background_spawn(async move { asked.share() }).await;
                 if !matches!(this.update(cx, |this, cx| this.step(share, cx)), Ok(true)) {
                     break;
                 }

@@ -8,10 +8,15 @@ use uuid::Uuid;
 
 use crate::{Route, Target};
 
-/// Some proxies say nothing at all to whoever wants to send datagrams.
-const OPENS_IN: Duration = Duration::from_secs(5);
-const ANSWERS: Duration = Duration::from_secs(3);
-const TRIES: usize = 2;
+/// Some proxies say nothing at all to whoever wants to send datagrams, and somebody waits for a
+/// browser meanwhile.
+const LIMIT: Duration = Duration::from_secs(3);
+/// How long to wait for an answer before the question is sent again: it may be lost.
+const PAUSES: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_millis(1500),
+];
 const COOKIE: [u8; 4] = [0x21, 0x12, 0xa4, 0x42];
 const BINDING_REQUEST: [u8; 2] = [0, 1];
 const BINDING_ANSWER: [u8; 2] = [1, 1];
@@ -25,13 +30,16 @@ pub(crate) type Transaction = [u8; 12];
 pub struct NoAnswer;
 
 pub async fn ask(route: &Route, server: &Target) -> Result<IpAddr, NoAnswer> {
-    let Ok(Ok(mut way)) = timeout(OPENS_IN, route.datagrams()).await else {
-        return Err(NoAnswer);
-    };
+    let answer = timeout(LIMIT, ask_patiently(route, server)).await;
+    answer.unwrap_or(Err(NoAnswer))
+}
+
+async fn ask_patiently(route: &Route, server: &Target) -> Result<IpAddr, NoAnswer> {
+    let mut way = route.datagrams().await.map_err(|_| NoAnswer)?;
     let server = way.find(server).await.ok_or(NoAnswer)?;
     let mut buffer = vec![0; 2048];
     let id = transaction();
-    for _ in 0..TRIES {
+    for pause in PAUSES {
         way.send(&server, &request(id)).await;
         let answer = async {
             loop {
@@ -41,7 +49,7 @@ pub async fn ask(route: &Route, server: &Target) -> Result<IpAddr, NoAnswer> {
                 }
             }
         };
-        if let Ok(answer) = timeout(ANSWERS, answer).await {
+        if let Ok(answer) = timeout(pause, answer).await {
             return answer;
         }
     }

@@ -126,7 +126,7 @@ async fn silence_about_datagrams_is_an_answer() {
     assert_eq!(report.ip(), EXIT.parse().ok());
     assert_eq!(report.datagrams, DatagramCheck::No);
     assert!(report.latency_ms.is_some() && !report.told.is_empty());
-    assert!(since.elapsed() < SHORT.limit);
+    assert!(since.elapsed() < Duration::from_secs(5), "somebody waits");
 }
 
 /// Whatever takes too long, the rest is told.

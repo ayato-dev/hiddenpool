@@ -96,6 +96,7 @@ impl Drop for Grip<'_> {
     fn drop(&mut self) {
         let (button, keys) = (self.button.take(), std::mem::take(&mut self.keys));
         if button.is_none() && keys.is_empty() {
+            self.link.give_mouse_back();
             return;
         }
         let (link, at) = (Arc::clone(&self.link), self.tab.mouse_at());
@@ -108,6 +109,7 @@ impl Drop for Grip<'_> {
             for key in keys.iter().rev() {
                 let _ = link.key(key, false, Modifiers::default()).await;
             }
+            link.give_mouse_back();
         });
     }
 }

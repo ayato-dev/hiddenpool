@@ -18,7 +18,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hp_automation::{Click, DriveError, Driver, Language, Tab};
 use hp_domain::identity::{PhoneView, ScreenSize};
-use hp_domain::page::{Condition, DialogKind, MouseButton, Outcome, Scroll, Stage, Target, Travel};
+use hp_domain::page::{
+    Condition, DialogKind, MouseButton, Outcome, Point, Scroll, Stage, Target, Travel,
+};
 use hp_platform::process::{Child, SpawnSpec, environment_without, spawn_with_channel};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -610,6 +612,14 @@ async fn an_iphone_is_one_in_every_corner() {
     for corner in ["page", "frame"] {
         assert_eq!(told[corner]["vendor"], "Apple Computer, Inc.", "{corner}");
     }
+    // A finger of ours is as wide as the one the browser makes of the mouse of a person.
+    let hears = "void addEventListener('pointerdown', (e) => { document.title = \
+                 `${e.pointerType} ${e.width} ${e.pressure}`; })";
+    page.evaluate(hears, PATIENCE).await.unwrap();
+    // Below the frame.
+    let at = Target::Point(Point { x: 200., y: 600. });
+    page.click(&at, &Click::default()).await.unwrap();
+    assert_eq!(page.about().await.title, "touch 23 1");
     // The browser needs for its own pages and for extensions what sites must not see.
     page.go("chrome://version", Stage::Loaded, PATIENCE)
         .await

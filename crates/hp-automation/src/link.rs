@@ -138,6 +138,13 @@ impl Link {
         either!(self, page => page.mouse(mouse))
     }
 
+    /// To the person, when nothing is done with it any more.
+    pub fn give_mouse_back(&self) {
+        if let Self::Cdp(page) = self {
+            page.give_mouse_back();
+        }
+    }
+
     /// In pixels: to the right and down.
     pub async fn wheel(&self, at: Point, right: f64, down: f64) -> Result<(), DriveError> {
         either!(self, page => page.wheel(at, right, down))

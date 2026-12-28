@@ -19,6 +19,9 @@ use crate::{ANSWERS_IN, DriveError, EMPTY, EMPTY_BODY, text};
 /// Seen by nobody but us.
 const WORLD: &str = "hp";
 
+/// How far a finger reaches around its middle: as far as the one the browser makes of a mouse.
+const FINGER: f64 = 11.5;
+
 pub async fn greet(
     wire: &Wire,
     phone: Option<&PhoneView>,
@@ -92,9 +95,7 @@ fn dress(wire: &Wire, session: &str, phone: &PhoneView, stands_still: bool, addr
     wire.tell(session, "Emulation.setDeviceMetricsOverride", &metrics);
     let fingers = json!({ "enabled": true, "maxTouchPoints": 5 });
     wire.tell(session, "Emulation.setTouchEmulationEnabled", &fingers);
-    // The mouse is the finger of whoever sits in front of it.
-    let finger = json!({ "enabled": true, "configuration": "mobile" });
-    wire.tell(session, "Emulation.setEmitTouchEventsForMouse", &finger);
+    make_mouse_a_finger(wire, session);
     if let Some(agent) = &phone.iphone {
         be_an_iphone(wire, session, agent, false);
     }
@@ -104,6 +105,12 @@ fn dress(wire: &Wire, session: &str, phone: &PhoneView, stands_still: bool, addr
         // It was there before us, from the last time: it has to look again.
         wire.tell(session, "Page.reload", &json!({}));
     }
+}
+
+/// The mouse is the finger of whoever sits in front of it.
+fn make_mouse_a_finger(wire: &Wire, session: &str) {
+    let finger = json!({ "enabled": true, "configuration": "mobile" });
+    wire.tell(session, "Emulation.setEmitTouchEventsForMouse", &finger);
 }
 
 /// Makes a page, a frame or a worker one of an iPhone while it stands still.
@@ -344,12 +351,20 @@ impl Page {
             json!([])
         } else {
             let (x, y) = self.in_window(mouse.at);
-            json!([{ "x": x, "y": y }])
+            json!([{ "x": x, "y": y, "radiusX": FINGER, "radiusY": FINGER }])
         };
         let event = json!({ "type": kind, "touchPoints": points });
         self.ask("Input.dispatchTouchEvent", event)
             .await
             .map(|_| ())
+    }
+
+    /// After a finger of ours the browser takes the mouse of the person for a mouse, and phones have
+    /// none.
+    pub fn give_mouse_back(&self) {
+        if self.phone.is_some() {
+            make_mouse_a_finger(&self.wire, &self.session);
+        }
     }
 
     pub async fn mouse(&self, mouse: Mouse) -> Result<(), DriveError> {

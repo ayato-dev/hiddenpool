@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use hp_automation::{Click, DriveError, Driver, Language};
+use hp_domain::identity::{PhoneView, ScreenSize};
 use hp_domain::page::{Point, Scroll, Target};
 use hp_platform::pipe::{ClientEnd, PipeClient, PipeServer, ServerEnd, pipe_name};
 use hp_platform::process::Channel;
@@ -33,16 +34,16 @@ async fn pipe() -> (ServerEnd, ClientEnd) {
 /// A Chromium with one tab. Its page consists of `frames`, and every time somebody looks at it
 /// there is one more button.
 async fn browser(frames: Value) -> Driver {
-    pretend(frames).await.0
+    pretend(frames, None).await.0
 }
 
 /// The same browser, and everything it was told: it works until its channel is closed.
-async fn pretend(frames: Value) -> (Driver, JoinHandle<Vec<Value>>) {
+async fn pretend(frames: Value, phone: Option<PhoneView>) -> (Driver, JoinHandle<Vec<Value>>) {
     let (to, reads) = pipe().await;
     let (from, writes) = pipe().await;
     let work = tokio::spawn(work(reads, writes, frames));
     let channel = Channel { to, from };
-    let driver = Driver::connect(channel, Language::Cdp, None, [7; 32], SOON);
+    let driver = Driver::connect(channel, Language::Cdp, phone, [7; 32], SOON);
     (driver.await.unwrap(), work)
 }
 
@@ -74,7 +75,8 @@ async fn work(reads: ClientEnd, mut writes: ClientEnd, frames: Value) -> Vec<Val
             "Target.setDiscoverTargets" => {
                 Some(json!({ "method": "Target.targetCreated", "params": target }))
             }
-            "Target.attachToTarget" => {
+            // A phone is told of its tabs by itself.
+            "Target.attachToTarget" | "Target.setAutoAttach" if asked["sessionId"].is_null() => {
                 Some(json!({ "method": "Target.attachedToTarget", "params": target }))
             }
             "Page.navigate" if asked["params"]["url"] == CRASH => {
@@ -92,13 +94,16 @@ async fn work(reads: ClientEnd, mut writes: ClientEnd, frames: Value) -> Vec<Val
             _ => None,
         };
         let answer = json!({ "id": asked["id"], "result": result });
+        heard.push(asked);
         for message in std::iter::once(answer).chain(event) {
             let bytes = [message.to_string().as_bytes(), &[0]].concat();
-            writes.write_all(&bytes).await.unwrap();
+            if writes.write_all(&bytes).await.is_err() {
+                // Nobody waits for it any more.
+                return heard;
+            }
             // Whoever has asked hears the answer before anything else happens.
             sleep(THINKS / 5).await;
         }
-        heard.push(asked);
     }
     heard
 }
@@ -156,7 +161,7 @@ async fn a_wheel_stops_however_far_it_is_to_turn() {
 
 #[tokio::test]
 async fn a_tab_that_is_ready_too_late_does_not_keep_the_channel() {
-    let (driver, work) = pretend(page()).await;
+    let (driver, work) = pretend(page(), None).await;
     // The tab has been asked its first question and thinks.
     sleep(THINKS / 2).await;
     drop(driver);
@@ -175,7 +180,7 @@ async fn an_answer_that_is_too_long_is_not_the_end_of_the_channel() {
 
 #[tokio::test]
 async fn a_button_is_let_go_when_a_question_of_the_page_is_in_the_way() {
-    let (driver, work) = pretend(page()).await;
+    let (driver, work) = pretend(page(), None).await;
     let tab = driver.first_tab().await.unwrap();
     let at = Target::Point(Point { x: 9., y: 9. });
     let clicked = tab.click(&at, &Click::default()).await.unwrap();
@@ -187,6 +192,45 @@ async fn a_button_is_let_go_when_a_question_of_the_page_is_in_the_way() {
         .filter_map(|asked| asked["params"]["type"].as_str());
     let kinds: Vec<_> = kinds.filter(|kind| *kind != "mouseMoved").collect();
     assert_eq!(kinds, ["mousePressed", "mouseReleased"]);
+}
+
+/// The person may take the profile over in the middle of it.
+#[tokio::test]
+async fn the_mouse_of_the_person_is_a_finger_again_after_that_of_an_agent() {
+    let size = |height| ScreenSize { width: 412, height };
+    let phone = PhoneView {
+        page: size(700),
+        screen: size(915),
+        density: 26_250,
+        zoom: 100,
+        iphone: None,
+    };
+    let long = Click {
+        count: 3,
+        ..Click::default()
+    };
+    for breaks_off_after in [300, 500, 700, 5000] {
+        let (driver, work) = pretend(page(), Some(phone.clone())).await;
+        let tab = driver.first_tab().await.unwrap();
+        let at = Target::Point(Point { x: 9., y: 9. });
+        let patience = Duration::from_millis(breaks_off_after);
+        let done = timeout(patience, tab.click(&at, &long)).await;
+        // Whatever is held is let go apart from it.
+        sleep(THINKS).await;
+        drop((driver, tab));
+        let heard = timeout(SOON, work).await.unwrap().unwrap();
+        let methods: Vec<_> = heard.iter().map(|asked| &asked["method"]).collect();
+        let last = methods
+            .iter()
+            .rposition(|method| *method == "Input.dispatchTouchEvent");
+        let Some(last) = last else {
+            assert!(done.is_err(), "no finger at all");
+            continue;
+        };
+        assert_eq!(heard[last]["params"]["type"], "touchEnd");
+        let finger = json!("Emulation.setEmitTouchEventsForMouse");
+        assert!(methods[last..].contains(&&finger), "{methods:?}");
+    }
 }
 
 #[tokio::test]

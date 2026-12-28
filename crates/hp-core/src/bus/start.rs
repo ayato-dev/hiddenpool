@@ -49,7 +49,7 @@ fn packages_in(
     let packages = Packages::new(
         index,
         env.roots.components.join(folder),
-        env.roots.data.join("downloads"),
+        env.downloads(),
         Arc::new(way_out.clone()),
         move || {
             // No subscriber is not an error: events are for whoever listens.
@@ -72,7 +72,7 @@ fn geo_files(
     GeoFiles::from_source(
         source,
         env.roots.data.join("geo"),
-        env.roots.data.join("downloads"),
+        env.downloads(),
         Arc::new(way_out.clone()),
         move || {
             let _ = events.send(CoreEvent::RoutesChanged);

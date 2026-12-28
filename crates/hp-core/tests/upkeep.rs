@@ -9,6 +9,7 @@ mod common;
 
 use std::io::{Cursor, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -97,6 +98,8 @@ type Shelf = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 struct Author {
     address: String,
     files: Shelf,
+    /// So many bytes come along one connection, and then it breaks off.
+    longest: Arc<AtomicUsize>,
     keys: KeyPair,
 }
 
@@ -106,27 +109,38 @@ impl Author {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let files: Shelf = Arc::default();
         let shelf = Arc::clone(&files);
+        let longest = Arc::new(AtomicUsize::new(usize::MAX));
+        let cut = Arc::clone(&longest);
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut request = vec![0; 8192];
                 let length = stream.read(&mut request).await.unwrap_or(0);
-                let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                let request = String::from_utf8_lossy(&request[..length]).to_lowercase();
+                let from = request.split_once("range: bytes=");
+                let from = from.and_then(|(_, rest)| rest.split('-').next()?.parse::<usize>().ok());
                 let path = request.split(' ').nth(1).unwrap_or_default();
                 let found = {
                     let shelf = shelf.lock().unwrap();
                     let mut files = shelf.iter();
                     files.find(|(name, _)| path == format!("/{name}")).cloned()
                 };
-                let status = if found.is_some() {
-                    "200 OK"
+                let mut status = if found.is_some() {
+                    "200 OK".to_owned()
                 } else {
-                    "404 Not Found"
+                    "404 Not Found".to_owned()
                 };
-                let body = found.map_or_default(|(_, body)| body);
+                let mut body = found.map_or_default(|(_, body)| body);
+                if let Some(from) = from {
+                    let whole = body.len();
+                    let range = format!("Content-Range: bytes {from}-{}/{whole}", whole - 1);
+                    status = format!("206 Partial Content\r\n{range}");
+                    body.drain(..from);
+                }
                 let head = format!(
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
+                body.truncate(cut.load(Ordering::Relaxed));
                 let _ = stream.write_all(&[head.as_bytes(), &body].concat()).await;
                 let _ = stream.shutdown().await;
             }
@@ -134,6 +148,7 @@ impl Author {
         Self {
             address,
             files,
+            longest,
             keys: KeyPair::generate_unencrypted_keypair().unwrap(),
         }
     }
@@ -379,6 +394,25 @@ async fn a_portable_copy_gets_its_files() {
         std::fs::read(folder.join("hiddenpool.exe")).unwrap(),
         b"new program"
     );
+}
+
+/// Some proxies cut every connection that lasts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_version_goes_on_from_where_its_way_broke_off() {
+    let author = Author::new().await;
+    let core = core_with_updates(author.source(), "uninstall.exe").await;
+    let content: String = (0..9_999).map(|number| number.to_string()).collect();
+    let package = package(&content);
+    author.publish("99.0.0", &package, &author.keys);
+    author
+        .longest
+        .store(package.len() / 2 + 1, Ordering::Relaxed);
+    ask(&core, "update_check", json!({})).await;
+    ask(&core, "update_install", json!({})).await;
+    let program = brought(&core).await;
+    assert_eq!(std::fs::read(program).unwrap(), content.as_bytes());
+    let downloads = std::fs::read_dir(core.dir.path().join("downloads"));
+    assert_eq!(downloads.unwrap().count(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

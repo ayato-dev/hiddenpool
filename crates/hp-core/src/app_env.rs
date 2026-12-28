@@ -47,6 +47,11 @@ impl AppEnv {
         .join(", ")
     }
 
+    /// Where files lie on their way from the network.
+    pub(crate) fn downloads(&self) -> PathBuf {
+        self.roots.data.join("downloads")
+    }
+
     /// The command the system runs at sign-in; `None` in portable mode: its folder may be
     /// gone by then (08 §1.4).
     fn autostart_command(&self) -> Option<Vec<String>> {

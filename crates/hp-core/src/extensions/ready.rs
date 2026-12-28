@@ -11,9 +11,8 @@ use hp_extensions::catalogue::{Entry, Package, Source};
 use hp_extensions::{Asked, Files};
 use hp_store::Stored;
 
-use super::{ExtensionsService, LARGEST, to_package};
+use super::{ExtensionsService, LARGEST, is_hash, to_package};
 use crate::error::{CoreError, command_error};
-use crate::updates::is_hash;
 
 /// What the library has of an entry for this family. One that has come as a file may be anything
 /// under the name of another.

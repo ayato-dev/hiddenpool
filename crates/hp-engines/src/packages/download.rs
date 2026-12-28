@@ -1,15 +1,17 @@
 //! Downloading with the way back after a break (02 §5.6).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use hp_domain::engine::InstallProblem;
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_RANGE, RANGE};
 use tokio::fs::{File, OpenOptions};
 use tokio::io::{AsyncSeekExt as _, AsyncWriteExt as _, BufWriter};
 use tokio_util::sync::CancellationToken;
 
-use super::Failure;
+use super::{Failure, delete, unpack};
+use crate::ours::{PART, PROGRAM};
 use crate::way_out::{Line, WayOut};
 
 const BUFFER: usize = 1024 * 1024;
@@ -22,6 +24,38 @@ const PAUSES: [Duration; 6] = [
     Duration::from_secs(16),
     Duration::from_secs(32),
 ];
+
+/// Brings a package of the program itself into the folder of the downloads, going on from what is
+/// there. Answers with the file, whole and with this SHA-256.
+pub async fn bring_program(
+    way_out: &dyn WayOut,
+    url: &str,
+    size: u64,
+    sha256: &str,
+    downloads: &Path,
+) -> Result<PathBuf, InstallProblem> {
+    let part = downloads.join(format!("{PROGRAM}-{sha256}{PART}"));
+    let bring = async {
+        tokio::fs::create_dir_all(downloads).await?;
+        let never = CancellationToken::new();
+        download(way_out, url, size, &part, &never, |_| ()).await?;
+        let file = part.clone();
+        let hash = tokio::task::spawn_blocking(move || unpack::hash_of(&file, &never)).await??;
+        if hash.eq_ignore_ascii_case(sha256) {
+            Ok(())
+        } else {
+            Err(Failure::WrongFile)
+        }
+    };
+    let Err(failure) = bring.await else {
+        return Ok(part);
+    };
+    tracing::warn!(%failure, "a new version is not brought");
+    if failure.spoils_the_download() {
+        delete(&part);
+    }
+    Err(failure.problem().unwrap_or(InstallProblem::Network))
+}
 
 /// Brings the file at `url` into `part`, going on from what is there. The content is not
 /// looked at: whoever calls compares the hash.
@@ -105,7 +139,13 @@ async fn go_on(
             }
         }
         // The server does not continue, it begins again.
-        StatusCode::OK => done = start_over(&mut file).await?,
+        StatusCode::OK => {
+            let length = response.content_length();
+            if length.is_some_and(|length| length != size) {
+                return Err(Failure::WrongFile);
+            }
+            done = start_over(&mut file).await?;
+        }
         StatusCode::RANGE_NOT_SATISFIABLE => return Err(Failure::WrongFile),
         status if status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS => {
             return Err(Failure::Refused(status.as_u16()));

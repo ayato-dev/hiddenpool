@@ -25,13 +25,14 @@ use hp_engines::{Packages, WayOut, load};
 use hp_extensions::catalogue::{Catalogue, Package};
 use hp_extensions::store::{Newer, Stores, Wanted, read_chrome_versions, read_mozilla};
 use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, is_picture, prepare};
+use hp_platform::digits;
 use hp_store::{Store, Stored, Version};
+use sha2::{Digest as _, Sha256};
 use tokio::sync::{Mutex, broadcast};
 use uuid::Uuid;
 
 use crate::again::again;
 use crate::error::CoreError;
-use crate::updates::is_hash;
 
 const LARGEST: usize = 128 << 20;
 const LONGEST_ANSWER: usize = 4 << 20;
@@ -129,6 +130,12 @@ fn to_package(problem: FetchProblem) -> PackageProblem {
         FetchProblem::TooLarge => PackageProblem::TooLarge,
         _ => PackageProblem::Network,
     }
+}
+
+/// `expected`: SHA-256 in hexadecimal digits.
+fn is_hash(expected: &str, content: &[u8]) -> bool {
+    let hash = Sha256::digest(content);
+    expected.eq_ignore_ascii_case(&digits::hex(&hash))
 }
 
 impl ExtensionsService {

@@ -802,8 +802,10 @@ async fn a_program_that_leaves_its_browsers_opens_no_more_of_them() {
 /// On a Mac a browser runs from a copy that has the name and the icon of its profile.
 #[cfg(target_os = "macos")]
 mod in_the_dock {
+    use std::cell::Cell;
+
     use common::core_with_icons;
-    use hp_core::OPEN;
+    use hp_core::{OPEN, is_browser_copy};
     use hp_domain::ProfileId;
 
     use super::*;
@@ -831,6 +833,56 @@ mod in_the_dock {
         until(core, card, |state| state.is_none()).await;
     }
 
+    /// Waits until so many copies are left.
+    async fn until_copies(core: &TestCore, wanted: usize) {
+        let folder = core.dir.path().join(OPEN);
+        let count = || {
+            let entries = std::fs::read_dir(&folder).unwrap().flatten();
+            let names = entries.filter_map(|entry| entry.file_name().into_string().ok());
+            names.filter(|name| is_browser_copy(name)).count()
+        };
+        for _ in 0..500 {
+            if count() == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} copies", count());
+    }
+
+    /// A browser that writes down what it is started from, and does something else in a copy first.
+    struct Told {
+        work: tempfile::TempDir,
+        heard: Cell<usize>,
+    }
+
+    impl Told {
+        async fn core(in_copy: &str) -> (Self, TestCore) {
+            let work = tempfile::tempdir().unwrap();
+            let (browser, starts) = (work.path().join("browser"), work.path().join("starts"));
+            let script = format!(
+                "#!/bin/sh\ncase \"$0\" in\n*/{OPEN}/*) echo copy >> '{0}'; {in_copy};;\n\
+                 *) echo installed >> '{0}';;\nesac\nexec '{BROWSER}' \"$@\"\n",
+                starts.display()
+            );
+            std::fs::write(&browser, script).unwrap();
+            hp_platform::files::make_executable(&browser).unwrap();
+            let core = core_with_bundle(&browser).await;
+            let heard = Cell::default();
+            (Self { work, heard }, core)
+        }
+
+        /// Since the last time somebody asked.
+        fn starts(&self) -> Vec<String> {
+            let file = self.work.path().join("starts");
+            let starts = std::fs::read_to_string(file).unwrap_or_default();
+            let starts = starts.lines().map(str::to_owned);
+            let new: Vec<_> = starts.skip(self.heard.get()).collect();
+            self.heard.update(|heard| heard + new.len());
+            new
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_profile_runs_under_its_own_name_and_leaves_no_copy() {
         let core = core_with_bundle(Path::new(BROWSER)).await;
@@ -846,6 +898,7 @@ mod in_the_dock {
             close(&core, &card).await;
             assert!(!copy.exists());
         }
+        until_copies(&core, 0).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -868,7 +921,7 @@ mod in_the_dock {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_copy_goes_after_the_last_program_that_runs_from_it() {
+    async fn a_profile_does_not_wait_for_a_program_that_still_runs_from_its_copy() {
         let core = core_with_bundle(Path::new(BROWSER)).await;
         let card = one(&core, "Shop").await;
         let program = opened(&core, &card).await;
@@ -878,33 +931,69 @@ mod in_the_dock {
             args: vec!["helper".into(), core.dir.path().into()],
             env: environment_without(|_| false),
         };
-        spawn(helper, true).await.unwrap();
+        let helper = spawn(helper, true).await.unwrap();
         close(&core, &card).await;
+        opened(&core, &card).await;
+        until_copies(&core, 1).await;
+        helper.process.exited().await.unwrap();
         assert!(core.dir.path().join("late.txt").exists());
-        let copies = std::fs::read_dir(core.dir.path().join(OPEN)).unwrap();
-        assert_eq!(copies.count(), 0);
+        close(&core, &card).await;
+        until_copies(&core, 0).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_copy_that_does_not_work_gives_way_to_the_installed_browser() {
-        let work = tempfile::tempdir().unwrap();
-        let (browser, tried) = (work.path().join("browser"), work.path().join("tried"));
-        let script = format!(
-            "#!/bin/sh\ncase \"$0\" in */{OPEN}/*) echo >> '{}'; exit 3;; esac\nexec '{}' \"$@\"\n",
-            tried.display(),
-            BROWSER
-        );
-        std::fs::write(&browser, script).unwrap();
-        hp_platform::files::make_executable(&browser).unwrap();
-        let core = core_with_bundle(&browser).await;
-        for name in ["Shop", "Mail"] {
-            let card = one(&core, name).await;
-            opened(&core, &card).await;
-            close(&core, &card).await;
-            assert_eq!(std::fs::read(&tried).unwrap().len(), 1);
-            let copies = std::fs::read_dir(core.dir.path().join(OPEN)).unwrap();
-            assert_eq!(copies.count(), 0);
+    async fn a_copy_that_falls_over_gives_way_to_the_installed_browser() {
+        let (told, core) = Told::core("exit 3").await;
+        let [shop, mail, talk] = ["Shop", "Mail", "Talk"].map(|name| one(&core, name));
+        let (shop, mail, talk) = (shop.await, mail.await, talk.await);
+        // A second profile without luck proves that it is not the profile.
+        for (card, starts) in [
+            (&shop, &["copy", "installed"][..]),
+            (&shop, &["installed"]),
+            (&mail, &["copy", "installed"]),
+            (&talk, &["installed"]),
+        ] {
+            opened(&core, card).await;
+            assert_eq!(told.starts(), starts, "{}", card.name);
+            close(&core, card).await;
+            until_copies(&core, 0).await;
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_that_fails_for_another_reason_is_not_repeated() {
+        let (told, core) = Told::core(":").await;
+        let gone = one(&core, "Vanishes").await;
+        assert_eq!(failure(&core, &gone).await, LaunchProblem::NoWindow);
+        assert_eq!(told.starts(), ["copy"]);
+        let refused = one(&core, "Refuses").await;
+        let problem = failure(&core, &refused).await;
+        assert!(matches!(problem, LaunchProblem::Refused { .. }));
+        assert_eq!(told.starts(), ["copy"]);
+        // Nobody has lost trust in the copies.
+        opened(&core, &one(&core, "Shop").await).await;
+        assert_eq!(told.starts(), ["copy"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_profile_closed_at_its_second_start_does_not_spoil_that_of_another() {
+        let (told, core) = Told::core("exit 3").await;
+        let (slow, mail) = (one(&core, "Slow").await, one(&core, "Mail").await);
+        let both = json!({ "profile_ids": [slow.id, mail.id], "allow_direct": true });
+        ask(&core, "profile_launch", both).await.unwrap();
+        let mut starts = Vec::new();
+        while starts.len() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            starts.extend(told.starts());
+        }
+        close(&core, &slow).await;
+        until(&core, &mail, runs).await;
+        starts.extend(told.starts());
+        let from_copies = starts.iter().filter(|start| *start == "copy");
+        assert_eq!(from_copies.count(), 2);
+        // Only one of them has shown that it is the copy.
+        opened(&core, &one(&core, "Talk").await).await;
+        assert_eq!(told.starts(), ["copy", "installed"]);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -914,17 +1003,22 @@ mod in_the_dock {
         let program = opened(&core, &card).await;
         let open = core.dir.path().join(OPEN);
         let left = open.join(ProfileId::new().to_string());
-        std::fs::create_dir(&left).unwrap();
-        std::fs::write(left.join("x"), "").unwrap();
+        let others = [open.join(".DS_Store"), open.join("notes")];
+        for folder in [&left, &others[1]] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        for file in [&left.join("x"), &others[0]] {
+            std::fs::write(file, "").unwrap();
+        }
         let TestCore { dir, core: old, .. } = core;
         let core = core_in(dir, TestHooks::default()).await;
         assert!(!left.exists());
         assert!(program.exists());
-        while std::fs::read_dir(&open).unwrap().count() > 1 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        until_copies(&core, 1).await;
         close(&core, &card).await;
-        assert_eq!(std::fs::read_dir(&open).unwrap().count(), 0);
+        until_copies(&core, 0).await;
+        // The Finder and the person may have put something there.
+        assert!(others.iter().all(|other| other.exists()));
         drop(old);
     }
 }

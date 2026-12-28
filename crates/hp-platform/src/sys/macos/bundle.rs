@@ -8,6 +8,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
+use objc2::available;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2_foundation::{
@@ -16,6 +17,13 @@ use objc2_foundation::{
 };
 
 use crate::PlatformError;
+
+/// Whether programs work from copies here. Their helpers may load the large file only by the name it has
+/// in the copy, and nobody has tried yet whether macOS 13 and 14 tell the names of one file apart.
+#[must_use]
+pub fn can_clone() -> bool {
+    available!(macos = 15.0)
+}
 
 /// Makes a copy of `app` in the `folder`, which the system knows by this `name` and by the icon in
 /// `icns`, and tells where it is. `heaviest`: the largest file of `app`. Fails on a disk that cannot
@@ -89,6 +97,10 @@ fn rename(description: &Path, name: &str) -> Result<PathBuf, PlatformError> {
             icon.set_extension("icns");
         }
         values.insert(ns_string!("CFBundleDisplayName"), &NSString::from_str(name));
+        // The system starts no program that asks for a newer one, whatever the person clicks at. Without
+        // our arguments this one would be a browser without a proxy. Our own start does not ask the
+        // system.
+        values.insert(ns_string!("LSMinimumSystemVersion"), ns_string!("99.0"));
         for key in UNWANTED {
             values.removeObjectForKey(&NSString::from_str(key));
         }
@@ -140,6 +152,7 @@ mod tests {
 <key>CFBundleURLTypes</key><array><dict/></array>
 <key>CFBundleDocumentTypes</key><array><dict/></array>
 <key>LSRequiresNativeExecution</key><true/>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
 </dict></plist>"#;
     const HEAVY: &str = "Contents/Frameworks/Heavy";
 
@@ -181,6 +194,7 @@ mod tests {
         // The bar at the top of the screen, and what is not asked about.
         assert!(says("<string>Browser</string>") && says("LSRequiresNativeExecution"));
         assert!(!says("IconName") && !says("URLTypes") && !says("DocumentTypes"));
+        assert!(says("<string>99.0</string>") && !says("<string>12.0</string>"));
 
         assert_eq!(read(&app, "Contents/Info.plist"), DESCRIPTION);
         assert_eq!(read(&app, "Contents/Resources/app.icns"), "its own icon");

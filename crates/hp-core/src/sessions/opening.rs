@@ -59,7 +59,7 @@ impl SessionsService {
         }
         let opened = self.bring_up(id, wishes).await;
         #[cfg(target_os = "macos")]
-        let opened = self.or_without_copy(id, opened, wishes).await;
+        let opened = self.or_as_installed(id, opened, wishes).await;
         let Opened {
             browser,
             entrance,
@@ -137,7 +137,7 @@ impl SessionsService {
         };
         let language = language(&ready.identity.machine);
         #[cfg(target_os = "macos")]
-        let ready = self.put_into_dock(ready).await;
+        let ready = self.put_into_dock(ready, wishes).await;
         let prepared = parts.prepare(ready, parts.folders.path(id), &entrance, hands);
         let Prepared {
             spec,
@@ -175,6 +175,10 @@ impl SessionsService {
         let pages = match works.await {
             Ok(pages) => pages,
             Err(problem) => {
+                #[cfg(target_os = "macos")]
+                if problem == LaunchProblem::NoWindow && browser.identity().find().is_some() {
+                    self.waits_in_vain(id);
+                }
                 // Without a window there is nothing a person could lose.
                 browser.end();
                 browser.everybody_left().await;

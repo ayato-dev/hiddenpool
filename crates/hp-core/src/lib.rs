@@ -26,7 +26,9 @@ mod transfer;
 mod updates;
 mod way_out;
 
-pub use app_env::{AppEnv, OPEN, crash_reports, forget_autostart, is_crash_report};
+pub use app_env::{
+    AppEnv, OPEN, crash_reports, forget_autostart, is_browser_copy, is_crash_report,
+};
 #[cfg(feature = "test-support")]
 pub use bus::TestHooks;
 pub use bus::{Core, CoreDeps, ShutdownSignal, quit};

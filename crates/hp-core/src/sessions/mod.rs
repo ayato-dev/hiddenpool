@@ -19,6 +19,8 @@ mod taskbar;
 mod windows;
 
 use std::collections::HashMap;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -91,7 +93,7 @@ impl Purpose {
 /// What a person wants from an open profile.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "five wishes that have nothing to do with each other"
+    reason = "wishes that have nothing to do with each other"
 )]
 #[derive(Debug, Clone, Default)]
 struct Wishes {
@@ -115,6 +117,9 @@ struct Wishes {
     is_of_person: bool,
     /// Who had its pages before it closed to open again.
     hold: Option<Hold>,
+    /// Without an icon of its own in the Dock.
+    #[cfg(target_os = "macos")]
+    as_installed: bool,
 }
 
 impl Wishes {
@@ -153,6 +158,9 @@ struct Entry {
     next: Option<Wishes>,
     #[cfg(windows)]
     worn: Option<taskbar::Worn>,
+    /// The folder with the copy its browser runs from.
+    #[cfg(target_os = "macos")]
+    copy: Option<PathBuf>,
 }
 
 impl Entry {
@@ -170,6 +178,8 @@ impl Entry {
             next: None,
             #[cfg(windows)]
             worn: None,
+            #[cfg(target_os = "macos")]
+            copy: None,
         }
     }
 }
@@ -561,6 +571,8 @@ impl SessionsService {
             let entry = Entry {
                 record: Some(record),
                 route_id: Some(entrance.route_id),
+                #[cfg(target_os = "macos")]
+                copy: self.inner.dock.found(id),
                 ..Entry::new(state, wishes.clone())
             };
             self.entries().insert(id, entry);
@@ -697,7 +709,7 @@ impl SessionsService {
             self.note(id, false).await;
         }
         #[cfg(target_os = "macos")]
-        self.take_from_dock(id).await;
+        self.take_from_dock(id);
         // One that goes on works with the same open data.
         if ended.is_err() || !self.opens_again(id) {
             let ended = self.seal_again(id, ended).await;

@@ -231,7 +231,7 @@ fn is_ours(holder: &str, place: &Path) -> bool {
     let is_id = |name: &str| name.parse::<ProfileId>().is_ok();
     match holder {
         PROFILES => name == ".purge" || is_id(name.split('.').next().unwrap_or_default()),
-        hp_core::OPEN => is_id(name.split('.').next().unwrap_or_default()),
+        hp_core::OPEN => hp_core::is_browser_copy(name),
         VERSIONS => hp_core::is_installation(place),
         BACKUPS => name == "restore.json",
         COPIES => hp_store::is_copy(name),

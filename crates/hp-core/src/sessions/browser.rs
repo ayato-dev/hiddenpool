@@ -15,7 +15,7 @@ use super::windows::Windows;
 /// How often something without a signal is looked at.
 pub const LOOK_EVERY: Duration = Duration::from_millis(250);
 /// The helpers of a browser end a little later than the browser.
-pub const HELPERS_LEAVE_IN: Duration = Duration::from_secs(10);
+const HELPERS_LEAVE_IN: Duration = Duration::from_secs(10);
 /// The last lines before a refusal, for the log.
 const TAIL: usize = 20;
 /// On a Mac a browser goes on without windows. How often somebody looks whether it still has one,

@@ -9,25 +9,38 @@ use icu_locale::{LanguageIdentifier, LocaleExpander};
 use crate::{Draw, languages};
 
 /// Languages besides the main one that are at home in a country: official ones, and those a
-/// large part of the people speaks at home.
-const ALSO_SPOKEN: [(&str, &str); 48] = [
+/// large part of the people speaks at home. The first is the one of the browsers where they do not
+/// speak the main one.
+const ALSO_SPOKEN: [(&str, &str); 78] = [
     ("AE", "en"),
     ("AF", "ps"),
     ("AM", "ru"),
+    ("AS", "en"),
     ("AZ", "ru"),
     ("BA", "hr sr"),
     ("BE", "fr de"),
+    ("BI", "fr"),
+    ("BQ", "nl"),
+    ("BT", "en"),
+    ("BV", "nb"),
     ("BY", "ru"),
     ("CA", "fr"),
+    ("CF", "fr"),
     ("CH", "fr it"),
     ("CM", "en"),
+    ("CW", "nl"),
     ("CY", "tr"),
     ("DZ", "fr"),
     ("EE", "ru"),
+    ("ER", "en ar"),
     ("ES", "ca eu gl"),
     ("FI", "sv"),
+    ("FO", "da"),
     ("GE", "ru"),
+    ("GH", "en"),
+    ("GL", "da"),
     ("HK", "en"),
+    ("HT", "fr"),
     ("IE", "ga"),
     ("IL", "ar ru"),
     ("IN", "en bn gu kn ml mr pa ta te"),
@@ -36,30 +49,54 @@ const ALSO_SPOKEN: [(&str, &str); 48] = [
     ("KG", "ru"),
     ("KZ", "ru kk"),
     ("LB", "fr"),
+    ("LS", "en"),
     ("LT", "ru"),
     ("LU", "de"),
     ("LV", "ru"),
     ("MA", "fr"),
     ("MD", "ru"),
     ("ME", "sr"),
+    ("MG", "fr"),
     ("MK", "sq"),
+    ("ML", "fr"),
     ("MT", "en"),
+    ("MV", "en"),
     ("MY", "en zh"),
+    ("NE", "fr"),
     ("NG", "en"),
     ("NZ", "mi"),
+    ("PG", "en"),
     ("PH", "en"),
     ("PK", "en"),
-    ("PY", "gn"),
+    ("PW", "en"),
+    ("PY", "es gn"),
     ("RS", "hu"),
+    ("RW", "en fr"),
     ("SG", "zh ms ta"),
+    ("SN", "fr"),
+    ("SO", "ar en"),
     ("TJ", "ru"),
+    ("TK", "en"),
     ("TM", "ru"),
     ("TN", "fr"),
+    ("TO", "en"),
+    ("TV", "en"),
+    ("TZ", "en"),
     ("UA", "ru"),
+    ("UG", "en"),
     ("US", "es"),
     ("UZ", "ru"),
+    ("VU", "en fr"),
+    ("WS", "en"),
     ("ZA", "en af"),
+    ("ZW", "en"),
 ];
+
+/// The languages computers and browsers speak. With any other a profile would be the only one of its
+/// kind on a site, and the browser would go on speaking English beside it.
+const OF_COMPUTERS: &str = "af am ar az be bg bn bs ca cs cy da de el en es et eu fa fi fil fr gl gu \
+                            he hi hr hu hy id is it ja ka kk km kn ko ky lo lt lv mk ml mn mr ms my \
+                            nb ne nl pa pl pt ro ru si sk sl sq sr sv sw ta te th tr uk ur uz vi zh";
 
 /// Names of one time zone. Systems and browsers use both the old and the new one.
 const RENAMED: [(&str, &str); 14] = [
@@ -89,23 +126,33 @@ pub fn is_same_zone(one: &str, other: &str) -> bool {
     current(one) == current(other)
 }
 
-/// The main language of a country with the country: `de-DE`. English when nothing is known.
+fn also_spoken(country: &str) -> impl Iterator<Item = &'static str> {
+    let also = ALSO_SPOKEN.iter().find(|(code, _)| *code == country);
+    also.into_iter().flat_map(|(_, list)| list.split(' '))
+}
+
+/// What most people of a country speak.
+fn likely_language(country: &str) -> Option<String> {
+    let mut id: LanguageIdentifier = format!("und-{country}").parse().ok()?;
+    LocaleExpander::new_extended().maximize(&mut id);
+    (!id.language.is_unknown()).then(|| id.language.to_string())
+}
+
+/// The main language of the browsers in a country with the country: `de-DE`. English when nothing is
+/// known.
 #[must_use]
 pub fn main_language(country: &str) -> String {
-    let known = format!("und-{country}").parse::<LanguageIdentifier>().ok();
-    let language = known.and_then(|mut id| {
-        LocaleExpander::new_extended().maximize(&mut id);
-        (!id.language.is_unknown()).then(|| id.language.to_string())
-    });
-    format!("{}-{country}", language.as_deref().unwrap_or("en"))
+    let is_known = |language: &String| OF_COMPUTERS.split(' ').any(|known| known == language);
+    let likely = likely_language(country).filter(is_known);
+    let language = likely.as_deref().or(also_spoken(country).next());
+    format!("{}-{country}", language.unwrap_or("en"))
 }
 
 fn is_spoken(language: &str, country: &str) -> bool {
     let language = language.split('-').next().unwrap_or(language);
-    let main = main_language(country);
-    let also = ALSO_SPOKEN.iter().find(|(code, _)| *code == country);
-    main.split('-').next() == Some(language)
-        || also.is_some_and(|(_, list)| list.split(' ').any(|spoken| spoken == language))
+    main_language(country).split('-').next() == Some(language)
+        || likely_language(country).as_deref() == Some(language)
+        || also_spoken(country).any(|spoken| spoken == language)
 }
 
 /// A place in the same city: people do not all live in the middle of it. The same profile is
@@ -258,6 +305,41 @@ mod tests {
             assert_eq!(main_language(country), format!("{language}-{country}"));
         }
         assert_eq!(main_language("ZZ"), "en-ZZ");
+        for (country, language) in [("GH", "en"), ("SN", "fr"), ("PY", "es"), ("GL", "da")] {
+            assert_eq!(main_language(country), format!("{language}-{country}"));
+        }
+    }
+
+    #[test]
+    fn every_country_has_a_language_browsers_speak() {
+        let letters = || ('A'..='Z').map(String::from);
+        for country in
+            letters().flat_map(|first| letters().map(move |second| first.clone() + &second))
+        {
+            let main = main_language(&country);
+            let language = main.split('-').next().unwrap();
+            assert!(
+                OF_COMPUTERS.split(' ').any(|known| known == language),
+                "{main}"
+            );
+            let likely = likely_language(&country);
+            let has_other = likely.is_some_and(|likely| likely != language);
+            assert!(
+                !has_other || also_spoken(&country).next() == Some(language),
+                "{main}"
+            );
+        }
+        for (country, _) in ALSO_SPOKEN {
+            let odd = also_spoken(country)
+                .filter(|also| !OF_COMPUTERS.split(' ').any(|known| known == *also));
+            // They are only accepted, and never given.
+            let odd: Vec<_> = odd.collect();
+            assert!(
+                odd.iter()
+                    .all(|odd| ["ga", "gn", "ku", "mi", "ps"].contains(odd)),
+                "{country} {odd:?}"
+            );
+        }
     }
 
     #[test]
@@ -266,6 +348,12 @@ mod tests {
             (geo("de-DE", "Europe/Berlin"), place("DE", "Europe/Berlin")),
             (geo("ru-UA", "Europe/Kiev"), place("UA", "Europe/Kyiv")),
             (geo("fr-CH", "Europe/Zurich"), place("CH", "Europe/Zurich")),
+            (geo("en-GH", "Africa/Accra"), place("GH", "Africa/Accra")),
+            (geo("ak-GH", "Africa/Accra"), place("GH", "Africa/Accra")),
+            (
+                geo("es-PY", "America/Asuncion"),
+                place("PY", "America/Asuncion"),
+            ),
             (
                 geo("es-US", "America/New_York"),
                 place("US", "America/New_York"),

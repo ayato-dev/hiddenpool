@@ -519,6 +519,23 @@ async fn the_next_start_of_the_program_remembers_who_waits_for_the_newest_browse
     until_pinned(&core, id, "159.0").await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_locked_meanwhile_gets_the_newest_browser_with_its_password() {
+    let (core, lets) = core_with_shop().await;
+    let ids = create_old(&core, 2).await;
+    for id in &ids {
+        seal(&core, *id).await;
+    }
+    engine(&core, "engine_install").await.unwrap();
+    assert_eq!(update(&core, &ids).await, told(0, 2, 0));
+    ask(&core, "profile_lock", json!({ "profile_ids": ids })).await;
+    lets.send_replace(true);
+    until_installed(&core).await;
+    assert_eq!(unlock(&core, ids[0]).await, "159.0");
+    let core = next_start(core).await;
+    assert_eq!(unlock(&core, ids[1]).await, "159.0");
+}
+
 /// It is no browser that has its data then.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_on_its_way_into_a_file_gets_the_newest_browser_after_that() {

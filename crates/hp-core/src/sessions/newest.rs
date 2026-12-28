@@ -1,5 +1,5 @@
 //! Profiles of an older browser on their way to the newest one (02 §5.10): not before it is here,
-//! and not while they are open.
+//! and not while they are open or locked.
 
 use std::collections::HashSet;
 
@@ -57,8 +57,10 @@ impl SessionsService {
         }
         let mut cards = self.everybody().await?;
         cards.retain(|card| wanted.contains(&card.id));
-        let (mut waiting, mut held) = (HashSet::new(), Vec::new());
-        let mut given = Ok(());
+        // Which browser a locked one has is seen only when its password is given.
+        let locked = cards.iter().filter(|card| card.is_locked());
+        let mut waiting: HashSet<ProfileId> = locked.map(|card| card.id).collect();
+        let (mut held, mut given) = (Vec::new(), Ok(()));
         for mut older in parts.engines.older(&cards) {
             if !matches!(parts.engines.is_newer_here(&older).await, Ok(true)) {
                 waiting.extend(older.profile_ids);

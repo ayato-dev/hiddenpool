@@ -189,6 +189,7 @@ impl SessionsService {
     ) -> Result<Opened, CoreError> {
         let opened = self.seals().unlock(ids, password).await?;
         self.inner.parts.engines.leave_withdrawn().await?;
+        self.give_newest_at_last(None).await;
         Ok(opened)
     }
 

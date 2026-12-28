@@ -28,9 +28,9 @@ use hp_extensions::store::{Newer, Stores, Wanted, read_chrome_versions, read_moz
 use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, is_picture, prepare};
 use hp_store::{Store, Stored, Version};
 use tokio::sync::{Mutex, broadcast};
-use tokio::time::{MissedTickBehavior, interval_at};
 use uuid::Uuid;
 
+use crate::again::again;
 use crate::error::CoreError;
 use crate::updates::is_hash;
 
@@ -157,18 +157,17 @@ impl ExtensionsService {
 
     /// Looks for newer versions from time to time, and takes away what a crash has left.
     pub fn keep_fresh(&self) {
-        let this = self.clone();
+        let (this, clock) = (self.clone(), Arc::clone(&self.inner.clock));
         tokio::spawn(async move {
             this.tidy().await;
-            let first = tokio::time::Instant::now() + FIRST_LOOK_IN;
-            let mut ticks = interval_at(first, LOOK_EVERY);
-            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-            loop {
-                ticks.tick().await;
-                if let Err(error) = this.check_updates().await {
+            let look = || async {
+                let looked = this.check_updates().await;
+                let looked = looked.inspect_err(|error| {
                     tracing::warn!(%error, "extensions were not brought up to date");
-                }
-            }
+                });
+                looked.is_ok()
+            };
+            again(clock, FIRST_LOOK_IN, LOOK_EVERY, look).await;
         });
     }
 

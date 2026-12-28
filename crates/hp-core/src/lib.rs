@@ -1,6 +1,7 @@
 //! The application core: the command bus pipeline, the services behind it and
 //! what they keep running. Windows only until stage 2.
 
+mod again;
 mod agents;
 mod app_env;
 mod bus;

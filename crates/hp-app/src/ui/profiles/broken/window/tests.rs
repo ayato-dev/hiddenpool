@@ -173,7 +173,8 @@ fn trouble((small, broken): &mut Small) -> Option<String> {
     small.update(|_, cx| broken.read(cx).problem().map(ToString::to_string))
 }
 
-/// Presses a button where it is now, before any time has passed.
+/// Presses a button where it is now, before any time has passed. On a Mac this fails when the button
+/// lies in a place the window is dragged by, where Windows would not let it hear of the press.
 fn click(small: &mut VisualTestContext, button: &'static str) {
     small.update(|window, _| window.refresh());
     small.run_until_parked();

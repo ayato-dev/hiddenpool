@@ -389,7 +389,7 @@ impl AgentsService {
             params: call.params.clone(),
             asked_at: now,
             until: now + lives,
-            can_remember: !call.name.is_final(),
+            can_remember: call.name.can_be_remembered(),
         };
         // Without the service itself: a question may outlive everything else.
         let events = self.inner.events.clone();
@@ -519,7 +519,9 @@ fn is_allowed(call: &Call, wish: &str) -> bool {
         })
     };
     let ids = &call.profile_ids;
-    has(None) || (!ids.is_empty() && ids.iter().all(|id| has(Some(*id))))
+    // Earlier versions have remembered more.
+    call.name.can_be_remembered()
+        && (has(None) || (!ids.is_empty() && ids.iter().all(|id| has(Some(*id)))))
 }
 
 fn mark(key: &str) -> KeyMark {

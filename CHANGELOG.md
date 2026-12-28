@@ -33,6 +33,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 
 Kill switch:
 
+- On Windows, the buttons of the window "Traffic is stopped" did not answer to the mouse: Windows took every press for the beginning of a drag.
 - A local client such as Happ, or a VPN of the whole computer, could let a few requests past its server when it was switched off. New connections of the profile wait now until the address has been checked.
 - A profile makes sure itself that it goes out at the address that was checked, before its first page and after every restart of its network. A VPN that broke off in between went unnoticed.
 - A client that was switched off could be taken for its server when both were in the same city.
@@ -132,6 +133,7 @@ Agents:
 - An agent could send a saved proxy password through a proxy of its own.
 - An agent could paste what you had copied into a page.
 - Requests and the activity log name proxies, extensions and groups instead of showing their identifiers, and a request about an extension lists its new permissions.
+- "Always" let an agent accept new permissions of every extension, whatever a later version asked for. Each is asked about now.
 - A request nobody answered stayed in the window after it had expired.
 - Pages with form fields called "name" or "title" broke the list of page elements, and a page could add made-up elements to it.
 - Clicks by coordinates from a screenshot missed on scaled screens and in wide windows.

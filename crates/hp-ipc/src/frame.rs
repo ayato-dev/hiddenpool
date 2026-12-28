@@ -1,11 +1,10 @@
-//! Message framing (01 §7.2): a big-endian u32 length, then 1..=1 MiB of UTF-8 JSON.
+//! Message framing (01 §7.2): a big-endian u32 length, then so many bytes of UTF-8 JSON, at least
+//! one.
 
 use bytes::{Bytes, BytesMut};
 use tokio_util::codec::{Decoder, Encoder, LengthDelimitedCodec};
 
 use crate::IpcError;
-
-pub const MAX_FRAME_LEN: usize = 1 << 20;
 
 #[derive(Debug, Clone)]
 pub struct FrameCodec {
@@ -13,20 +12,15 @@ pub struct FrameCodec {
 }
 
 impl FrameCodec {
+    /// `longest`: how many bytes a frame may have. Both ends of a channel know it from its schema.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(longest: usize) -> Self {
         let inner = LengthDelimitedCodec::builder()
             .length_field_length(4)
             .big_endian()
-            .max_frame_length(MAX_FRAME_LEN)
+            .max_frame_length(longest)
             .new_codec();
         Self { inner }
-    }
-}
-
-impl Default for FrameCodec {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

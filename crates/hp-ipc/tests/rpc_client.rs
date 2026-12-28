@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::io::DuplexStream;
 use tokio_util::codec::{FramedRead, FramedWrite};
 
+const LONGEST: usize = 1 << 20;
 const SHORT: Duration = Duration::from_millis(300);
 
 /// Answers every request with `reply(request)`; `None` means stay silent.
@@ -23,8 +24,8 @@ fn spawn_server(
 ) -> tokio::task::JoinHandle<usize> {
     tokio::spawn(async move {
         let (read, write) = tokio::io::split(io);
-        let mut frames = FramedRead::new(read, FrameCodec::new());
-        let mut out = FramedWrite::new(write, FrameCodec::new());
+        let mut frames = FramedRead::new(read, FrameCodec::new(LONGEST));
+        let mut out = FramedWrite::new(write, FrameCodec::new(LONGEST));
         let mut seen = 0;
         while let Some(Ok(frame)) = frames.next().await {
             let request: RpcRequest = serde_json::from_slice(&frame).unwrap();
@@ -45,7 +46,7 @@ async fn call_returns_the_result() {
     let _server = spawn_server(b, |r| {
         Some(RpcResponse::ok(r.id.unwrap(), json!({"echo": r.method})))
     });
-    let client = RpcClient::new(a);
+    let client = RpcClient::new(a, LONGEST);
     let value = client.call("bus.list", json!({}), SHORT).await.unwrap();
     assert_eq!(value, json!({"echo": "bus.list"}));
 }
@@ -59,7 +60,7 @@ async fn error_response_becomes_rpc_error() {
             RpcError::new(RpcError::METHOD_NOT_FOUND, "nope"),
         ))
     });
-    let client = RpcClient::new(a);
+    let client = RpcClient::new(a, LONGEST);
     let err = client.call("x", json!({}), SHORT).await.unwrap_err();
     assert!(matches!(err, IpcError::Rpc(e) if e.code == RpcError::METHOD_NOT_FOUND));
 }
@@ -68,7 +69,7 @@ async fn error_response_becomes_rpc_error() {
 async fn silent_server_times_out_and_frees_the_slot() {
     let (a, b) = tokio::io::duplex(1 << 16);
     let _server = spawn_server(b, |_| None);
-    let client = RpcClient::new(a);
+    let client = RpcClient::new(a, LONGEST);
     let err = client
         .call("x", json!({}), Duration::from_millis(50))
         .await
@@ -79,7 +80,7 @@ async fn silent_server_times_out_and_frees_the_slot() {
 #[tokio::test]
 async fn closed_connection_fails_waiting_calls() {
     let (a, b) = tokio::io::duplex(1 << 16);
-    let client = RpcClient::new(a);
+    let client = RpcClient::new(a, LONGEST);
     let call = client.call("x", json!({}), Duration::from_secs(5));
     tokio::pin!(call);
     // Let the request be written, then hang up.
@@ -93,7 +94,7 @@ async fn closed_connection_fails_waiting_calls() {
 async fn request_beyond_64_in_flight_gets_busy_without_being_sent() {
     let (a, b) = tokio::io::duplex(1 << 20);
     let server = spawn_server(b, |_| None);
-    let client = std::sync::Arc::new(RpcClient::new(a));
+    let client = std::sync::Arc::new(RpcClient::new(a, LONGEST));
     let mut calls = Vec::new();
     for _ in 0..MAX_IN_FLIGHT {
         let client = std::sync::Arc::clone(&client);
@@ -123,7 +124,7 @@ async fn overlapping_calls_get_their_own_answers() {
         let n: Value = r.params.clone();
         Some(RpcResponse::ok(r.id.unwrap(), n))
     });
-    let client = std::sync::Arc::new(RpcClient::new(a));
+    let client = std::sync::Arc::new(RpcClient::new(a, LONGEST));
     let mut tasks = Vec::new();
     for n in 0..20 {
         let client = std::sync::Arc::clone(&client);
@@ -148,7 +149,7 @@ async fn handshake_codes_match_the_error_table() {
             RpcError::new(RpcError::HANDSHAKE_REQUIRED, "hello first"),
         ))
     });
-    let client = RpcClient::new(a);
+    let client = RpcClient::new(a, LONGEST);
     let err = client.call("bus.list", json!({}), SHORT).await.unwrap_err();
     assert!(matches!(err, IpcError::Rpc(error) if error.code == -32008));
 }

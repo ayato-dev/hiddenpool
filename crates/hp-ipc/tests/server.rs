@@ -4,12 +4,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hp_ipc::frame::MAX_FRAME_LEN;
 use hp_ipc::server::{HELLO, Notices, Service, serve};
 use hp_ipc::{IpcError, RpcClient, RpcError, RpcRequest};
 use serde_json::{Value, json};
 use tokio_util::task::TaskTracker;
 
+const LONGEST: usize = 1 << 10;
 const SOON: Duration = Duration::from_secs(5);
 
 /// Answers with as many letters as it is asked for.
@@ -20,6 +20,8 @@ struct Letters;
     reason = "a service of a test knows everything at once"
 )]
 impl Service for Letters {
+    const LONGEST_FRAME: usize = LONGEST;
+
     fn hello(&self, _: Value) -> Result<Value, RpcError> {
         Ok(json!({}))
     }
@@ -30,7 +32,7 @@ impl Service for Letters {
     }
 
     fn greeted(&self, client: &Notices) {
-        assert!(!client.tell("news", json!("a".repeat(MAX_FRAME_LEN))));
+        assert!(!client.tell("news", json!("a".repeat(LONGEST))));
         assert!(client.tell("news", json!("short")));
     }
 }
@@ -39,9 +41,9 @@ impl Service for Letters {
 async fn an_answer_too_long_for_a_frame_is_an_error_and_not_silence() {
     let (ours, theirs) = tokio::io::duplex(1 << 16);
     tokio::spawn(serve(theirs, Arc::new(Letters), TaskTracker::new()));
-    let (client, mut told) = RpcClient::with_notices(ours);
+    let (client, mut told) = RpcClient::with_notices(ours, LONGEST);
     client.call(HELLO, json!({}), SOON).await.unwrap();
-    let refused = client.call("letters", json!(MAX_FRAME_LEN), SOON).await;
+    let refused = client.call("letters", json!(LONGEST), SOON).await;
     assert!(
         matches!(&refused, Err(IpcError::Rpc(error)) if error.code == RpcError::INTERNAL_ERROR),
         "{refused:?}"

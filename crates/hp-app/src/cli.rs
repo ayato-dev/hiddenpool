@@ -8,7 +8,7 @@ use hp_domain::command::{CommandName, OperationOutcome, Reply};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::id::RequestId;
 use hp_domain::settings::Language;
-use hp_ipc::control::{BusDispatch, BusWait, Hello};
+use hp_ipc::control::{BusDispatch, BusWait, Hello, LONGEST_FRAME};
 use hp_ipc::{IpcError, RpcClient};
 use hp_platform::PlatformError;
 use hp_platform::pipe::PipeClient;
@@ -137,7 +137,7 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
     let params = parse_params(args.json.as_deref())?;
     let name = control_pipe_name(data_root)?;
     let pipe = PipeClient::connect(&name, CONNECT_TIMEOUT).await?;
-    let client = RpcClient::new(pipe);
+    let client = RpcClient::new(pipe, LONGEST_FRAME);
     client
         .call(
             hp_ipc::server::HELLO,

@@ -19,6 +19,7 @@ pub const PROTO: &str = "hp.worker";
 /// pass over what it does not know, and nobody would notice.
 pub const MAJOR: u32 = 4;
 pub const MINOR: u32 = 0;
+pub const LONGEST_FRAME: usize = 1 << 20;
 
 /// Has to come before everything that needs the route.
 pub const ROUTE_START: &str = "route.start";

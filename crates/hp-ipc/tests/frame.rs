@@ -12,25 +12,27 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use tokio_util::codec::{FramedRead, FramedWrite};
 
+const LONGEST: usize = 1 << 10;
+
 async fn first_item(bytes: &[u8]) -> Option<Result<bytes::BytesMut, IpcError>> {
-    let (mut a, b) = tokio::io::duplex(4 << 20);
+    let (mut a, b) = tokio::io::duplex(4 << 10);
     a.write_all(bytes).await.unwrap();
     drop(a);
-    FramedRead::new(b, FrameCodec::new()).next().await
+    FramedRead::new(b, FrameCodec::new(LONGEST)).next().await
 }
 
 #[tokio::test]
-async fn frame_over_1_mib_is_rejected() {
-    let item = first_item(&((1u32 << 20) + 1).to_be_bytes()).await;
+async fn a_frame_longer_than_agreed_is_rejected() {
+    let item = first_item(&(u32::try_from(LONGEST).unwrap() + 1).to_be_bytes()).await;
     assert!(matches!(item, Some(Err(IpcError::Protocol(_)))));
 }
 
 #[tokio::test]
-async fn frame_of_exactly_1_mib_is_accepted() {
-    let mut bytes = (1u32 << 20).to_be_bytes().to_vec();
-    bytes.extend(std::iter::repeat_n(b'a', 1 << 20));
+async fn the_longest_frame_is_accepted() {
+    let mut bytes = u32::try_from(LONGEST).unwrap().to_be_bytes().to_vec();
+    bytes.extend(std::iter::repeat_n(b'a', LONGEST));
     let item = first_item(&bytes).await;
-    assert!(matches!(item, Some(Ok(frame)) if frame.len() == 1 << 20));
+    assert!(matches!(item, Some(Ok(frame)) if frame.len() == LONGEST));
 }
 
 #[tokio::test]
@@ -50,7 +52,7 @@ async fn invalid_utf8_is_protocol_error() {
 #[tokio::test]
 async fn length_is_big_endian_and_round_trips() {
     let (a, b) = tokio::io::duplex(1024);
-    let mut writer = FramedWrite::new(a, FrameCodec::new());
+    let mut writer = FramedWrite::new(a, FrameCodec::new(LONGEST));
     writer.send(Bytes::from_static(b"{}")).await.unwrap();
     drop(writer);
     let mut raw = Vec::new();
@@ -63,11 +65,11 @@ async fn length_is_big_endian_and_round_trips() {
 #[tokio::test]
 async fn encoder_refuses_empty_and_oversized_frames() {
     let (a, _b) = tokio::io::duplex(64);
-    let mut writer = FramedWrite::new(a, FrameCodec::new());
+    let mut writer = FramedWrite::new(a, FrameCodec::new(LONGEST));
     assert!(writer.send(Bytes::new()).await.is_err());
     assert!(
         writer
-            .send(Bytes::from(vec![b'x'; (1 << 20) + 1]))
+            .send(Bytes::from(vec![b'x'; LONGEST + 1]))
             .await
             .is_err()
     );

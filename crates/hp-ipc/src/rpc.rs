@@ -220,23 +220,27 @@ pub struct RpcClient<T: AsyncRead + AsyncWrite + Send + 'static> {
 
 impl<T: AsyncRead + AsyncWrite + Send + 'static> RpcClient<T> {
     /// Starts the reader task; must run inside a tokio runtime.
-    pub fn new(io: T) -> Self {
-        Self::with_notices(io).0
+    pub fn new(io: T, longest_frame: usize) -> Self {
+        Self::with_notices(io, longest_frame).0
     }
 
     /// Also hands over what the server tells without being asked. The channel ends together
     /// with the connection.
-    pub fn with_notices(io: T) -> (Self, mpsc::UnboundedReceiver<RpcRequest>) {
+    pub fn with_notices(
+        io: T,
+        longest_frame: usize,
+    ) -> (Self, mpsc::UnboundedReceiver<RpcRequest>) {
+        let codec = FrameCodec::new(longest_frame);
         let (tell, told) = mpsc::unbounded_channel();
         let (read, write) = tokio::io::split(io);
         let pending: Arc<Pending> = Arc::new(Mutex::new(HashMap::new()));
         let reader = tokio::spawn(read_responses(
-            FramedRead::new(read, FrameCodec::new()),
+            FramedRead::new(read, codec.clone()),
             Arc::clone(&pending),
             tell,
         ));
         let client = Self {
-            sink: tokio::sync::Mutex::new(FramedWrite::new(write, FrameCodec::new())),
+            sink: tokio::sync::Mutex::new(FramedWrite::new(write, codec)),
             pending,
             next_id: AtomicU64::new(1),
             reader,

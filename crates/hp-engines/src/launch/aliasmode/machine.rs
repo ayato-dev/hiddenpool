@@ -293,10 +293,9 @@ pub fn describe(launch: &Launch<'_>) -> Value {
         );
     }
     tell("screen", screen(launch));
-    for (key, value) in around(identity) {
+    for (key, value) in around(launch) {
         tell(key, value);
     }
-    tell("network", network(launch));
     for (key, value) in card(identity, OsFamily::HERE) {
         tell(key, value);
     }
@@ -342,22 +341,20 @@ fn screen(launch: &Launch<'_>) -> Value {
 
 /// The system and what is plugged in. Around this computer there are only the usual things: all
 /// profiles of a person would have the real ones in common, and the charge of one battery.
-fn around(identity: &Identity) -> [(&'static str, Value); 8] {
+fn around(launch: &Launch<'_>) -> [(&'static str, Value); 9] {
+    let identity = launch.identity;
     let kind = kind_of(identity);
-    let device = identity.device.as_ref();
+    let battery = identity.device.as_ref().and_then(|device| device.battery);
     let (pointer, hover) = if kind.is_phone() {
         ("coarse", false)
     } else {
         ("fine", true)
     };
-    let inputs = device.map_or_else(
-        || inputs(kind, "", 1, 1),
-        |device| inputs(kind, &device.model, device.cameras, device.microphones),
-    );
     [
         ("platform", platform(identity)),
-        ("battery", battery(device.and_then(|device| device.battery))),
-        ("media", inputs),
+        ("battery", self::battery(battery)),
+        ("media", inputs(launch)),
+        ("network", network(launch)),
         ("speech", json!({ "voices": voices(kind) })),
         (
             "audio",
@@ -697,23 +694,38 @@ fn battery(charge: Option<u8>) -> Value {
     }
 }
 
+/// The cameras in laptops with Windows or Linux. Chrome puts their numbers on the bus behind the names.
+const LAPTOP_CAMERAS: [&str; 4] = [
+    "Integrated Camera (04f2:b6d9)",
+    "HP TrueVision HD Camera (0408:5365)",
+    "USB2.0 HD UVC WebCam (13d3:56a2)",
+    "Chicony USB2.0 Camera (04f2:b6ea)",
+];
+/// Those on a monitor. The microphones in them have the same names.
+const WEBCAMS: [(&str, &str); 2] = [
+    ("HD Pro Webcam C920", "046d:082d"),
+    ("Logitech BRIO", "046d:085e"),
+];
+
 /// Pages learn the names only from a person who lets them listen.
-fn inputs(kind: DeviceKind, model: &str, cameras: u8, microphones: u8) -> Value {
+fn inputs(launch: &Launch<'_>) -> Value {
+    let kind = kind_of(launch.identity);
+    let device = launch.identity.device.as_ref();
+    let model = device.map_or("", |device| device.model.as_str());
+    let is = |names: &[&str]| names.iter().any(|name| model.starts_with(name));
+    let (cameras, microphones) =
+        device.map_or((1, 1), |device| (device.cameras, device.microphones));
     let (microphone, speaker) = match kind {
-        DeviceKind::Mac if model.starts_with("air") => (
+        DeviceKind::Mac if is(&["air"]) => (
             "MacBook Air Microphone (Built-in)",
             "MacBook Air Speakers (Built-in)",
         ),
-        DeviceKind::Mac if model.starts_with("imac") => {
+        DeviceKind::Mac if is(&["imac"]) => {
             ("iMac Microphone (Built-in)", "iMac Speakers (Built-in)")
         }
         // What stands beside it is plugged in.
-        DeviceKind::Mac if model.starts_with("mini") => {
-            ("USB Microphone", "Mac mini Speakers (Built-in)")
-        }
-        DeviceKind::Mac if model.starts_with("studio") => {
-            ("USB Microphone", "Mac Studio Speakers (Built-in)")
-        }
+        DeviceKind::Mac if is(&["mini"]) => ("USB Microphone", "Mac mini Speakers (Built-in)"),
+        DeviceKind::Mac if is(&["studio"]) => ("USB Microphone", "Mac Studio Speakers (Built-in)"),
         DeviceKind::Mac => (
             "MacBook Pro Microphone (Built-in)",
             "MacBook Pro Speakers (Built-in)",
@@ -729,12 +741,37 @@ fn inputs(kind: DeviceKind, model: &str, cameras: u8, microphones: u8) -> Value 
             "Speakers (Realtek(R) Audio)",
         ),
     };
+    let drawn = (launch.chance)(&launch.identity.seed, "camera", LAPTOP_CAMERAS.len());
+    // Only a laptop has a battery, and a camera of its own.
+    let has_battery = device.is_some_and(|device| device.battery.is_some());
+    let built_in = match kind {
+        DeviceKind::Android | DeviceKind::Iphone => cameras,
+        DeviceKind::Mac => u8::from(!is(&["mini", "studio"])),
+        DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => u8::from(has_battery),
+    };
+    let built_in = built_in.min(cameras);
+    let webcams = WEBCAMS.iter().cycle().skip(drawn);
+    let webcams: Vec<_> = webcams.take((cameras - built_in).into()).collect();
+    // The last of the microphones are in them.
+    let own = usize::from(microphones).saturating_sub(webcams.len());
+    let own = own.max(usize::from(built_in.min(microphones)));
+
     let mut devices = Vec::new();
-    for count in 0..microphones {
-        let group = format!("sound-{count}");
-        devices.push(json!({ "kind": "audioinput", "label": microphone, "group": group }));
+    for count in 0..usize::from(microphones) {
+        let (label, group) = match webcams.get(count.wrapping_sub(own)) {
+            Some((name, _)) => (
+                match kind {
+                    DeviceKind::Mac => (*name).to_owned(),
+                    DeviceKind::Linux => format!("{name} Analog Stereo"),
+                    _ => format!("Microphone ({name})"),
+                },
+                format!("webcam-{}", count - own),
+            ),
+            None => (microphone.to_owned(), format!("sound-{count}")),
+        };
+        devices.push(json!({ "kind": "audioinput", "label": label, "group": group }));
     }
-    for count in 0..cameras {
+    for count in 0..built_in {
         let (label, facing) = match (kind, count) {
             (DeviceKind::Iphone, 0) => ("Front Camera".to_owned(), "user"),
             (DeviceKind::Iphone, _) => ("Back Camera".to_owned(), "environment"),
@@ -744,12 +781,19 @@ fn inputs(kind: DeviceKind, model: &str, cameras: u8, microphones: u8) -> Value 
                 "environment",
             ),
             (DeviceKind::Mac, _) => ("FaceTime HD Camera".to_owned(), "user"),
-            _ => ("Integrated Camera".to_owned(), "user"),
+            _ => (
+                LAPTOP_CAMERAS[drawn % LAPTOP_CAMERAS.len()].to_owned(),
+                "user",
+            ),
         };
         let group = format!("camera-{count}");
         devices.push(
             json!({ "kind": "videoinput", "label": label, "group": group, "facing": facing }),
         );
+    }
+    for (count, (name, number)) in webcams.iter().enumerate() {
+        let (label, group) = (format!("{name} ({number})"), format!("webcam-{count}"));
+        devices.push(json!({ "kind": "videoinput", "label": label, "group": group }));
     }
     devices.push(json!({ "kind": "audiooutput", "label": speaker, "group": "sound-0" }));
     json!({
@@ -1131,6 +1175,56 @@ mod tests {
             features.sort_unstable();
             assert_eq!(features, wanted, "{renderer}");
         }
+    }
+
+    #[test]
+    fn a_camera_is_in_a_laptop_or_on_a_monitor() {
+        let options = LaunchOptions::default();
+        let labels = |identity: &Identity| -> Vec<String> {
+            let told = inputs(&launch(identity, &options));
+            let told = told["devices"].as_array().unwrap().iter();
+            let told = told.map(|device| format!("{} {}", device["group"], device["label"]));
+            told.map(|told| told.replace('"', "")).collect()
+        };
+        let mut laptop = device(DeviceKind::Windows, "", "x");
+        let own = laptop.device.as_mut().unwrap();
+        (own.cameras, own.microphones) = (1, 1);
+        let mut tower = laptop.clone();
+        assert_eq!(
+            labels(&laptop)[..2],
+            [
+                "sound-0 Microphone (Realtek(R) Audio)",
+                "camera-0 USB2.0 HD UVC WebCam (13d3:56a2)"
+            ]
+        );
+        tower.device.as_mut().unwrap().battery = None;
+        assert_eq!(
+            labels(&tower)[..2],
+            [
+                "webcam-0 Microphone (HD Pro Webcam C920)",
+                "webcam-0 HD Pro Webcam C920 (046d:082d)"
+            ]
+        );
+        let own = tower.device.as_mut().unwrap();
+        (own.kind, own.cameras, own.microphones) = (DeviceKind::Linux, 2, 3);
+        assert_eq!(
+            labels(&tower)[..5],
+            [
+                "sound-0 Built-in Audio Analog Stereo",
+                "webcam-0 HD Pro Webcam C920 Analog Stereo",
+                "webcam-1 Logitech BRIO Analog Stereo",
+                "webcam-0 HD Pro Webcam C920 (046d:082d)",
+                "webcam-1 Logitech BRIO (046d:085e)"
+            ]
+        );
+        tower.device.as_mut().unwrap().microphones = 0;
+        assert_eq!(labels(&tower).len(), 3);
+        let mut mac = device(DeviceKind::Mac, "imac-24-m4", "x");
+        assert!(labels(&mac).contains(&"camera-0 FaceTime HD Camera".to_owned()));
+        mac.device.as_mut().unwrap().model = "mini-m4".to_owned();
+        assert!(!labels(&mac).iter().any(|label| label.contains("FaceTime")));
+        let phone = device(DeviceKind::Android, "Pixel 8", "Mali-G715");
+        assert_eq!(labels(&phone)[1], "camera-0 camera 1, facing front");
     }
 
     #[test]

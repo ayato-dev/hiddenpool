@@ -1887,9 +1887,10 @@ agents:
   mode_about:
     allow: "The agent does anything without confirmation: deletes data permanently, exports cookies with sign-ins, opens profiles without a proxy."
     ask: "The agent asks for confirmation before every action, even viewing. The answer “Always” turns the request off for that action."
-    deny: "The agent is connected, but all actions are blocked."
+    deny: "The agent is connected, but HiddenPool refuses all of its requests."
     usual: "Only dangerous actions require confirmation."
     own: "Each kind of action has its own rule."
+  not_covered: "An agent that runs commands on this computer can bypass these permissions through the HiddenPool command line."
   rule:
     allow: "Allowed"
     ask: "Ask"

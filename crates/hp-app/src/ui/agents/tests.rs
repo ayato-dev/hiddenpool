@@ -240,10 +240,10 @@ fn a_person_decides_what_an_agent_may_do(cx: &mut TestAppContext) {
     // Back to what is advised, and one of them otherwise.
     page.click("agent-mode-3");
     assert_eq!(rights(&mut page), Rights::default());
-    page.click("scripts");
+    page.click("edit");
     page.press("end");
     page.press("enter");
-    let own = Rights::default().with(Area::Scripts, Rule::Deny);
+    let own = Rights::default().with(Area::Edit, Rule::Deny);
     assert_eq!(rights(&mut page), own);
 }
 

@@ -416,7 +416,9 @@ impl Import {
             ),
             FormRow::new(i18n::text("profiles.group", cx), group),
         ];
-        let is_switch = |part: &&FilePart| **part != FilePart::Proxies;
+        let is_switch = |part: &&FilePart| {
+            **part != FilePart::Proxies && parts::is_offered(**part, &self.without)
+        };
         let switches = contents.parts.iter().filter(is_switch);
         let switches = switches.map(|part| parts::row(*part, &self.without, Self::take_along, cx));
         FormGroup::new(rows.into_iter().chain(switches))
@@ -441,6 +443,9 @@ impl Import {
         }
         if self.proxies != Proxies::File && self.has_sealed {
             lines.push(i18n::text("transfer.import.sealed_proxies", cx));
+        }
+        if self.has_sealed && parts::stay_under_a_password(&self.without) {
+            lines.push(i18n::text("transfer.stay_sealed", cx));
         }
         lines
     }

@@ -15,6 +15,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
 use crate::cookie_key::DATABASES;
+use crate::forget::NAMES_OF_EXTENSIONS;
 
 /// Below the folder of the profile, besides its browser. A name with `/` at its end is a folder with
 /// all that is in it, here and below.
@@ -84,7 +85,7 @@ const NOT_OF_EXTENSION: [&str; 7] = [
 /// Preferences of Firefox its data cannot do without: under which names extensions have kept theirs,
 /// and that passwords are saved and in which of the files. The rest begins as in a new profile.
 const PREFERENCES: [&str; 4] = [
-    "extensions.webextensions.uuids",
+    NAMES_OF_EXTENSIONS,
     "signon.autofillForms",
     "signon.rememberSignons",
     "signon.storage.rust.active",
@@ -219,12 +220,16 @@ fn is_copy(id: &str, extension: &Value) -> bool {
     extension["location"] == DOWNLOADED && is_below
 }
 
-/// Whatever is not a line as the browser writes it does not count.
+/// A line of `prefs.js`. Whatever is not as the browser writes it does not count.
+pub(crate) fn preference(line: &str) -> Option<(String, Value)> {
+    let line = line.strip_prefix("user_pref(")?.strip_suffix(");")?;
+    serde_json::from_str(&format!("[{line}]")).ok()
+}
+
 fn preferences_in(text: &[u8]) -> String {
     let text = String::from_utf8_lossy(text);
     let own = text.lines().filter_map(|line| {
-        let line = line.strip_prefix("user_pref(")?.strip_suffix(");")?;
-        let (name, value): (String, Value) = serde_json::from_str(&format!("[{line}]")).ok()?;
+        let (name, value) = preference(line)?;
         let is_plain = value.is_boolean() || value.is_string();
         let is_known = PREFERENCES.contains(&name.as_str());
         (is_known && is_plain).then(|| format!("user_pref(\"{name}\", {value});\n"))
@@ -323,6 +328,8 @@ mod tests {
             "browser/Default/Web Applications/a",
             "browser/Default/Sync Data/LevelDB/CURRENT",
             "browser/Default/Sessions/Session_1",
+            // Their keys are in another computer.
+            "browser/Default/Network/Device Bound Sessions",
             "browser/Default/Service Worker/ScriptCache/a",
             "browser/Default/Cookies.exe",
         ];

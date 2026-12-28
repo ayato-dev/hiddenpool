@@ -3,7 +3,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use common::{identity, seal};
 use hp_domain::command::profiles::{
@@ -630,6 +630,60 @@ async fn every_profile_has_its_own_identity_and_keeps_the_last_five() {
     // And the way back again.
     identities.restore(cards[0].id, after[0].id).await.unwrap();
     assert_eq!(identities.get(cards[0].id).await.unwrap().0, new[6]);
+}
+
+/// There are only five places, and what sites have seen is worth more than a step of the person or of
+/// a proxy that moves.
+#[tokio::test]
+async fn small_changes_do_not_push_out_what_sites_have_seen() {
+    let (_dir, store) = new_store().await;
+    let (identities, profiles) = (store.identities(), store.profiles());
+    for is_sealed in [false, true] {
+        let id = create(&store, request("Shop", 1)).await[0].id;
+        if is_sealed {
+            seal(&store, id).await;
+        }
+        let open = async || {
+            tokio::time::sleep(Duration::from_millis(3)).await;
+            profiles.note_session(id, true).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        };
+        let edit = async |own_place: bool| {
+            let mut new = identities.get(id).await.unwrap().0;
+            new.noise = !new.noise;
+            new.has_own_place = own_place;
+            let replaced = identities.replace(id, new, ReplaceReason::Edit);
+            replaced.await.unwrap();
+        };
+        let count = async || identities.get(id).await.unwrap().1.len();
+        open().await;
+        for _ in 0..7 {
+            edit(false).await;
+        }
+        assert_eq!(count().await, 1);
+        let elsewhere = |zone: &str| identity(zone).geo.unwrap();
+        for zone in ["Etc/1", "Etc/2"] {
+            open().await;
+            identities.fit(id, elsewhere(zone)).await.unwrap();
+        }
+        assert_eq!(count().await, 1);
+        // Sites have seen it since, and then the person has set a place themselves.
+        edit(true).await;
+        assert_eq!(count().await, 2);
+        identities.fit(id, elsewhere("Etc/3")).await.unwrap();
+        assert_eq!(count().await, 3);
+        // What comes back has left the history, and sites know it all the same.
+        let (_, history) = identities.get(id).await.unwrap();
+        identities.restore(id, history[2].id).await.unwrap();
+        let (known, _) = identities.get(id).await.unwrap();
+        for _ in 0..2 {
+            edit(false).await;
+        }
+        let (_, history) = identities.get(id).await.unwrap();
+        assert_eq!(history.len(), 4);
+        identities.restore(id, history[0].id).await.unwrap();
+        assert_eq!(identities.get(id).await.unwrap().0, known);
+    }
 }
 
 /// Neither in the tables nor, once it has a password, in what that hides.

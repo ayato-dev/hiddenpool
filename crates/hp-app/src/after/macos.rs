@@ -22,9 +22,8 @@ pub fn replace(from: &Path, exe: &Path, data: &Path) -> io::Result<()> {
     }
     remove_folder(&new)?;
     remove_folder(&old)?;
-    let mut files = Vec::new();
-    let put = copy(from, &new, &mut files)
-        .and_then(|()| flush(&files))
+    let put = copy(from, &new)
+        .and_then(|()| flush(&new))
         .and_then(|()| {
             let _alone = alone(data)?;
             fs::rename(&own, &old)?;
@@ -55,16 +54,15 @@ fn beside(own: &Path, kind: &str) -> PathBuf {
 }
 
 /// Files keep the permission to be run. There are no links in the program.
-fn copy(from: &Path, into: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+fn copy(from: &Path, into: &Path) -> io::Result<()> {
     fs::create_dir(into)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let place = into.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy(&entry.path(), &place, files)?;
+            copy(&entry.path(), &place)?;
         } else {
             fs::copy(entry.path(), &place)?;
-            files.push(place);
         }
     }
     Ok(())

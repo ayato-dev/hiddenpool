@@ -25,8 +25,9 @@ use crate::ui::{Ui, cookies};
 
 /// The switches of what goes along.
 const BROWSER_DATA: &str = "file-part-0";
-const PROXIES: &str = "file-part-1";
-const LABELS: &str = "file-part-3";
+const DOWNLOADS: &str = "file-part-1";
+const PROXIES: &str = "file-part-2";
+const LABELS: &str = "file-part-4";
 const PASSWORD: &str = "seven quiet lamps under water";
 
 impl Page {
@@ -158,7 +159,12 @@ fn settings_need_no_password(cx: &mut TestAppContext) {
     page.export(ids);
     page.click("export-go-on");
     assert!(page.has_dialog(), "sign-ins do not go without a password");
+    assert!(page.window.debug_bounds(DOWNLOADS).is_some());
     page.click(BROWSER_DATA);
+    assert!(
+        page.window.debug_bounds(DOWNLOADS).is_none(),
+        "nothing to choose"
+    );
     page.click("export-go-on");
     page.save_as(&file);
     assert!(file.exists() && !page.has_dialog());

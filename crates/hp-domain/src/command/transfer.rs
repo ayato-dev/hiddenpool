@@ -34,15 +34,20 @@ const LOOK: CommandMeta = CommandMeta {
 pub enum FilePart {
     /// What the browsers have kept: cookies, history, sign-ins.
     BrowserData,
+    /// What the browsers have downloaded into the folders of the profiles. Goes only together with
+    /// the rest of their data.
+    Downloads,
     Proxies,
+    /// With what they have kept.
     Extensions,
     /// What tells only their owner something: notes, tags, groups, stages, pins.
     Labels,
 }
 
 impl FilePart {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::BrowserData,
+        Self::Downloads,
         Self::Proxies,
         Self::Extensions,
         Self::Labels,
@@ -70,6 +75,10 @@ pub struct ProfileExportOutput {
     pub bytes: u64,
     /// Those that were open: their data could not go along.
     pub without_data: Vec<ProfileId>,
+    /// The names of extensions the person has put into Chrome itself. On another computer it does
+    /// not take them.
+    #[serde(default)]
+    pub lost_extensions: Vec<String>,
 }
 
 request!(

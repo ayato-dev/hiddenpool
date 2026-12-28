@@ -284,8 +284,8 @@ async fn no_copy_tells_where_agents_were_and_what_a_disposable_profile_has_been(
     agent_was_here(&store, id).await;
     let identities = store.identities();
     let other = identity("Asia/Tokyo");
-    let fitted = identities.replace(id, other, ReplaceReason::Fit);
-    fitted.await.unwrap();
+    let replaced = identities.replace(id, other, ReplaceReason::Regenerate);
+    replaced.await.unwrap();
     desk.copy(&store, CopyKind::Daily).await;
     let [file] = &desk.files()[..] else {
         panic!("not one copy")

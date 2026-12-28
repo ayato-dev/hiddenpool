@@ -2,7 +2,9 @@
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
 use std::sync::Mutex;
+use std::time::Duration;
 
+use hp_domain::subscription::FetchProblem;
 use hp_engines::{Line, Opening, WayOut, load};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -72,4 +74,21 @@ async fn a_page_goes_on_along_the_way_that_is_chosen_meanwhile() {
     };
     let (loaded, _) = tokio::join!(load(&way, &url, "test", 100), serve);
     assert_eq!(loaded.unwrap().body, b"whole");
+}
+
+/// Nobody waits for ever for a server that never stops and never ends.
+#[tokio::test]
+async fn a_server_that_sends_a_byte_at_a_time_is_left() {
+    let (server, url) = server().await;
+    let head = "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n";
+    let serve = async {
+        let (_, mut stream) = answer(&server, head).await;
+        tokio::time::pause();
+        while stream.write_all(b"x").await.is_ok() {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        }
+    };
+    let way = Straight::default();
+    let (loaded, ()) = tokio::join!(load(&way, &url, "test", 5000), serve);
+    assert_eq!(loaded.unwrap_err(), FetchProblem::Network);
 }

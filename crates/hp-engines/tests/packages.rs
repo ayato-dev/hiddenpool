@@ -9,7 +9,7 @@ use std::io::{Cursor, Write as _};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::profile::{EngineId, VersionId};
@@ -678,6 +678,31 @@ async fn the_rest_of_an_interrupted_installation_is_swept_away() {
     assert!(!staging.exists());
     assert_eq!(shop.version().state, EngineState::Installed);
     assert!(shop.part().exists(), "a fresh download is kept");
+}
+
+/// The person may have chosen a folder for the data that has things of their own in it.
+#[tokio::test]
+async fn whatever_is_not_ours_stays_however_old_it_is() {
+    let (shop, _server) = open(good_archive(), vec![]).await;
+    let own = ["film.mkv", "film.mkv.part", "notes.zip"];
+    let downloads = shop.dir.path().join("downloads");
+    std::fs::create_dir_all(&downloads).unwrap();
+    let long_ago = SystemTime::now() - Duration::from_hours(15 * 24);
+    for file in own
+        .map(|name| downloads.join(name))
+        .iter()
+        .chain([&shop.part()])
+    {
+        let file = std::fs::File::create(file).unwrap();
+        file.set_modified(long_ago).unwrap();
+    }
+    let project = shop.dir.path().join(ENGINES).join("my-project/.git");
+    std::fs::create_dir_all(&project).unwrap();
+    shop.packages.tidy();
+    assert!(project.exists() && !shop.part().exists());
+    for name in own {
+        assert!(downloads.join(name).exists(), "{name}");
+    }
 }
 
 #[test]

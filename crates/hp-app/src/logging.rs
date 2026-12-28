@@ -1,8 +1,11 @@
 //! Logs (01 §12.1), one file a day: `logs\app.YYYY-MM-DD.log` of the application, seven of
-//! them, and `logs\workers\<route>.YYYY-MM-DD.log` of every network process, three of each.
+//! them, and `logs\workers\<route>.YYYY-MM-DD.log` of every network process, three of each. A start
+//! deletes the older ones.
 
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
+use hp_domain::RouteId;
 use hp_domain::settings::LogLevel;
 use tracing::Subscriber;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -11,6 +14,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Registry, fmt, reload};
 
+const APPLICATION: &str = "app";
 const FILE_SUFFIX: &str = "log";
 
 /// Flushes the log file when dropped; keep it until the end of `main`.
@@ -71,9 +75,22 @@ impl<'a> Journal<'a> {
     fn application(folder: &'a Path) -> Self {
         Self {
             folder,
-            name: "app",
+            name: APPLICATION,
             kept_files: 7,
         }
+    }
+
+    /// The oldest first.
+    fn files(&self) -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(self.folder).into_iter().flatten();
+        let is_log = |file: &PathBuf| {
+            let name = file.file_name().and_then(OsStr::to_str);
+            name.is_some_and(|name| is_log(self.name, name))
+        };
+        let mut files: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+        files.retain(is_log);
+        files.sort();
+        files
     }
 }
 
@@ -81,14 +98,13 @@ fn build(
     journal: &Journal<'_>,
     filter: EnvFilter,
 ) -> anyhow::Result<(impl Subscriber + Send + Sync, WorkerGuard, FilterHandle)> {
-    // The library looks for old files before it creates the folder, and complains on stderr.
-    std::fs::create_dir_all(journal.folder)?;
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(journal.name)
         .filename_suffix(FILE_SUFFIX)
-        .max_log_files(journal.kept_files)
         .build(journal.folder)?;
+    // The library would take whatever only begins and ends like a log of ours.
+    delete_first(journal.files(), journal.kept_files);
     let (writer, worker) = tracing_appender::non_blocking(appender);
     let file = fmt::layer().with_writer(writer).with_ansi(false);
     // Debug builds also write to the console.
@@ -99,6 +115,35 @@ fn build(
         .with(file)
         .with(console);
     Ok((subscriber, worker, handle))
+}
+
+/// Whether a file is a log of `whose`, one of its days.
+fn is_log(whose: &str, name: &str) -> bool {
+    let day = name
+        .strip_prefix(whose)
+        .and_then(|rest| rest.strip_prefix('.'));
+    let day = day.and_then(|rest| rest.strip_suffix(FILE_SUFFIX)?.strip_suffix('.'));
+    let is_of_day = |c: char| c == '-' || c.is_ascii_digit();
+    day.is_some_and(|day| day.len() == "YYYY-MM-DD".len() && day.chars().all(is_of_day))
+}
+
+/// Whether the application calls its logs so.
+pub fn is_ours(name: &str) -> bool {
+    is_log(APPLICATION, name)
+}
+
+/// Whether a network process calls its logs so.
+pub fn is_of_worker(name: &str) -> bool {
+    let route = name.split('.').next().unwrap_or_default();
+    route.parse::<RouteId>().is_ok() && is_log(route, name)
+}
+
+/// Deletes all of the `files` but the last ones. What cannot go now goes at the next start.
+pub fn delete_first(mut files: Vec<PathBuf>, kept: usize) {
+    files.truncate(files.len().saturating_sub(kept));
+    for old in files {
+        let _ = std::fs::remove_file(old);
+    }
 }
 
 /// Installs the global subscriber, the one piece of global state the app allows (01 §2.6).
@@ -181,6 +226,28 @@ mod tests {
         );
         assert!(text.contains(" INFO ") && text.contains('Z'), "{text}");
         assert!(!text.contains("below the level"));
+    }
+
+    #[test]
+    fn only_the_last_logs_stay_and_all_of_the_person() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = (10..20).map(|day| format!("app.2026-12-{day}.log"));
+        let others = ["app.log", "apple.2026-01-01.log", "app-server.log"].map(str::to_owned);
+        for name in logs.chain(others.clone()) {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        drop(build(
+            &Journal::application(dir.path()),
+            filter_for(LogLevel::Info, None),
+        ));
+        let entries = std::fs::read_dir(dir.path()).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let (ours, left): (Vec<_>, Vec<_>) = names.partition(|name| is_ours(name));
+        assert_eq!(ours.len(), 7, "{ours:?}");
+        assert!(!ours.contains(&"app.2026-12-13.log".to_owned()), "{ours:?}");
+        assert!(others.iter().all(|name| left.contains(name)), "{left:?}");
+        let of_worker = format!("{}.2026-12-10.log", RouteId::new());
+        assert!(is_of_worker(&of_worker) && !is_of_worker("nginx.2026-12-10.log"));
     }
 
     #[test]

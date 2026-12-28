@@ -69,6 +69,7 @@ use tokio::sync::mpsc;
 
 use crate::connect::Places;
 use crate::ui::agents::AgentsStore;
+use crate::ui::confirm::Question;
 use crate::ui::core_link::CoreLink;
 use crate::ui::engines::EnginesStore;
 use crate::ui::extensions::ExtensionsStore;
@@ -250,32 +251,45 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     }
 }
 
-/// Asks the core to shut down; the interface follows it.
-///
-/// Browsers would close together with the program, so with open profiles it asks first.
+/// What the person is asked about before the end: open browsers close together with the program, and
+/// data that are not encrypted lie there without it. `None`: nothing of that.
+fn ends_with_the_program(cx: &App) -> Option<Question> {
+    let lists = Ui::global(cx).profiles.read(cx).lists();
+    let stays_open = SettingsStore::read(cx).app.keep_browsers_on_exit;
+    let open = if stays_open { 0 } else { lists.open_count() };
+    let browsers = (open > 0).then(|| {
+        let text = if lists.is_disposable_open() {
+            "closing.open_text_disposable"
+        } else {
+            "closing.open_text"
+        };
+        let title = i18n::text_counted("closing.open", open, cx);
+        (title, i18n::text(text, cx))
+    });
+    let unsealed = lists.unsealed_count();
+    let data = (unsealed > 0).then(|| {
+        let text = i18n::text_counted("closing.unsealed", unsealed, cx);
+        (i18n::text("closing.really", cx), text)
+    });
+    let (titles, texts): (Vec<_>, Vec<_>) = browsers.into_iter().chain(data).unzip();
+    Some(Question {
+        title: titles.into_iter().next()?,
+        text: texts.join(" ").into(),
+        yes: i18n::text("closing.quit", cx),
+    })
+}
+
+/// Asks the core to shut down; the interface follows it. Asks the person first about what ends with
+/// the program.
 pub(crate) fn quit(cx: &mut App) {
     let ui = Ui::global(cx);
-    let lists = ui.profiles.read(cx).lists();
-    let open = lists.open_count();
-    let text = if lists.is_disposable_open() {
-        "closing.open_text_disposable"
-    } else {
-        "closing.open_text"
-    };
-    let stays_open = settings_store::SettingsStore::read(cx)
-        .app
-        .keep_browsers_on_exit;
-    if open == 0 || stays_open || ui.headless {
+    let question = ends_with_the_program(cx).filter(|_| !ui.headless);
+    let Some(question) = question else {
         ui.core.quit(Caller::Ui);
         return;
-    }
+    };
     let Some(place) = confirm::once("quit", cx) else {
         return;
-    };
-    let question = confirm::Question {
-        title: i18n::text_counted("closing.open", open, cx),
-        text: i18n::text(text, cx),
-        yes: i18n::text("closing.quit", cx),
     };
     window::show_and(cx, |window, cx| {
         let quit = move |_: &mut Window, cx: &mut App| {

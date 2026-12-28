@@ -144,6 +144,9 @@ pub(super) fn write(conn: &Connection, extension: &Stored) -> Result<(), StoreEr
         serde_json::to_string(card)?,
         card.added_at,
     ))?;
+    // It is wanted again, with whatever it finds.
+    conn.prepare_cached("DELETE FROM deleted_extension WHERE browser_id = ?1")?
+        .execute([&card.description.browser_id])?;
     Ok(())
 }
 
@@ -229,8 +232,14 @@ impl ExtensionsRepo {
         self.store
             .write_bulk(move |conn| {
                 for id in &ids {
+                    let id = id.to_string();
+                    conn.prepare_cached(
+                        "INSERT OR IGNORE INTO deleted_extension \
+                         SELECT browser_id FROM extension WHERE id = ?1",
+                    )?
+                    .execute([&id])?;
                     conn.prepare_cached("DELETE FROM extension WHERE id = ?1")?
-                        .execute([id.to_string()])?;
+                        .execute([id])?;
                 }
                 let is_there = |id: &ExtensionId| !ids.contains(id);
                 for mut set in sets(conn)? {
@@ -244,6 +253,17 @@ impl ExtensionsRepo {
                     chosen.added.retain(is_there);
                     chosen.removed.retain(is_there);
                 })
+            })
+            .await
+    }
+
+    /// How the browsers call the extensions that were deleted: nobody wants what they have kept.
+    pub async fn deleted(&self) -> Result<Vec<String>, StoreError> {
+        self.store
+            .read(|conn| {
+                let mut ids = conn.prepare_cached("SELECT browser_id FROM deleted_extension")?;
+                let ids = ids.query_map([], |row| row.get(0))?;
+                Ok(ids.collect::<Result<_, _>>()?)
             })
             .await
     }

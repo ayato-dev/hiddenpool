@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use hp_platform::files::{flush, patiently, remove_folder};
+use hp_platform::files::{flush, patiently, remove, remove_folder};
 
 use super::alone;
 
@@ -48,8 +48,7 @@ fn copy(from: &Path, into: &Path) -> io::Result<Vec<OsString>> {
             names.push(entry.file_name());
         }
     }
-    let files: Vec<_> = names.iter().map(|name| into.join(name)).collect();
-    patiently(|| flush(&files))?;
+    flush(into)?;
     Ok(names)
 }
 
@@ -87,11 +86,7 @@ pub fn tidy(exe: &Path) {
         let path = path.path();
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         if path.extension() == Some(OsStr::new("old")) && name.starts_with("hiddenpool") {
-            let _ = if path.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
-            };
+            let _ = remove(&path);
         }
     }
     // Whoever is still filling the folder holds it, and then it keeps its name.

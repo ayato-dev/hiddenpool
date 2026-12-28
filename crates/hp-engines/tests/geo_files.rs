@@ -117,7 +117,9 @@ async fn the_newest_month_that_is_out_is_brought() {
         Vec::<String>::new()
     );
 
-    // The next one takes its place, and the old one goes.
+    // The next one takes its place, and the old one goes, but not that of the person.
+    let own = setup.dir.path().join("geo/GeoLite2-City.mmdb");
+    std::fs::write(&own, "").unwrap();
     let next = GeoFiles::from_source(
         &serve(month("2026-12", "cities of December")).await,
         setup.dir.path().join("geo"),
@@ -130,7 +132,11 @@ async fn the_newest_month_that_is_out_is_brought() {
     let place = setup.dir.path().join("geo");
     assert_eq!(
         names(place),
-        ["dbip-asn-lite-2026-12.mmdb", "dbip-city-lite-2026-12.mmdb"]
+        [
+            "GeoLite2-City.mmdb",
+            "dbip-asn-lite-2026-12.mmdb",
+            "dbip-city-lite-2026-12.mmdb"
+        ]
     );
 }
 

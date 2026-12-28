@@ -292,23 +292,20 @@ async fn a_new_profile_takes_the_place_of_its_proxy() {
     let place = json!({ "country": "US", "city": "Chicago", "time_zone": "America/Chicago",
         "point": { "latitude": 41_880_000, "longitude": -87_630_000 }, "network": "Example Net" });
     assert_eq!(card["last_check"]["place"], place);
-    let kept = ask(
-        &shop.core,
-        "fingerprint_get",
-        json!({ "profile_id": shop.profile }),
-    )
-    .await;
-    assert_eq!(kept["history"][0]["reason"], "fit");
+    let shown = async || {
+        let profile = json!({ "profile_id": shop.profile });
+        ask(&shop.core, "fingerprint_get", profile).await
+    };
+    let fitted = shown().await;
+    assert_eq!(
+        fitted["history"],
+        json!([]),
+        "the proxy tells its place again"
+    );
     shop.close().await;
     // Nothing to fit any more.
     shop.runs("fail").await;
-    let kept = ask(
-        &shop.core,
-        "fingerprint_get",
-        json!({ "profile_id": shop.profile }),
-    )
-    .await;
-    assert_eq!(kept["history"].as_array().unwrap().len(), 1);
+    assert_eq!(shown().await["identity"], fitted["identity"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

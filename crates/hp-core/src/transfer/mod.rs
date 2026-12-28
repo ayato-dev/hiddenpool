@@ -20,7 +20,7 @@ use hp_store::{Known, Luggage, Store, Stored, Vault, VaultKey};
 use uuid::Uuid;
 
 pub use file::TransferProblem;
-use file::{About, Brought, Data, Source};
+use file::{About, Brought, Data, Source, Wanted};
 
 use crate::engines::EnginesService;
 use crate::error::CoreError;
@@ -101,9 +101,13 @@ impl TransferService {
         held.tell(0, 0);
         let mut without_data = read.to_vec();
         without_data.retain(|id| !held.has(*id));
+        for id in read.iter().filter(|id| held.has(**id)) {
+            let brought = parts.seals.bring_in(*id).await;
+            brought.map_err(TransferProblem::from)?;
+        }
         let mut luggage = parts.store.transfer().pack(ids, secrets).await?;
-        for part in without {
-            luggage.leave(part);
+        for part in &without {
+            luggage.leave(*part);
         }
         let mut sources = self.extensions_of(&luggage);
         let mut data = Vec::new();
@@ -116,7 +120,13 @@ impl TransferService {
             let folder = parts.folders.path(id);
             let engine = profile.card().engine.clone();
             let Some(sealed) = profile.sealed_mut() else {
-                data.push(Source::Data { id, engine, folder });
+                let without = without.clone();
+                data.push(Source::Data {
+                    id,
+                    engine,
+                    folder,
+                    without,
+                });
                 continue;
             };
             let (key, written) = (sealed.envelope.key_id, &mut sealed.written);
@@ -138,9 +148,11 @@ impl TransferService {
         }
         let count = luggage.profiles.len();
         let mut about = About::new(env!("CARGO_PKG_VERSION"), parts.clock.now_ms(), luggage);
-        let bytes = blocking(move || {
+        let written = blocking(move || {
+            let mut lost = BTreeSet::new();
             for source in &data {
                 about.data.push(describe(source)?);
+                lost.extend(source.lost_extensions());
             }
             sources.extend(data);
             let hears = |done, whole| {
@@ -148,12 +160,15 @@ impl TransferService {
                 hears(done, whole) && are_free
             };
             let lock = lock.as_ref().map(|(envelope, key)| (envelope.clone(), key));
-            file::write(Path::new(&path), lock, &about, &sources, &hears)
+            let bytes = file::write(Path::new(&path), lock, &about, &sources, &hears)?;
+            Ok((bytes, lost.into_iter().collect()))
         });
+        let (bytes, lost_extensions) = written.await?;
         Ok(ProfileExportOutput {
             count,
-            bytes: bytes.await?,
+            bytes,
             without_data,
+            lost_extensions,
         })
     }
 
@@ -208,6 +223,11 @@ impl TransferService {
         let mut parts = luggage.parts();
         if !about.data.is_empty() {
             parts.insert(FilePart::BrowserData);
+        }
+        let open = luggage.profiles.iter().filter(|it| it.sealed().is_none());
+        let mut open = open.filter_map(|profile| about.data_of(profile.card().id));
+        if open.any(|data| data.downloads != Some(0)) {
+            parts.insert(FilePart::Downloads);
         }
         Ok(FileContents {
             is_locked: false,
@@ -292,11 +312,11 @@ impl TransferService {
                 profile.leave_data();
             }
         }
-        let ids = data.iter().map(|data| data.profile_id).collect();
-        let (folders, into) = (new.keys().copied().collect(), parts.folders.temporary());
+        let wanted = Wanted::new(&luggage, &data, new.keys().copied().collect(), without);
+        let into = parts.folders.temporary();
         let brought = blocking(move || {
             let hears = |done, whole| hears(done, whole);
-            file::bring_out(&path, password.expose(), &ids, &folders, into, &hears)
+            file::bring_out(&path, password.expose(), &wanted, into, &hears)
         });
         let brought = brought.await?;
         let mut extensions = Vec::new();
@@ -347,7 +367,6 @@ impl TransferService {
 
 /// What the file says about the data of a profile.
 fn describe(source: &Source) -> Result<Data, TransferProblem> {
-    let bytes = source.weigh()?;
     let (profile_id, cookie_key) = match source {
         Source::Data { id, folder, .. } => (*id, hp_engines::cookie_key(folder)),
         Source::Sealed { id, .. } => (*id, None),
@@ -355,7 +374,8 @@ fn describe(source: &Source) -> Result<Data, TransferProblem> {
     };
     Ok(Data {
         profile_id,
-        bytes,
+        bytes: source.weigh()?,
+        downloads: source.weigh_downloads()?,
         cookie_key,
     })
 }

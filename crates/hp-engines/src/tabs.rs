@@ -2,11 +2,11 @@
 //! leave one empty tab in their place, so they lie beside it meanwhile.
 
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::Path;
 
 use hp_domain::extension::Family;
-use hp_platform::files::{patiently, remove_folder};
+use hp_platform::files::{patiently, remove, remove_folder};
 
 /// Where they lie, in the folder of the profile. There they are always whole.
 const KEPT: &str = "tabs";
@@ -70,16 +70,6 @@ fn copy(from: &Path, to: &Path) -> io::Result<()> {
         fs::copy(from, to)?;
     }
     Ok(())
-}
-
-fn remove(path: &Path) -> io::Result<()> {
-    if path.is_dir() {
-        return remove_folder(path);
-    }
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
 }
 
 #[cfg(test)]

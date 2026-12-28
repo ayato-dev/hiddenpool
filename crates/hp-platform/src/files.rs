@@ -76,11 +76,28 @@ pub fn remove_folder(folder: &Path) -> io::Result<()> {
     }
 }
 
-/// Waits until the files are on the disk. What the system has only in its memory goes with the power.
-pub fn flush(files: &[PathBuf]) -> io::Result<()> {
+/// Deletes the file, or the folder as [`remove_folder`] does. One that is not there is as good.
+pub fn remove(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return remove_folder(path);
+    }
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Waits until the file, or every file in the folder, is on the disk: what the system has only in its
+/// memory goes with the power.
+pub fn flush(path: &Path) -> io::Result<()> {
     /// The disk does the work of several at once.
     const AT_ONCE: usize = 8;
-    let open = |file: &PathBuf| File::options().write(true).open(file);
+    let files = if path.metadata()?.is_dir() {
+        files_in(path)?
+    } else {
+        vec![path.to_path_buf()]
+    };
+    let open = |file: &PathBuf| patiently(|| File::options().write(true).open(file));
     let part = files.len().div_ceil(AT_ONCE).max(1);
     std::thread::scope(|scope| {
         let write = |files: &[PathBuf]| files.iter().try_for_each(|file| write_out(&open(file)?));
@@ -93,6 +110,23 @@ pub fn flush(files: &[PathBuf]) -> io::Result<()> {
     })?;
     // Whatever the disk has in its own memory goes with the last one.
     files.last().map_or(Ok(()), |last| open(last)?.sync_all())
+}
+
+/// With those of the folders in it. A link leads to a file of somebody else.
+fn files_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let (mut files, mut rest) = (Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(folder) = rest.pop() {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                rest.push(entry.path());
+            } else if kind.is_file() {
+                files.push(entry.path());
+            }
+        }
+    }
+    Ok(files)
 }
 
 /// Gives the disk what the system still has of the file.
@@ -139,6 +173,18 @@ mod tests {
     }
 
     #[test]
+    fn a_file_and_a_folder_go_and_a_missing_one_is_no_trouble() {
+        let root = tempfile::tempdir().unwrap();
+        let (file, folder) = (root.path().join("a"), root.path().join("b"));
+        fs::write(&file, "").unwrap();
+        fs::create_dir_all(folder.join("c")).unwrap();
+        for path in [&file, &folder, &folder] {
+            remove(path).unwrap();
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
     fn whatever_is_held_for_a_moment_is_tried_again() {
         let mut tries = 0;
         let done = patiently(|| {
@@ -149,16 +195,21 @@ mod tests {
     }
 
     #[test]
-    fn many_files_are_flushed_and_a_missing_one_is_told() {
+    fn a_folder_is_flushed_with_all_that_is_in_it() {
         let folder = tempfile::tempdir().unwrap();
-        let mut files: Vec<_> = (0..20).map(|i| folder.path().join(i.to_string())).collect();
-        for file in &files {
-            fs::write(file, "x").unwrap();
+        let below = folder.path().join("a/b");
+        flush(folder.path()).unwrap();
+        fs::create_dir_all(&below).unwrap();
+        for ix in 0..20 {
+            let place = if ix % 2 == 0 { folder.path() } else { &below };
+            fs::write(place.join(ix.to_string()), "x").unwrap();
         }
-        flush(&files).unwrap();
-        flush(&[]).unwrap();
-        files.insert(7, folder.path().join("missing"));
-        assert_eq!(flush(&files).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(files_in(folder.path()).unwrap().len(), 20);
+        for path in [folder.path(), &below.join("1")] {
+            flush(path).unwrap();
+        }
+        let missing = flush(&folder.path().join("missing")).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

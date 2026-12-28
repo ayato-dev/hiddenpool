@@ -114,7 +114,6 @@ pub(super) fn read(
     }
 }
 
-/// Whether a profile without a password has this seed.
 fn open_identity(conn: &Connection, profile: ProfileId) -> Result<Identity, StoreError> {
     let payload: Option<String> = conn
         .prepare_cached("SELECT payload FROM identity WHERE profile_id = ?1")?

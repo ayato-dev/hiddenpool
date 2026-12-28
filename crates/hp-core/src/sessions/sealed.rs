@@ -264,27 +264,24 @@ impl SessionsService {
     }
 
     /// What a crash of the program has left open is sealed as soon as there is a key.
-    pub fn seal_what_is_left(&self) {
-        let this = self.clone();
-        tokio::spawn(async move {
-            let left_open = this.seals().left_open().await;
-            if this.seals().has_learnt() {
-                this.tell_of_profiles();
-            }
-            for id in left_open {
-                tracing::info!(profile = %id, "the last start has left the profile open");
-                this.seal_open(*id);
-            }
-            let waiting = this.seals().left_waiting().await;
-            for id in waiting {
-                let problem = LaunchProblem::NotSealed(SealProblem::Locked);
-                let entry = Entry::new(SessionState::Failed(problem), Wishes::default());
-                this.entries().entry(*id).or_insert(entry);
-            }
-            if !waiting.is_empty() {
-                this.tell();
-            }
-        });
+    pub async fn seal_what_is_left(&self) {
+        let left_open = self.seals().left_open().await;
+        if self.seals().has_learnt() {
+            self.tell_of_profiles();
+        }
+        for id in left_open {
+            tracing::info!(profile = %id, "the last start has left the profile open");
+            self.seal_open(*id);
+        }
+        let waiting = self.seals().left_waiting().await;
+        for id in waiting {
+            let problem = LaunchProblem::NotSealed(SealProblem::Locked);
+            let entry = Entry::new(SessionState::Failed(problem), Wishes::default());
+            self.entries().entry(*id).or_insert(entry);
+        }
+        if !waiting.is_empty() {
+            self.tell();
+        }
     }
 
     /// Whether the profile has a password and its data lie in the open all the same. Nobody puts

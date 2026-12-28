@@ -31,23 +31,20 @@ impl SessionsService {
     /// The program or the computer may have gone down while such a profile was open. One with a
     /// password is seen to with the others that have one. Call once at the start, after the
     /// browsers that are still open have been found.
-    pub fn erase_what_is_left(&self) {
-        let this = self.clone();
-        tokio::spawn(async move {
-            for card in this.left_disposable().await {
-                // Nobody opens it meanwhile, and an open one is erased when it closes.
-                let held = this.hold(&[card.id], &SessionState::Closing { stuck: false });
-                if !held.has(card.id) {
-                    continue;
-                }
-                let program = this.inner.parts.program(&card, &Wishes::default()).await;
-                // A browser nobody has found again works with its data.
-                if !matches!(program, Err(LaunchProblem::InUse)) {
-                    tracing::info!(profile = %card.id, "a disposable profile is erased late");
-                    this.erase_disposable(card.id).await;
-                }
+    pub async fn erase_what_is_left(&self) {
+        let mut left = self.left_disposable().await;
+        let ids: Vec<ProfileId> = left.iter().map(|card| card.id).collect();
+        // Nobody opens them meanwhile, and an open one is erased when it closes.
+        let held = self.hold(&ids, &SessionState::Closing { stuck: false });
+        left.retain(|card| held.has(card.id));
+        for card in left {
+            let program = self.inner.parts.program(&card, &Wishes::default()).await;
+            // A browser nobody has found again works with its data.
+            if !matches!(program, Err(LaunchProblem::InUse)) {
+                tracing::info!(profile = %card.id, "a disposable profile is erased late");
+                self.erase_disposable(card.id).await;
             }
-        });
+        }
     }
 
     async fn left_disposable(&self) -> Vec<ProfileCard> {

@@ -536,6 +536,37 @@ async fn a_profile_locked_meanwhile_gets_the_newest_browser_with_its_password() 
     assert_eq!(unlock(&core, ids[1]).await, "159.0");
 }
 
+/// Whoever is changed at the start is held for a moment, and nobody erases what is held.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_crash_has_left_of_a_disposable_profile_is_erased_before_it_gets_the_newest_browser()
+{
+    let (core, _lets) = core_with_shop().await;
+    put_browser(&core, OLD);
+    let new = json!({
+        "name": "Leaves", "count": 20, "engine": "aliasmode", "engine_version": OLD,
+        "kind": "disposable",
+    });
+    let created = ask(&core, "profile_create", new).await["profiles"].take();
+    let id = |card: &Value| serde_json::from_value(card["id"].clone()).unwrap();
+    let ids: Vec<ProfileId> = created.as_array().unwrap().iter().map(id).collect();
+    engine(&core, "engine_install").await.unwrap();
+    assert_eq!(update(&core, &ids).await, told(0, 20, 0));
+    engine(&core, "engine_cancel").await.unwrap();
+    put_browser(&core, "159.0");
+    let left = |id| core.dir.path().join(format!("profiles/{id}"));
+    let left: Vec<PathBuf> = ids.iter().map(left).collect();
+    for folder in &left {
+        std::fs::create_dir_all(folder.join("browser")).unwrap();
+    }
+    let core = next_start(core).await;
+    for id in ids {
+        until_pinned(&core, id, "159.0").await;
+    }
+    for folder in left {
+        assert!(!folder.exists());
+    }
+}
+
 /// It is no browser that has its data then.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_on_its_way_into_a_file_gets_the_newest_browser_after_that() {

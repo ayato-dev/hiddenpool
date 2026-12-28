@@ -101,6 +101,9 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
+        if self.places.is_empty() {
+            return;
+        }
         let mut ids = self.places.keys();
         let is_outdated = ids.any(|id| self.sessions.is_outdated(*id));
         let mut locked = Vec::new();

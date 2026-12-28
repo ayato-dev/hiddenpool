@@ -254,9 +254,12 @@ impl Core {
         }
         // Browsers that are still open from the last time come before everything else.
         self.inner.sessions.find_again(still_open);
-        self.inner.sessions.follow_browsers();
-        self.inner.sessions.erase_what_is_left();
-        self.inner.sessions.seal_what_is_left();
+        let sessions = self.inner.sessions.clone();
+        tokio::spawn(async move {
+            // Before anybody else holds a profile: these two leave out one that is held.
+            tokio::join!(sessions.erase_what_is_left(), sessions.seal_what_is_left());
+            sessions.follow_browsers().await;
+        });
         self.inner.subscriptions.keep_fresh(self.weak());
         self.inner.extensions.keep_fresh();
         self.inner.updates.keep_looking();

@@ -152,7 +152,7 @@ pub struct ProfilePatch {
     /// `null`: the beast the program draws from the id.
     #[serde(deserialize_with = "given", skip_serializing_if = "Option::is_none")]
     pub picture: Option<Option<Picture>>,
-    /// Only from disposable to persistent (04 §10.5).
+    /// Only from disposable to persistent, and only while it is closed (04 §10.5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<ProfileKind>,
     /// `managed`: agents can work with its pages when a person opens it for themselves. Only the

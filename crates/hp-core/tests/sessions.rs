@@ -735,6 +735,35 @@ async fn disposable(core: &TestCore, name: &str) -> ProfileCard {
     create(core, new).await.remove(0)
 }
 
+/// What is only in memory would be gone with the next start of the computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_disposable_profile_is_not_made_persistent() {
+    let core = core_with_browser().await;
+    let card = disposable(&core, "Shop").await;
+    let update = async |patch: Value| {
+        let update = json!({ "profile_id": card.id, "patch": patch });
+        ask(&core, "profile_update", update).await
+    };
+    let persistent = || json!({ "kind": "persistent", "name": "Kept" });
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    let refused = update(persistent()).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::ProfileRunning);
+    // Whoever tells all of the card changes nothing by that.
+    let same = json!({ "kind": "disposable", "name": "Bank" });
+    assert_eq!(update(same).await.unwrap()["name"], "Bank");
+
+    stop(&core, &card, false).await;
+    until(&core, &card, |state| state.is_none()).await;
+    assert_eq!(update(persistent()).await.unwrap()["kind"], "persistent");
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    std::fs::write(data(&core, &card).join("Cookies"), b"x").unwrap();
+    stop(&core, &card, false).await;
+    until(&core, &card, |state| state.is_none()).await;
+    assert!(data(&core, &card).join("Cookies").exists());
+}
+
 async fn fingerprint(core: &TestCore, card: &ProfileCard) -> Value {
     let shown = ask(core, "fingerprint_get", json!({ "profile_id": card.id }));
     shown.await.unwrap()

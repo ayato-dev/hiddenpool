@@ -15,7 +15,7 @@ use serde::{Deserialize as _, Deserializer};
 use serde_json::{Map, Value};
 
 use super::list::{from_base64, proxy};
-use super::xray::link::{Params, server};
+use super::xray::link::{Params, carrier_problem, cover_of_bare, server};
 use super::{Cipher, Conf, Line, LineProblem, Listed, Protocol, Way, parse_conf, parse_list};
 use crate::profile::RouteName;
 
@@ -27,11 +27,8 @@ const LARGEST_KEY: u64 = 4 << 20;
 /// Settings pack into a few times less. What packs into so much less is no key, and one list may
 /// hold thousands of them.
 const TIGHTEST: u64 = 32;
-/// What the settings of `AmneziaWG` are called in every one of these files.
-const MASK: [&str; 16] = [
-    "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4",
-    "i5",
-];
+/// Who is asked for the key of ECH when a file leaves it to the program.
+const ECH_FROM: &str = "https://1.1.1.1/dns-query";
 /// Parts of a file that are no servers.
 const NO_SERVERS: [&str; 10] = [
     "selector",
@@ -370,6 +367,22 @@ impl Straight {
     }
 }
 
+/// The key of ECH as Xray takes it: in base64, or where to ask for it.
+fn ech(told: Told<'_>, is_on: &str, key: &str, names: &[&str]) -> String {
+    if !told.is(is_on) {
+        return String::new();
+    }
+    let key = told.text(&[key]);
+    // sing-box has it between the lines of a PEM file.
+    let lines = key.split([',', '\n']).map(str::trim);
+    let key: String = lines.filter(|line| !line.starts_with("-----")).collect();
+    if key.is_empty() {
+        format!("{}+{ECH_FROM}", told.text(names))
+    } else {
+        key
+    }
+}
+
 fn unknown(kind: &str) -> LineProblem {
     LineProblem::Scheme {
         scheme: kind.chars().take(20).collect(),
@@ -422,6 +435,7 @@ fn clash_entry(told: Told<'_>) -> Read {
                 ("fp", &["client-fingerprint"]),
                 ("alpn", &["alpn"]),
                 ("insecure", &["skip-cert-verify"]),
+                ("vcn", &["name-cert-verify"]),
                 ("pcs", &["fingerprint"]),
                 ("flow", &["flow"]),
                 ("encryption", &["encryption", "cipher"]),
@@ -446,23 +460,26 @@ fn clash_entry(told: Told<'_>) -> Read {
             if told.is("ws-opts.v2ray-http-upgrade") {
                 params.put("type", "httpupgrade");
             }
+            let names = ["ech-opts.query-server-name", "servername", "sni", "server"];
+            let ech = ech(told, "ech-opts.enable", "ech-opts.config", &names);
+            params.put("ech", ech);
+            if let Some(Value::Object(settings)) = told.value("xhttp-opts") {
+                params.put("extra", xhttp_of_clash(settings)?);
+            }
             let ports = told.text(&["ports"]);
             let address = if ports.is_empty() {
                 address
             } else {
                 told.address(&["server"], &["ports"]).replace('/', ",")
             };
-            server(
-                &kind,
-                &address,
-                &told.text(&["uuid", "password"]),
-                params,
-                name,
-            )
+            let secret = told.text(&["uuid", "password"]);
+            server(&kind, &address, &secret, params, name)
         }
         "wireguard" => {
             let mut file = File::new(told, &["private-key"], &["ip"], &["ipv6"]);
-            file.rest(told, "amnezia-wg-option");
+            if let Some(Value::Object(mask)) = told.value("amnezia-wg-option") {
+                file.mask(mask);
+            }
             let peers = told.rows("peers");
             for peer in if peers.is_empty() { vec![told] } else { peers } {
                 file.peer(
@@ -478,6 +495,51 @@ fn clash_entry(told: Told<'_>) -> Read {
         }
         other => Err(unknown(other)),
     }
+}
+
+/// The settings of XHTTP as a link has them. Clash writes the same names with dashes, but for a few.
+fn xhttp_of_clash(told: &Map<String, Value>) -> Result<String, LineProblem> {
+    fn renamed(told: &Map<String, Value>) -> Map<String, Value> {
+        let settings = told.iter().map(|(key, value)| {
+            let key = match key.as_str() {
+                "reuse-settings" => "xmux".to_owned(),
+                "session-placement" => "sessionIDPlacement".to_owned(),
+                "session-key" => "sessionIDKey".to_owned(),
+                "session-table" => "sessionIDTable".to_owned(),
+                "session-length" => "sessionIDLength".to_owned(),
+                other => other.replace('-', ""),
+            };
+            let value = match value {
+                // The names of headers are up to the server.
+                Value::Object(_) if key == "headers" => value.clone(),
+                Value::Object(settings) => renamed(settings).into(),
+                // Everything in a file of Clash is read as a text.
+                Value::String(text) => match text.to_ascii_lowercase().as_str() {
+                    is @ ("true" | "false") => (is == "true").into(),
+                    text if key == "hkeepaliveperiod" => text.parse::<i64>().unwrap_or(0).into(),
+                    _ => value.clone(),
+                },
+                _ => value.clone(),
+            };
+            (key, value)
+        });
+        settings.collect()
+    }
+    // The answers would come from another server.
+    if told.contains_key("download-settings") {
+        return Err(carrier_problem("download-settings"));
+    }
+    Ok(extra_of(&renamed(told)))
+}
+
+/// All but what a link has names for.
+fn extra_of(settings: &Map<String, Value>) -> String {
+    let is_extra = |key: &String| !["path", "host", "mode"].contains(&key.as_str());
+    let extra = settings.iter().filter(|(key, _)| is_extra(key));
+    let extra: Map<_, _> = extra
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    Value::Object(extra).to_string()
 }
 
 /// The first `most` servers. `None`: not one of the files we know.
@@ -563,19 +625,19 @@ fn sing_box_entry(told: Told<'_>, kind: &str) -> Read {
             } else {
                 params.put("security", if is_covered { "tls" } else { "none" });
             }
+            let names = ["tls.ech.query_server_name", "tls.server_name", "server"];
+            params.put(
+                "ech",
+                ech(told, "tls.ech.enabled", "tls.ech.config", &names),
+            );
             let address = if told.has("server_ports") {
                 let ports = told.text(&["server_ports"]).replace(':', "-");
                 format!("{}{ports}", told.address(&["server"], &[]))
             } else {
                 address
             };
-            server(
-                kind,
-                &address,
-                &told.text(&["uuid", "password"]),
-                params,
-                name,
-            )
+            let secret = told.text(&["uuid", "password"]);
+            server(kind, &address, &secret, params, name)
         }
         "wireguard" => {
             let own = &["address", "local_address"];
@@ -621,79 +683,34 @@ fn xray_entry(told: Told<'_>, kind: &str, title: Option<String>) -> Read {
         "http" | "socks" => {
             let login = told.text(&["settings.servers.0.users.0.user", "settings.user"]);
             let password = told.text(&["settings.servers.0.users.0.pass", "settings.pass"]);
-            let protocol = match kind {
-                "http" => Protocol::Http,
-                _ => Protocol::Socks5,
+            let mut stream = stream(told);
+            let is_pinned = stream.has("pcs") || stream.has("vcn");
+            let protocol = match (kind, cover_of_bare(&mut stream)?) {
+                ("http", "") => Protocol::Http,
+                // Such a proxy is known by the name of its site, and by nothing else.
+                ("http", "tls") if !is_pinned => HTTPS(
+                    told.text(&["streamSettings.tlsSettings.serverName"]),
+                    told.is("streamSettings.tlsSettings.allowInsecure"),
+                ),
+                (_, "") => Protocol::Socks5,
+                (_, cover) => return Err(carrier_problem(cover)),
             };
             plain(&protocol, &address, (&login, &password), name)
         }
-        "shadowsocks" => {
-            let method = told.text(&["settings.servers.0.method", "settings.method"]);
-            shadowsocks(&method, &address, &password, name)
-        }
+        "shadowsocks" => match cover_of_bare(&mut stream(told))? {
+            "" => {
+                let method = told.text(&["settings.servers.0.method", "settings.method"]);
+                shadowsocks(&method, &address, &password, name)
+            }
+            cover => Err(carrier_problem(cover)),
+        },
         "vless" | "vmess" | "trojan" => {
             let user = |key: &str| {
                 let old = format!("settings.vnext.0.users.0.{key}");
                 told.text(&[&old, &format!("settings.{key}")])
             };
-            let mut params = told.params(&[
-                ("type", &["streamSettings.network"]),
-                (
-                    "headerType",
-                    &[
-                        "streamSettings.rawSettings.header.type",
-                        "streamSettings.tcpSettings.header.type",
-                    ],
-                ),
-                ("security", &["streamSettings.security"]),
-                (
-                    "sni",
-                    &[
-                        "streamSettings.realitySettings.serverName",
-                        "streamSettings.tlsSettings.serverName",
-                    ],
-                ),
-                (
-                    "fp",
-                    &[
-                        "streamSettings.realitySettings.fingerprint",
-                        "streamSettings.tlsSettings.fingerprint",
-                    ],
-                ),
-                ("alpn", &["streamSettings.tlsSettings.alpn"]),
-                ("insecure", &["streamSettings.tlsSettings.allowInsecure"]),
-                ("pcs", &["streamSettings.tlsSettings.pinnedPeerCertSha256"]),
-                (
-                    "pbk",
-                    &[
-                        "streamSettings.realitySettings.publicKey",
-                        "streamSettings.realitySettings.password",
-                    ],
-                ),
-                ("sid", &["streamSettings.realitySettings.shortId"]),
-                ("spx", &["streamSettings.realitySettings.spiderX"]),
-                (
-                    "path",
-                    &[
-                        "streamSettings.wsSettings.path",
-                        "streamSettings.xhttpSettings.path",
-                        "streamSettings.httpupgradeSettings.path",
-                    ],
-                ),
-                (
-                    "host",
-                    &[
-                        "streamSettings.wsSettings.host",
-                        "streamSettings.wsSettings.headers.Host",
-                        "streamSettings.xhttpSettings.host",
-                        "streamSettings.httpupgradeSettings.host",
-                    ],
-                ),
-                ("mode", &["streamSettings.xhttpSettings.mode"]),
-                ("serviceName", &["streamSettings.grpcSettings.serviceName"]),
-                ("authority", &["streamSettings.grpcSettings.authority"]),
-                ("aid", &["settings.vnext.0.users.0.alterId"]),
-            ]);
+            let mut params = stream(told);
+            params.put("aid", told.text(&["settings.vnext.0.users.0.alterId"]));
             params.put("flow", user("flow"));
             params.put(
                 "encryption",
@@ -703,18 +720,104 @@ fn xray_entry(told: Told<'_>, kind: &str, title: Option<String>) -> Read {
                     "encryption"
                 }),
             );
-            if told.is("streamSettings.grpcSettings.multiMode") {
-                params.put("mode", "multi");
-            }
-            if let Some(extra) = told.value("streamSettings.xhttpSettings.extra") {
-                params.put("extra", extra.to_string());
-            }
             let id = user("id");
             let secret = if id.is_empty() { &password } else { &id };
             server(kind, &address, secret, params, name)
         }
+        "hysteria" => {
+            let secret = told.text(&["streamSettings.hysteriaSettings.auth"]);
+            server("hysteria2", &address, &secret, stream(told), name)
+        }
+        "wireguard" => {
+            let mut file = File::new(told, &["settings.secretKey"], &["settings.address"], &[]);
+            for peer in told.rows("settings.peers") {
+                file.peer(
+                    peer,
+                    &["publicKey"],
+                    &["preSharedKey"],
+                    &peer.text(&["endpoint"]),
+                    &["allowedIPs"],
+                    &["keepAlive"],
+                );
+            }
+            file.read(name)
+        }
         other => Err(unknown(other)),
     }
+}
+
+/// What a file of Xray tells of the way to a server, whatever is spoken there.
+fn stream(told: Told<'_>) -> Params {
+    let empty = Map::new();
+    let stream = told.value("streamSettings").and_then(Value::as_object);
+    let told = Told(stream.unwrap_or(&empty));
+    let mut params = told.params(&[
+        ("type", &["method", "network"]),
+        (
+            "headerType",
+            &["rawSettings.header.type", "tcpSettings.header.type"],
+        ),
+        ("security", &["security"]),
+        (
+            "sni",
+            &["realitySettings.serverName", "tlsSettings.serverName"],
+        ),
+        (
+            "fp",
+            &["realitySettings.fingerprint", "tlsSettings.fingerprint"],
+        ),
+        ("alpn", &["tlsSettings.alpn"]),
+        ("insecure", &["tlsSettings.allowInsecure"]),
+        ("ech", &["tlsSettings.echConfigList"]),
+        ("vcn", &["tlsSettings.verifyPeerCertByName"]),
+        ("pcs", &["tlsSettings.pinnedPeerCertSha256"]),
+        (
+            "pbk",
+            &["realitySettings.publicKey", "realitySettings.password"],
+        ),
+        ("sid", &["realitySettings.shortId"]),
+        ("spx", &["realitySettings.spiderX"]),
+        ("pqv", &["realitySettings.mldsa65Verify"]),
+        (
+            "path",
+            &[
+                "wsSettings.path",
+                "xhttpSettings.path",
+                "splithttpSettings.path",
+                "httpupgradeSettings.path",
+            ],
+        ),
+        (
+            "host",
+            &[
+                "wsSettings.host",
+                "wsSettings.headers.Host",
+                "xhttpSettings.host",
+                "splithttpSettings.host",
+                "httpupgradeSettings.host",
+            ],
+        ),
+        ("mode", &["xhttpSettings.mode", "splithttpSettings.mode"]),
+        ("serviceName", &["grpcSettings.serviceName"]),
+        ("authority", &["grpcSettings.authority"]),
+    ]);
+    if told.is("grpcSettings.multiMode") {
+        params.put("mode", "multi");
+    }
+    let mut xhttp = ["xhttpSettings", "splithttpSettings"].into_iter();
+    if let Some(Value::Object(settings)) = xhttp.find_map(|key| told.value(key)) {
+        // When there are such settings, Xray takes none of those beside them.
+        let extra = match settings.get("extra") {
+            Some(extra @ Value::Object(_)) => extra.to_string(),
+            Some(_) => String::new(),
+            None => extra_of(settings),
+        };
+        params.put("extra", extra);
+    }
+    if let Some(masks) = told.value("finalmask") {
+        params.put("fm", masks.to_string());
+    }
+    params
 }
 
 /// A file of `WireGuard` put together out of the same things told in another way.
@@ -727,21 +830,26 @@ impl File {
         for own in [own, own_six] {
             file.put("Address", &told.text(own));
         }
-        file.put("DNS", &told.text(&["dns"]));
-        file.put("MTU", &told.text(&["mtu"]));
+        file.put("DNS", &told.text(&["dns", "settings.remoteDNS"]));
+        file.put("MTU", &told.text(&["mtu", "settings.mtu"]));
         file
     }
 
     /// Nothing that is told can begin a line of its own.
     fn put(&mut self, key: &str, value: &str) {
-        if !value.is_empty() && !value.contains(char::is_control) {
+        let is_line = |text: &str| !text.is_empty() && !text.contains(char::is_control);
+        if is_line(key) && is_line(value) {
             self.0.extend([key, " = ", value, "\n"]);
         }
     }
 
-    fn rest(&mut self, told: Told<'_>, path: &str) {
-        for key in MASK {
-            self.put(key, &told.text(&[&format!("{path}.{key}")]));
+    /// What is known of `AmneziaWG` judges the file. Settings that are off are no settings.
+    fn mask(&mut self, told: &Map<String, Value>) {
+        for key in told.keys() {
+            let value = Told(told).text(&[key]);
+            if !value.eq_ignore_ascii_case("false") {
+                self.put(&key.replace('-', ""), &value);
+            }
         }
     }
 
@@ -1060,6 +1168,21 @@ proxies:
         }
     }
 
+    /// The only server of a file, whole.
+    fn only(text: &str) -> Listed {
+        match lines(text).pop() {
+            Some(Line::Other(listed)) => listed,
+            other => panic!("{text}: {other:?}"),
+        }
+    }
+
+    fn linked(link: &str) -> Listed {
+        match crate::route::parse_line(link, &Protocol::Unknown) {
+            Line::Other(listed) => listed,
+            other => panic!("{link}: {other:?}"),
+        }
+    }
+
     #[test]
     fn a_server_behind_another_one_is_not_reached_past_it() {
         let clash = |front: &str| {
@@ -1105,6 +1228,194 @@ proxies:
             assert!(!told.contains("Behind"), "{told}");
         }
         assert_eq!(clash("DIRECT"), "exit, h.example:1, Socks5");
+    }
+
+    #[test]
+    fn nothing_around_a_proxy_of_xray_is_passed_over() {
+        let read = |protocol: &str, stream: Value| {
+            let server = json!({ "address": "h.example", "port": 443, "method": "aes-256-gcm",
+                "password": "a", "users": [{ "user": "a", "pass": "b" }] });
+            let file = json!({ "outbounds": [{ "protocol": protocol,
+                "settings": { "servers": [server] }, "streamSettings": stream }] });
+            told(&lines(&file.to_string())[0])
+        };
+        // Panels write this around every server.
+        let nothing = json!({ "network": "tcp", "security": "none" });
+        assert_eq!(read("http", nothing.clone()), "-, h.example:443, Http");
+        assert_eq!(read("socks", nothing.clone()), "-, h.example:443, Socks5");
+        assert!(read("shadowsocks", nothing).contains("Aes256Gcm"));
+        let tls = json!({ "security": "tls", "tlsSettings": { "serverName": "a.example" } });
+        assert_eq!(
+            read("http", tls.clone()),
+            r#"-, h.example:443, Https { server_name: Some(Name("a.example")), insecure: false }"#
+        );
+        let carrier = |name: &str| format!("Carrier {{ name: {name:?} }}");
+        assert_eq!(read("socks", tls.clone()), carrier("tls"));
+        assert_eq!(read("shadowsocks", tls), carrier("tls"));
+        let pinned = json!({ "pinnedPeerCertSha256": "ab".repeat(32) });
+        let pinned = json!({ "security": "tls", "tlsSettings": pinned });
+        assert_eq!(read("http", pinned), carrier("tls"));
+        let mask = json!({ "finalmask": { "tcp": [{ "type": "sudoku" }] } });
+        for protocol in ["http", "socks", "shadowsocks"] {
+            assert_eq!(read(protocol, json!({ "network": "ws" })), carrier("ws"));
+            assert_eq!(read(protocol, mask.clone()), carrier("sudoku"));
+        }
+    }
+
+    #[test]
+    fn one_server_is_the_same_in_every_file() {
+        let wanted = linked(&format!(
+            "vless://{ID}@h.example:443?security=tls&type=xhttp&path=%2Fa&host=b.example\
+             &mode=packet-up&sni=a.example&vcn=c.example&fp=firefox&ech=AEX%2BDQ\
+             &extra=%7B%22headers%22%3A%7B%22X-A%22%3A%22true%22%7D%2C\
+             %22noGRPCHeader%22%3Atrue%2C%22xPaddingBytes%22%3A%22100-200%22%2C\
+             %22sessionIDPlacement%22%3A%22cookie%22%2C\
+             %22xmux%22%3A%7B%22maxConcurrency%22%3A%2216-32%22%2C%22hKeepAlivePeriod%22%3A30\
+             %7D%7D#A"
+        ));
+        let clash = format!(
+            "proxies:\n  - {{ name: A, type: vless, server: h.example, port: 443, uuid: {ID}, \
+             tls: true, network: xhttp, servername: a.example, name-cert-verify: c.example, \
+             client-fingerprint: firefox, ech-opts: {{ enable: true, config: AEX+DQ }}, \
+             xhttp-opts: {{ path: /a, host: b.example, mode: packet-up, headers: {{ X-A: true }}, \
+             no-grpc-header: true, x-padding-bytes: 100-200, session-placement: cookie, \
+             reuse-settings: {{ max-concurrency: 16-32, h-keep-alive-period: 30 }} }} }}\n"
+        );
+        assert_eq!(only(&clash), wanted);
+        let extra = json!({ "headers": { "X-A": "true" }, "noGRPCHeader": true,
+            "xPaddingBytes": "100-200", "sessionIDPlacement": "cookie",
+            "xmux": { "maxConcurrency": "16-32", "hKeepAlivePeriod": 30 } });
+        let web = json!({ "path": "/a", "host": "b.example", "mode": "packet-up" });
+        let with = |more: &Value| {
+            let mut all = web.clone();
+            let more = more.as_object().unwrap().clone();
+            all.as_object_mut().unwrap().extend(more);
+            all
+        };
+        let xray = |settings: &str, xhttp: Value| {
+            json!({ "outbounds": [{ "tag": "A", "protocol": "vless",
+                "settings": { "address": "h.example", "port": 443, "id": ID, "encryption": "none" },
+                "streamSettings": { "network": "splithttp", settings: xhttp, "security": "tls",
+                    "tlsSettings": { "serverName": "a.example", "fingerprint": "firefox",
+                        "verifyPeerCertByName": "c.example", "echConfigList": "AEX+DQ" } } }] })
+        };
+        // Beside `extra` Xray looks at none of the others.
+        let beside = with(&json!({ "extra": extra, "noSSEHeader": true }));
+        for (settings, xhttp) in [
+            ("xhttpSettings", with(&extra)),
+            ("splithttpSettings", with(&extra)),
+            ("xhttpSettings", beside),
+        ] {
+            let file = xray(settings, xhttp).to_string();
+            assert_eq!(only(&file), wanted, "{file}");
+        }
+        let elsewhere = clash.replace("mode: packet-up", "download-settings: { path: /b }");
+        assert_eq!(
+            told(&lines(&elsewhere)[0]),
+            r#"Carrier { name: "download-settings" }"#
+        );
+    }
+
+    #[test]
+    fn the_key_of_ech_and_the_check_of_reality_come_along() {
+        let ech = |text: &str| match only(text).way {
+            Way::Xray(server) => match server.cover {
+                Cover::Tls { ech, .. } => ech,
+                Cover::Reality { mldsa, .. } => mldsa,
+                Cover::None => String::new(),
+            },
+            other => panic!("{other:?}"),
+        };
+        let sing_box = |told: Value| {
+            let tls = json!({ "enabled": true, "server_name": "a.example", "ech": told });
+            ech(
+                &json!({ "outbounds": [{ "type": "trojan", "server": "h.example",
+                "server_port": 443, "password": "a", "tls": tls }] })
+                .to_string(),
+            )
+        };
+        let pem = [
+            "-----BEGIN ECH CONFIGS-----",
+            "AEX+",
+            "DQ==",
+            "-----END ECH CONFIGS-----",
+        ];
+        assert_eq!(
+            sing_box(json!({ "enabled": true, "config": pem })),
+            "AEX+DQ=="
+        );
+        let folded = pem.join("\n");
+        assert_eq!(
+            sing_box(json!({ "enabled": true, "config": folded })),
+            "AEX+DQ=="
+        );
+        assert_eq!(sing_box(json!({ "enabled": false, "config": pem })), "");
+        // Whoever has no key asks for it.
+        let asked = "a.example+https://1.1.1.1/dns-query";
+        assert_eq!(sing_box(json!({ "enabled": true })), asked);
+        let clash = "proxies:\n  - { type: trojan, server: h.example, port: 443, password: a, \
+                     sni: a.example, ech-opts: { enable: true } }\n";
+        assert_eq!(ech(clash), asked);
+        let mut file = xray_file();
+        let reality = &mut file["outbounds"][0]["streamSettings"]["realitySettings"];
+        reality["mldsa65Verify"] = "abc".into();
+        assert_eq!(ech(&file.to_string()), "abc");
+    }
+
+    #[test]
+    fn a_tunnel_of_a_newer_amneziawg_is_refused_in_a_file_of_clash_as_well() {
+        let read = |mask: &str| {
+            let text = format!(
+                "proxies:\n  - {{ type: wireguard, server: h.example, port: 1, ip: 10.0.0.2, \
+                 private-key: {KEY}, public-key: {KEY}, amnezia-wg-option: {{ jc: 4, jmin: 40, \
+                 jmax: 70, {mask} }} }}\n"
+            );
+            told(&lines(&text)[0])
+        };
+        assert!(read("header-protection-key: abc").contains("TooNew"));
+        let good = "-, h.example:1, tunnel true";
+        assert_eq!(read("disable-cookies: false, version: 2"), good);
+        assert_eq!(read(r#""s1 = 1\nPrivateKey": x"#), good);
+    }
+
+    #[test]
+    fn the_vpns_of_a_file_of_xray_are_read() {
+        let wireguard = json!({ "outbounds": [{ "protocol": "wireguard", "tag": "wg", "settings": {
+            "secretKey": KEY, "address": ["10.0.0.2/32"], "mtu": 1400, "remoteDNS": ["10.0.0.1"],
+            "peers": [{ "endpoint": "h.example:51820", "publicKey": KEY, "keepAlive": 25 }] } }] });
+        let file = format!(
+            "[Interface]\nPrivateKey = {KEY}\nAddress = 10.0.0.2/32\nMTU = 1400\n\
+             DNS = 10.0.0.1\n[Peer]\nPublicKey = {KEY}\nEndpoint = h.example:51820\n\
+             AllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
+        );
+        let conf = parse_conf(&file).unwrap();
+        let read = only(&wireguard.to_string());
+        assert_eq!(read.name.as_deref(), Some("wg"));
+        assert_eq!(
+            (read.way, read.password),
+            (Way::Tunnel(conf.tunnel), conf.keys)
+        );
+
+        let hysteria = json!({ "outbounds": [{ "protocol": "hysteria", "tag": "A",
+            "settings": { "version": 2, "address": "h.example", "port": 443 },
+            "streamSettings": { "network": "hysteria", "security": "tls",
+                "tlsSettings": { "serverName": "a.example" },
+                "hysteriaSettings": { "version": 2, "auth": "s3cret" },
+                "finalmask": {
+                    "udp": [{ "type": "salamander", "settings": { "password": "m4sk" } },
+                        { "type": "udphop", "settings": { "mode": "intervalRemote",
+                          "remotePorts": "20000-30000" } }],
+                    "quicParams": { "congestion": "brutal", "brutalUp": "50 mbps" } } } }] });
+        let link = "hy2://s3cret@h.example:20000-30000?sni=a.example&obfs=salamander\
+                    &obfs-password=m4sk&up=50#A";
+        assert_eq!(only(&hysteria.to_string()), linked(link));
+    }
+
+    #[test]
+    fn a_speed_of_zero_is_no_speed() {
+        let text = "proxies:\n  - { type: hysteria2, server: h.example, port: 443, password: a, \
+                    up: 0, down: 0 }\n";
+        assert_eq!(only(text), linked("hy2://a@h.example:443"));
     }
 
     /// As Qt does it: the length and then `zlib`.

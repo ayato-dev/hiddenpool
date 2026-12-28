@@ -20,7 +20,7 @@ const HTTPS: &str = "443";
 pub struct Params(HashMap<String, String>);
 
 impl Params {
-    fn from_query(query: &str) -> Self {
+    pub fn from_query(query: &str) -> Self {
         let pairs = query.split('&').filter_map(|pair| pair.split_once('='));
         Self(
             pairs
@@ -232,6 +232,19 @@ pub fn carrier_problem(name: &str) -> LineProblem {
     LineProblem::Carrier {
         name: name.chars().take(20).collect(),
     }
+}
+
+/// The cover of a connection that has nothing else around it. The older kinds of proxies know no
+/// other connections.
+pub fn cover_of_bare(params: &mut Params) -> Result<&str, LineProblem> {
+    take_masks(params, false)?;
+    if carrier(params)? != Carrier::Raw {
+        return Err(carrier_problem(params.get("type")));
+    }
+    Ok(match params.get("security") {
+        "none" => "",
+        told => told,
+    })
 }
 
 fn carrier(params: &Params) -> Result<Carrier, LineProblem> {

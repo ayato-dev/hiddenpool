@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::xray::ServerProblem;
+use super::xray::link::{Params, carrier_problem, cover_of_bare};
 use super::{Cipher, ConfProblem, Password, Protocol, Proxy, ProxyProblem, Way, config, xray};
 use crate::host::Host;
 
@@ -90,7 +91,7 @@ pub enum LineProblem {
     Tunnel {
         reason: ConfProblem,
     },
-    /// The talk with a server of Xray goes inside something this program does not know.
+    /// The talk with a server goes inside something this program does not know.
     Carrier {
         name: String,
     },
@@ -330,6 +331,10 @@ fn shadowsocks(rest: &str) -> Result<ListedProxy, LineProblem> {
     let (_, query) = rest.split_once('?').unwrap_or((rest, ""));
     if query.split('&').any(|pair| pair.starts_with("plugin=")) {
         return Err(LineProblem::Plugin);
+    }
+    match cover_of_bare(&mut Params::from_query(query))? {
+        "" => {}
+        cover => return Err(carrier_problem(cover)),
     }
     let main = main_of(rest);
     let (user, address) = match (hidden(main), main.rsplit_once('@')) {
@@ -581,6 +586,14 @@ mod tests {
             ),
             ("ss://YWVzLTI1Ni1nY206cA==@1.2.3.4:80?plugin=obfs", "Plugin"),
             (
+                "ss://YWVzLTI1Ni1nY206cA==@1.2.3.4:80?type=ws&security=tls",
+                r#"Carrier { name: "ws" }"#,
+            ),
+            (
+                "ss://YWVzLTI1Ni1nY206cA==@1.2.3.4:80?security=tls",
+                r#"Carrier { name: "tls" }"#,
+            ),
+            (
                 "socks4://a:b@1.2.3.4:80",
                 "Proxy { reason: PasswordNotUsed }",
             ),
@@ -602,6 +615,11 @@ mod tests {
                 // aes-128-gcm:p@w@1.2.3.4:8388
                 "ss://YWVzLTEyOC1nY206cEB3QDEuMi4zLjQ6ODM4OA==",
                 "aes-128-gcm 1.2.3.4:8388 [] [p@w] -",
+            ),
+            (
+                // chacha20-poly1305:p
+                "ss://Y2hhY2hhMjAtcG9seTEzMDU6cA@1.2.3.4:8388?type=tcp",
+                "chacha20-ietf-poly1305 1.2.3.4:8388 [] [p] -",
             ),
             (
                 "ss://2022-blake3-aes-128-gcm:AAECAwQFBgcICQoLDA0ODw%3D%3D@h.example:1/?a=b",

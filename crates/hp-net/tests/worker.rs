@@ -247,22 +247,24 @@ async fn a_glance_follows_the_datagrams_of_a_program_beside_us() {
     let app = App::enter(&pipe).await;
     let id = Uuid::new_v4();
     app.open(id, 0, &[]).await.unwrap();
-    let glance = async || {
-        let wanted = json!({ "depth": "glance", "now_ms": 1, "listener_id": id });
+    let looks = async |depth: &str| {
+        let wanted = json!({ "depth": depth, "now_ms": 1, "listener_id": id });
         let report = app.call(ROUTE_CHECK, wanted).await.unwrap();
         let report: CheckReport = serde_json::from_value(report).unwrap();
         assert_eq!(report.ip(), Some(server.into()));
         (report.datagrams, app.dump().await.listeners[0].datagrams)
     };
-    assert_eq!(glance().await, (DatagramCheck::Yes, true));
+    assert_eq!(looks("glance").await, (DatagramCheck::Yes, true));
     outside.stun("stun.test", ours).await;
     let elsewhere = DatagramCheck::OtherAddress { ip: ours.into() };
-    assert_eq!(glance().await, (elsewhere, false));
+    assert_eq!(looks("glance").await, (elsewhere, false));
     // Whoever they show this computer to is not asked again and again.
     outside.asked();
-    assert_eq!(glance().await, (DatagramCheck::No, false));
+    assert_eq!(looks("glance").await, (DatagramCheck::No, false));
     let asked = outside.asked();
     assert!(!asked.iter().any(|name| name == "stun.test"), "{asked:?}");
+    // What is written down of the proxy has to be true all the same.
+    assert_eq!(looks("launch").await, (elsewhere, false));
 }
 
 /// They end for good, so a hiccup of the way must not be enough.

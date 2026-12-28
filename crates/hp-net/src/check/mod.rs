@@ -147,8 +147,6 @@ impl Default for Services {
 pub struct Depth {
     pub limit: Duration,
     pub pings: usize,
-    /// Whether to ask where datagrams come out.
-    pub datagrams: bool,
 }
 
 impl Depth {
@@ -156,13 +154,11 @@ impl Depth {
     pub const LAUNCH: Self = Self {
         limit: Duration::from_secs(15),
         pings: 1,
-        datagrams: true,
     };
     /// While a person waits for the check itself.
     pub const FULL: Self = Self {
         limit: Duration::from_secs(30),
         pings: 3,
-        datagrams: true,
     };
 }
 
@@ -174,17 +170,12 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
         trouble: &trouble,
     };
     let end = Instant::now() + depth.limit;
-    let stun = if depth.datagrams {
-        &probes.stun[..]
-    } else {
-        &[]
-    };
     let (exit, (ipv6, latency_ms, mapped, told)) = {
         let mut rest = pin!(async {
             tokio::join!(
                 by(end, ipv6(route, &probes.v6), None),
                 by(end, asker.latency(&probes.ping, depth.pings), None),
-                by(end, mapped(route, stun), DatagramCheck::No),
+                by(end, mapped(route, &probes.stun), DatagramCheck::No),
                 by(end, asker.places(&probes.places), Vec::new()),
             )
         });
@@ -412,9 +403,6 @@ async fn ipv6(route: &Route, pages: &[Page]) -> Option<Ipv6Addr> {
 async fn mapped(route: &Route, servers: &[Target]) -> DatagramCheck {
     if !route.carries_datagrams() {
         return DatagramCheck::NotSupported;
-    }
-    if servers.is_empty() {
-        return DatagramCheck::No;
     }
     let asked = servers
         .iter()

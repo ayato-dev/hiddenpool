@@ -128,7 +128,7 @@ impl Look {
     }
 
     /// They come out elsewhere by now, or not at all. None go out any more, not even if they would
-    /// come out where they should again: nobody asks about them from now on.
+    /// come out where they should again: a way that has changed its mind may do so once more.
     pub fn ends_datagrams(&self) {
         self.gate.datagrams.send_replace(false);
     }

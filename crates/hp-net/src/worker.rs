@@ -322,16 +322,12 @@ impl Worker {
         // One press changes the server of a program beside us, and past the next one datagrams may
         // go straight out. So even a glance has to follow them there.
         let is_enough = wanted.depth == CheckDepth::Glance && !route.is_near();
-        let has_datagrams = !is_enough && look.as_ref().is_none_or(Look::has_datagrams);
-        let depth = |depth| Depth {
-            datagrams: has_datagrams,
-            ..depth
-        };
+        let has_datagrams = !is_enough && look.as_ref().is_some_and(Look::has_datagrams);
         let (probes, now) = (self.services.of(&route), wanted.now_ms);
         let mut report = match wanted.depth {
             CheckDepth::Glance => glance(&route, probes, has_datagrams, now).await,
-            CheckDepth::Launch => check(&route, probes, depth(Depth::LAUNCH), now).await,
-            CheckDepth::Full => check(&route, probes, depth(Depth::FULL), now).await,
+            CheckDepth::Launch => check(&route, probes, Depth::LAUNCH, now).await,
+            CheckDepth::Full => check(&route, probes, Depth::FULL, now).await,
         };
         if let Some(look) = look {
             if has_datagrams && report.works() {

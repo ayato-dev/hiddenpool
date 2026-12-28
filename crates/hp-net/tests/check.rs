@@ -21,7 +21,6 @@ const EXIT: &str = "198.51.100.20";
 const SHORT: Depth = Depth {
     limit: Duration::from_secs(9),
     pings: 3,
-    datagrams: true,
 };
 
 async fn checked(route: &Route) -> CheckReport {
@@ -154,7 +153,6 @@ async fn an_address_is_not_lost_with_the_rest() {
     let depth = Depth {
         limit: Duration::from_secs(2),
         pings: 1,
-        datagrams: true,
     };
     let report = check(&route, &Outside::probes(), depth, 7).await;
     assert_eq!((report.ip(), report.problem), (EXIT.parse().ok(), None));

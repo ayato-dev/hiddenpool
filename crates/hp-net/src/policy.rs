@@ -28,8 +28,8 @@ impl From<Closed> for NetProblem {
     }
 }
 
-/// Beside those of private networks, where nobody answers either. Seen on Windows: a Mac waits for the
-/// last of them too.
+/// Beside those of private networks, where nobody answers either. As on Windows: a Mac waits for
+/// the last of them too.
 const V4: [(Ipv4Addr, u32, Closed); 10] = [
     (Ipv4Addr::UNSPECIFIED, 8, Refused),
     (Ipv4Addr::new(127, 0, 0, 0), 8, Refused),

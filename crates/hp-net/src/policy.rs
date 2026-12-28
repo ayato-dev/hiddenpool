@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use hp_domain::host::Host;
+use hp_domain::host::{Host, is_private};
 use hp_domain::route::NetProblem;
 
 use Closed::{Refused, Silent};
@@ -28,17 +28,14 @@ impl From<Closed> for NetProblem {
     }
 }
 
-/// Seen on Windows. A Mac waits for the last of them too.
-const V4: [(Ipv4Addr, u32, Closed); 14] = [
+/// Beside those of private networks, where nobody answers either. Seen on Windows: a Mac waits for the
+/// last of them too.
+const V4: [(Ipv4Addr, u32, Closed); 10] = [
     (Ipv4Addr::UNSPECIFIED, 8, Refused),
-    (Ipv4Addr::new(10, 0, 0, 0), 8, Silent),
-    (Ipv4Addr::new(100, 64, 0, 0), 10, Silent),
     (Ipv4Addr::new(127, 0, 0, 0), 8, Refused),
     (Ipv4Addr::new(169, 254, 0, 0), 16, Refused),
-    (Ipv4Addr::new(172, 16, 0, 0), 12, Silent),
     (Ipv4Addr::new(192, 0, 0, 0), 24, Silent),
     (Ipv4Addr::new(192, 0, 2, 0), 24, Silent),
-    (Ipv4Addr::new(192, 168, 0, 0), 16, Silent),
     (Ipv4Addr::new(198, 18, 0, 0), 15, Silent),
     (Ipv4Addr::new(198, 51, 100, 0), 24, Silent),
     (Ipv4Addr::new(203, 0, 113, 0), 24, Silent),
@@ -117,6 +114,7 @@ pub(crate) fn is_onion(host: &Host) -> bool {
 
 fn judge_address(address: IpAddr) -> Result<(), Closed> {
     match address {
+        IpAddr::V4(address) if is_private(address) => Err(Silent),
         IpAddr::V4(address) => {
             let mut ranges = V4.iter();
             let closed = ranges.find(|(start, bits, _)| {

@@ -359,6 +359,9 @@ pub struct Choices {
     pub other_gpus: Vec<Gpu>,
     pub densities: Vec<u16>,
     pub screens: Vec<ScreenSize>,
+    /// The real one, in CSS pixels. A window that fills it is larger than a smaller screen, and sites
+    /// see both.
+    pub monitor: Option<ScreenSize>,
     pub cores: Vec<u16>,
     /// Empty for a browser that does not tell it.
     pub memory: Vec<u16>,

@@ -587,6 +587,60 @@ fn every_model_agrees_with_itself() {
     }
 }
 
+/// The headers of a page tell the scale of the real monitor, and a window can grow to its size.
+#[test]
+fn a_drawn_computer_has_the_screen_of_the_monitor_here() {
+    let with = |own: Computer, (width, height, scale_percent)| Computer {
+        monitor: Some(Monitor {
+            width,
+            height,
+            scale_percent,
+        }),
+        ..own
+    };
+    let (chrome, fox) = (EngineId::ALIASMODE, EngineId::CAMOUCAT);
+    let (windows, linux, a_mac) = (DeviceKind::Windows, DeviceKind::Linux, DeviceKind::Mac);
+    for (own, monitor, kinds) in [
+        (computer(), (1920, 1080, 100), &[windows, linux, a_mac][..]),
+        (computer(), (1920, 1080, 125), &[windows, linux]),
+        (computer(), (2560, 1440, 100), &[windows, linux, a_mac]),
+        (computer(), (2560, 1600, 150), &[windows, linux]),
+        (computer(), (3840, 2160, 150), &[windows, linux]),
+        (mac(), (3024, 1964, 200), &[a_mac]),
+        (mac(), (3840, 2160, 200), &[a_mac, windows]),
+    ] {
+        let computer = with(own, monitor);
+        let real = computer.monitor.unwrap();
+        for (kind, number) in kinds
+            .iter()
+            .flat_map(|kind| (0..20).map(move |n| (*kind, n)))
+        {
+            let identity = generate(&chrome, kind, &computer, seed(number), 0);
+            assert_eq!(
+                identity.screen,
+                Some(real.css_size()),
+                "{kind:?} on {real:?}"
+            );
+            let density = u32::from(identity.device.unwrap().density);
+            assert_eq!(density, real.scale_percent * 100, "{kind:?} on {real:?}");
+        }
+    }
+    // A monitor of 1920 by 1200 is as good for Firefox, whatever its scale.
+    let computer = with(computer(), (2880, 1800, 150));
+    for kind in [windows, linux, a_mac] {
+        let identity = generate(&fox, kind, &computer, seed(3), 0);
+        let real = computer.monitor.map(Monitor::css_size);
+        assert_eq!(identity.screen, real, "{kind:?}");
+    }
+    // A laptop is looked at with one of the scales it has.
+    let computer = with(computer, (1920, 1080, 100));
+    let this = generate(&chrome, DeviceKind::This, &computer, seed(3), 0);
+    let laptop = edited(&this, &of_kind(windows), &computer).unwrap();
+    let laptop = edited(&laptop, &of_model("thinkpad-t480"), &computer).unwrap();
+    let screen = (laptop.screen.unwrap().width, laptop.device.unwrap().density);
+    assert_eq!(screen, (1920, 10_000));
+}
+
 /// Laptops come with a scale that needs a larger monitor than that of a `MacBook`.
 #[test]
 fn a_small_monitor_shows_laptops_at_a_larger_scale() {

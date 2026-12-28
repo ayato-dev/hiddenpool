@@ -251,6 +251,7 @@ pub fn choices(identity: &Identity, computer: &Computer) -> Choices {
         other_gpus: offer.other_gpus,
         densities: offer.densities,
         screens,
+        monitor: computer.monitor.map(Monitor::css_size),
         cores,
         memory,
         languages: LANGUAGES.map(str::to_owned).to_vec(),

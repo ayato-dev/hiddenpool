@@ -102,6 +102,8 @@ Open the profile and click the **Fingerprint** row. There you can:
 
 Don't change the fingerprint of a profile that is already signed in somewhere. To the site it looks like a new device.
 
+New Windows, Mac and Linux profiles get the resolution and the scale of your monitor if such a device can have them. When the resolution of a profile is smaller than your monitor, don't maximize its window: sites would see that the window is larger than the screen.
+
 ### Custom configurations and presets
 
 If no model fits, build the device yourself. In the new profile window, choose the system, open the **Model** list and click **Custom configuration**. Choose the processor, graphics card, memory, resolution and scale, then click **Apply**. HiddenPool offers only parts that are sold together and that your computer can handle: change the graphics card, and the processor and memory adjust to it.

@@ -700,6 +700,7 @@ profiles:
     apply: "Apply"
     saved: "Fingerprint changed."
     screen: "Resolution"
+    small_screen: "Do not maximize the window: sites would see that it is larger than the screen."
     gpu: "Graphics card"
     cpu: "Processor"
     cores_one: "%{count}\u00a0core"

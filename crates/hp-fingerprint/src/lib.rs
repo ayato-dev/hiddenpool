@@ -38,7 +38,7 @@ pub use read::{read, taken_over};
 pub use selfcheck::{compare, probe};
 
 /// Changes when the same seed begins to give another identity.
-pub const DATA_VERSION: &str = "base-3";
+pub const DATA_VERSION: &str = "base-4";
 
 /// Numbers of cores that ordinary computers have (04 §7.2, R8).
 const COMMON_CORES: [u16; 8] = [4, 6, 8, 12, 16, 20, 24, 32];

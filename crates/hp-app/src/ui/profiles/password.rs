@@ -38,15 +38,15 @@ pub enum Work {
 
 pub fn run(work: Work, ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
     let purpose = match work {
-        Work::Lock => return send(ProfileLock { profile_ids: ids }, cx, |_, _, _| {}),
-        Work::Unlock => Purpose::Unlock { launch: Vec::new() },
+        Work::Lock => return lock(ids, cx),
+        Work::Unlock => return unlock(ids, window, cx),
         Work::Give => Purpose::Give,
         Work::Change => Purpose::Change,
         Work::Take => Purpose::Take,
     };
     let lists = entries::lists(cx);
     let is_active = |id: &ProfileId| lists.session(*id).is_some_and(SessionState::is_active);
-    if work != Work::Unlock && ids.iter().any(is_active) {
+    if ids.iter().any(is_active) {
         let text = i18n::text("password.close_first", cx);
         toast::show(ToastKind::Info, text, None, window, cx);
         return;
@@ -67,6 +67,17 @@ pub fn lock_all(cx: &mut App) {
             toast::show(ToastKind::Info, text, None, window, cx);
         }
     });
+}
+
+/// Asks for the password of those that are locked: of some of the chosen ones it may be known, or
+/// they have none.
+fn unlock(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
+    let lists = entries::lists(cx);
+    let is_locked = |id: &ProfileId| lists.profile(*id).is_some_and(ProfileCard::is_locked);
+    let locked: Vec<ProfileId> = ids.into_iter().filter(is_locked).collect();
+    if !locked.is_empty() {
+        unlock_and_launch(locked, Vec::new(), window, cx);
+    }
 }
 
 /// Asks for the password of the `locked` ones and opens all of `launch` after that.

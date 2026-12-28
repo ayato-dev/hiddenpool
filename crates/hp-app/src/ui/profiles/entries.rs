@@ -358,17 +358,22 @@ impl<'a> ProfileMenu<'a> {
     }
 
     fn locked(&self) -> Vec<MenuEntry> {
-        vec![
+        // A name is written in the window of a profile, and that is about one of them.
+        let rename = || self.work("profiles.rename", Icon::Pencil, Work::Rename);
+        let mut entries = vec![
             self.work("profiles.launch", Icon::Play, Work::Press(Press::Open)),
             self.password("password.enter", Icon::LockOpen, password::Work::Unlock),
             MenuEntry::separator(),
-            self.work("profiles.rename", Icon::Pencil, Work::Rename),
+        ];
+        entries.extend((self.cards.len() == 1).then(rename));
+        entries.extend([
             self.group(),
             self.export(),
             self.copy_id(),
             MenuEntry::separator(),
             self.trash(),
-        ]
+        ]);
+        entries
     }
 
     fn in_window(&self) -> Vec<MenuEntry> {

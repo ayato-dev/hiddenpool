@@ -123,6 +123,22 @@ fn whoever_presses_encrypt_on_a_locked_profile_is_asked_for_its_password(cx: &mu
     assert!(!page.has_dialog() && !page.card(id).is_locked());
 }
 
+/// The menu is about all that are chosen, and some of them may have no password.
+#[gpui_kit::test]
+fn a_password_opens_the_locked_ones_among_the_chosen(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let locked = page.sealed("Shop");
+    let others = page.create("Ads", 2);
+    page.ask(ProfileLock::default());
+    let ids = others.iter().map(|card| card.id).chain([locked]).collect();
+    page.window
+        .update(|window, cx| password::run(Work::Unlock, ids, window, cx));
+    page.settle();
+    page.write(PASSWORD);
+    page.press("enter");
+    assert!(!page.has_dialog() && !page.card(locked).is_locked());
+}
+
 #[gpui_kit::test]
 fn a_password_is_taken_away_only_by_whoever_knows_it(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);

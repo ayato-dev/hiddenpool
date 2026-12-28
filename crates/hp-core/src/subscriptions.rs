@@ -197,7 +197,10 @@ async fn understood(page: Page) -> Result<Answer, FetchProblem> {
 fn is_due(card: &SubscriptionCard, now: i64) -> bool {
     let usual = i64::from(card.refresh_hours) * HOUR_MS;
     let (last, pause) = match (card.problem, card.tried_at) {
-        (Some(_), Some(tried)) => (tried, usual.min(AFTER_FAILURE_MS)),
+        // Whatever is wrong with an answer that was read is no better in an hour.
+        (Some(_), Some(tried)) if card.fetched_at != Some(tried) => {
+            (tried, usual.min(AFTER_FAILURE_MS))
+        }
         _ => (card.fetched_at.unwrap_or(0), usual),
     };
     // A clock that has gone back must not stop it for ever.
@@ -205,10 +208,12 @@ fn is_due(card: &SubscriptionCard, now: i64) -> bool {
 }
 
 fn fetched(answer: Answer, hours: u32) -> Fetched {
+    let count = answer.unsupported;
     Fetched {
         refresh_hours: answer.refresh_hours.unwrap_or(hours),
         usage: answer.usage,
         servers: answer.servers,
+        problem: (count > 0).then_some(FetchProblem::Unsupported { count }),
     }
 }
 
@@ -240,5 +245,12 @@ mod tests {
         let failed = card(Some(0), Some(day), Some(FetchProblem::Network));
         assert!(!is_due(&failed, day + HOUR_MS / 2));
         assert!(is_due(&failed, day + HOUR_MS));
+        let read = card(
+            Some(day),
+            Some(day),
+            Some(FetchProblem::Unsupported { count: 1 }),
+        );
+        assert!(!is_due(&read, day + 11 * HOUR_MS));
+        assert!(is_due(&read, day + 12 * HOUR_MS));
     }
 }

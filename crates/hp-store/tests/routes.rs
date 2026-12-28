@@ -384,6 +384,7 @@ fn fetched(lines: &[&str]) -> Fetched {
         refresh_hours: 6,
         usage: Usage::default(),
         servers: servers.collect(),
+        problem: None,
     }
 }
 

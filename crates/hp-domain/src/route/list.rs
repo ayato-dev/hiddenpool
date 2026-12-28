@@ -105,6 +105,15 @@ pub enum LineProblem {
     },
 }
 
+impl LineProblem {
+    /// Whether there is a server in the line, and this version cannot use it. The rest may be any
+    /// text at all.
+    #[must_use]
+    pub fn is_about_a_server(&self) -> bool {
+        !matches!(self, Self::Form | Self::Host { .. } | Self::Port { .. })
+    }
+}
+
 impl From<ServerProblem> for LineProblem {
     fn from(reason: ServerProblem) -> Self {
         Self::Server { reason }

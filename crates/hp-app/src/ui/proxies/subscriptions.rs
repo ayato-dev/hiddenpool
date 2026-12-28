@@ -148,6 +148,10 @@ fn lines(card: &SubscriptionCard, cx: &App) -> Vec<SharedString> {
 
 fn problem(problem: FetchProblem, cx: &App) -> SharedString {
     let key = match problem {
+        FetchProblem::Unsupported { count } => {
+            let count = usize::try_from(count).unwrap_or(usize::MAX);
+            return i18n::text_counted("proxies.subs.unsupported", count, cx);
+        }
         FetchProblem::Address => "refusals.subscription_address",
         FetchProblem::AddressLost => "refusals.subscription_address_lost",
         FetchProblem::Network => "refusals.subscription_network",

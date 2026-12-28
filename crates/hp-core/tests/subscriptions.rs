@@ -155,6 +155,15 @@ async fn a_subscription_brings_its_servers_and_keeps_them_fresh() {
     let card = refreshed(&core, &added["id"]).await;
     assert_eq!((&card["problem"], &card["gone"]), (&Value::Null, &json!(1)));
 
+    // What came is taken, and nobody has to guess where the rest is.
+    let unknown = FIRST.replace("trojan://b", "tuic://b:c");
+    provider.says("200 OK", &unknown);
+    let card = refreshed(&core, &added["id"]).await;
+    let wanted = json!({ "problem": "unsupported", "count": 1 });
+    assert_eq!((&card["problem"], &card["gone"]), (&wanted, &json!(2)));
+    assert_eq!(card["fetched_at"], card["tried_at"]);
+    assert_eq!(servers(&core).await[0], "A, old.example");
+
     // What a person has changed belongs to the person, and so does what is in use.
     let gone = json!({ "subscription_id": added["id"] });
     ask(&core, "subscription_delete", gone).await;
@@ -213,8 +222,10 @@ async fn a_new_start_goes_by_the_new_settings_of_a_server() {
 async fn a_subscription_that_gives_nothing_is_not_saved() {
     let core = test_core().await;
     let provider = Provider::new("<html>403</html>").await;
+    let unknown = Provider::new("tuic://a:b@h.example:443#A").await;
     for (url, reason) in [
         (provider.url.as_str(), "subscription_nothing"),
+        (unknown.url.as_str(), "subscription_unsupported"),
         ("https://proxy.example.com:443", "subscription_address"),
         ("http://127.0.0.1:1/sub", "subscription_network"),
     ] {

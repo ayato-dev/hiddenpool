@@ -28,4 +28,4 @@ pub use error::PlatformError;
 #[cfg(target_os = "macos")]
 pub use sys::macos::{desktop, dumps, event_loop, msgbox};
 #[cfg(windows)]
-pub use sys::windows::{desktop, dumps, msgbox};
+pub use sys::windows::{desktop, dumps, msgbox, taskbar};

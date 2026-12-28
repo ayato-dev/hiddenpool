@@ -15,6 +15,8 @@ pub use crate::sys::system::fake_window::show_until_closed;
 pub use crate::sys::system::process::own_channel;
 
 const POLL: Duration = Duration::from_millis(20);
+#[cfg(windows)]
+pub use crate::sys::windows::fake_window::{Worn, worn_by};
 
 #[derive(Debug, Clone)]
 pub struct RunOutput {

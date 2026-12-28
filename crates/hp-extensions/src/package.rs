@@ -2,7 +2,7 @@
 //! folder of the library.
 
 use std::fs::File;
-use std::io::{Cursor, Read as _, Write as _};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use hp_domain::extension::{Description, Family, PackageProblem, compare_versions};
@@ -99,9 +99,9 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
             let key = key.unwrap_or_else(new);
             let id = ChromeId::of_key(&key).to_string();
             let description = manifest.describe(family, id)?;
-            let mut entries = entries.clone();
-            replace_manifest(&mut entries, manifest.with_key(&key));
-            archive::write_all(&entries, &into.join(UNPACKED)).map_err(disk)?;
+            let files = into.join(UNPACKED);
+            archive::write_all(&entries, &files).map_err(disk)?;
+            std::fs::write(files.join(manifest::NAME), manifest.with_key(&key)).map_err(disk)?;
             description
         }
         Family::Firefox => {
@@ -113,15 +113,13 @@ pub fn prepare(files: &Files, asked: &Asked, into: &Path) -> Result<Prepared, Pa
             let description = manifest.describe(family, id.clone())?;
             // Firefox may find other files in an archive than are found here. So it gets those that
             // were looked at, unless the store has looked too: then the signature can stay.
-            let package = if asked.is_vouched_for {
-                bytes.to_vec()
+            let package = into.join(XPI);
+            let written = if asked.is_vouched_for {
+                std::fs::write(package, bytes)
             } else {
-                let mut entries = entries.clone();
-                entries.retain(|entry| !entry.path.starts_with(SIGNATURES));
-                replace_manifest(&mut entries, manifest.with_gecko_id(&id));
-                pack(&entries).map_err(disk)?
+                pack(&entries, &manifest.with_gecko_id(&id), &package)
             };
-            std::fs::write(into.join(XPI), package).map_err(disk)?;
+            written.map_err(disk)?;
             description
         }
     };
@@ -171,22 +169,20 @@ pub fn is_picture(file: &Path) -> bool {
     read.is_ok() && kind_of(&start).is_some()
 }
 
-fn replace_manifest(entries: &mut [Entry], manifest: Vec<u8>) {
-    let old = entries
-        .iter_mut()
-        .find(|entry| entry.path == manifest::NAME);
-    if let Some(old) = old {
-        old.content = manifest;
-    }
-}
-
-fn pack(entries: &[Entry]) -> std::io::Result<Vec<u8>> {
-    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
-    for entry in entries {
+/// Packs the files with another `manifest` and without the signatures, which would not fit it.
+fn pack(entries: &[Entry], manifest: &[u8], into: &Path) -> std::io::Result<()> {
+    let mut archive = ZipWriter::new(File::create(into)?);
+    let kept = |entry: &&Entry| !entry.path.starts_with(SIGNATURES);
+    for entry in entries.iter().filter(kept) {
         archive.start_file(entry.path.as_str(), SimpleFileOptions::default())?;
-        archive.write_all(&entry.content)?;
+        archive.write_all(if entry.path == manifest::NAME {
+            manifest
+        } else {
+            &entry.content
+        })?;
     }
-    Ok(archive.finish()?.into_inner())
+    archive.finish()?;
+    Ok(())
 }
 
 /// `{UUID}` or `name@example.com`, as Firefox wants it. It becomes the name of a file.

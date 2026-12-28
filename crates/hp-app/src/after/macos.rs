@@ -22,17 +22,15 @@ pub fn replace(from: &Path, exe: &Path, data: &Path) -> io::Result<()> {
     }
     remove_folder(&new)?;
     remove_folder(&old)?;
-    let put = copy(from, &new)
-        .and_then(|()| flush(&new))
-        .and_then(|()| {
-            let _alone = alone(data)?;
-            fs::rename(&own, &old)?;
-            fs::rename(&new, &own).inspect_err(|_| {
-                if let Err(error) = fs::rename(&old, &own) {
-                    tracing::error!(%error, "the program does not come back to its place");
-                }
-            })
-        });
+    let put = copy(from, &new).and_then(|()| flush(&new)).and_then(|()| {
+        let _alone = alone(data)?;
+        fs::rename(&own, &old)?;
+        fs::rename(&new, &own).inspect_err(|_| {
+            if let Err(error) = fs::rename(&old, &own) {
+                tracing::error!(%error, "the program does not come back to its place");
+            }
+        })
+    });
     // What runs from there goes on to its end without the files.
     let _ = remove_folder(if put.is_ok() { &old } else { &new });
     put

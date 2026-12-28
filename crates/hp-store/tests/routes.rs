@@ -10,7 +10,7 @@ use hp_domain::profile::RouteName;
 use hp_domain::route::tor::{Bridges, Tor, TorProblem};
 use hp_domain::route::{
     CheckReport, DatagramCheck, Exit, FullWay, Line, Listed, Password, PasswordState, Protocol,
-    ProxyProblem, Way, WayProblem, parse_line,
+    ProxyProblem, Way, WayProblem, parse_conf, parse_line,
 };
 use hp_domain::settings::Settings;
 use hp_domain::subscription::Usage;
@@ -77,7 +77,7 @@ async fn a_password_is_kept_encrypted_and_comes_back() {
     let lines = ["socks5://alice:s3cret-word@1.1.1.1:1080#DE", "2.2.2.2:80"];
     let routes = setup.store.routes();
     let added = routes
-        .add(lines.map(new).into(), Some(key.clone()), true)
+        .add(lines.map(new).into(), Some(key.clone()))
         .await
         .unwrap();
     let states = [added[0].password, added[1].password];
@@ -138,7 +138,7 @@ async fn an_older_copy_does_not_cost_the_passwords_of_a_newer_one() {
     store.back_up(dir.path(), CopyKind::Daily).await.unwrap();
     let key = vault.key().await.unwrap();
     let line = vec![new("a:s3cret-word@198.51.100.1:80")];
-    let added = store.routes().add(line, Some(key), true).await.unwrap();
+    let added = store.routes().add(line, Some(key)).await.unwrap();
     let mut setup = Setup {
         dir,
         store,
@@ -178,7 +178,7 @@ async fn without_the_key_the_passwords_are_asked_for_again() {
     let key = vault.key().await.unwrap();
     let added = store
         .routes()
-        .add(vec![new("a:b@1.1.1.1:80")], Some(key), true)
+        .add(vec![new("a:b@1.1.1.1:80")], Some(key))
         .await
         .unwrap();
     store.close().await.unwrap();
@@ -236,7 +236,7 @@ async fn a_locked_keychain_is_no_lost_key() {
     } = setup().await;
     let key = vault.key().await.unwrap();
     let route = vec![new("a:b@1.1.1.1:80")];
-    let added = store.routes().add(route, Some(key), true).await.unwrap();
+    let added = store.routes().add(route, Some(key)).await.unwrap();
     store.close().await.unwrap();
 
     keychain.is_locked.store(true, Ordering::Relaxed);
@@ -261,18 +261,19 @@ async fn names_are_unique_and_numbered_only_in_lists() {
     let setup = setup().await;
     let routes = setup.store.routes();
     let line = || new("http://1.1.1.1:80#DE");
-    routes.add(vec![line()], None, true).await.unwrap();
-    let refused = routes
-        .add(vec![new("http://2.2.2.2:80#de")], None, true)
-        .await;
+    routes.add(vec![line()], None).await.unwrap();
+    let refused = routes.add(vec![new("http://2.2.2.2:80#de")], None).await;
     assert!(matches!(refused, Err(StoreError::NameTaken(_))));
     let listed = vec![line(), line(), new("1.1.1.1:80"), new("1.1.1.1:80")];
-    let added = routes.add(listed, None, false).await.unwrap();
-    let names: Vec<_> = added.iter().map(|card| card.name.as_str()).collect();
+    let added = routes.import(listed, Vec::new(), None).await.unwrap();
+    let mut names = Vec::new();
+    for id in added {
+        names.push(routes.get(id).await.unwrap().name.to_string());
+    }
     assert_eq!(names, ["DE 2", "DE 3", "1.1.1.1:80", "1.1.1.1:80 2"]);
     // The built-in one is called Direct only in the database.
     routes
-        .add(vec![new("http://3.3.3.3:80#Direct")], None, true)
+        .add(vec![new("http://3.3.3.3:80#Direct")], None)
         .await
         .unwrap();
 }
@@ -283,10 +284,7 @@ async fn a_saved_proxy_is_found_by_everything_but_its_protocol() {
     let key = setup.vault.key().await.unwrap();
     let routes = setup.store.routes();
     let saved = ["socks5://a:b@1.1.1.1:80", "http://2.2.2.2:80"].map(new);
-    let added = routes
-        .add(saved.into(), Some(key.clone()), true)
-        .await
-        .unwrap();
+    let added = routes.add(saved.into(), Some(key.clone())).await.unwrap();
     let asked = [
         "1.1.1.1:80:a:b",
         "1.1.1.1:80:a:c",
@@ -311,14 +309,14 @@ async fn a_chain_holds_its_proxies() {
     ]
     .map(new);
     let ids: Vec<_> = routes
-        .add(proxies.into(), None, true)
+        .add(proxies.into(), None)
         .await
         .unwrap()
         .iter()
         .map(|card| card.id)
         .collect();
     let made = routes
-        .add(vec![chain("Two", &[ids[1], ids[0]])], None, true)
+        .add(vec![chain("Two", &[ids[1], ids[0]])], None)
         .await
         .unwrap();
     assert_eq!(
@@ -340,7 +338,7 @@ async fn a_chain_holds_its_proxies() {
             .chain([RouteId::new(), RouteId::new(), RouteId::new()])
             .collect(),
     ] {
-        let refused = routes.add(vec![chain("Bad", &bad)], None, true).await;
+        let refused = routes.add(vec![chain("Bad", &bad)], None).await;
         assert!(matches!(refused, Err(StoreError::BadChain)), "{refused:?}");
     }
     let turned = RouteEdit {
@@ -384,6 +382,7 @@ fn fetched(lines: &[&str]) -> Fetched {
         refresh_hours: 6,
         usage: Usage::default(),
         servers: servers.collect(),
+        problem: None,
     }
 }
 
@@ -413,7 +412,7 @@ async fn whatever_goes_through_a_server_keeps_it() {
         card.unwrap().id
     };
     let pair = chain("Pair", &[id("First"), id("Second")]);
-    routes.add(vec![pair], None, true).await.unwrap();
+    routes.add(vec![pair], None).await.unwrap();
     let program = Settings {
         network_app_route: Some(id("Program")),
         ..Settings::default()
@@ -445,6 +444,68 @@ async fn a_refresh_tells_which_servers_have_other_settings() {
     assert_eq!(changed.len(), 1);
     let changed = setup.store.routes().get(changed[0]).await.unwrap();
     assert_eq!(changed.name.as_str(), "2.2.2.2:80");
+}
+
+/// The file of a VPN with these name servers. Its keys and its server are always the same.
+fn vpn(dns: &str) -> Listed {
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    let conf = parse_conf(&format!(
+        "[Interface]\nPrivateKey = {KEY}\nAddress = 10.0.0.2/32\nDNS = {dns}\n[Peer]\n\
+         PublicKey = {KEY}\nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0\n"
+    ));
+    let conf = conf.unwrap();
+    Listed {
+        name: None,
+        way: Way::Tunnel(conf.tunnel),
+        password: conf.keys,
+    }
+}
+
+#[tokio::test]
+async fn a_file_a_person_has_given_outlives_the_next_answer_of_the_subscription() {
+    let setup = setup().await;
+    let provider = subscribe(&setup, &[]).await;
+    let key = setup.vault.key().await.unwrap();
+    let (routes, subscriptions) = (setup.store.routes(), setup.store.subscriptions());
+    let answer = || Fetched {
+        servers: vec![vpn("10.0.0.1")],
+        ..fetched(&[])
+    };
+    let refresh = async || {
+        let renewed = subscriptions.refresh(provider, answer(), key.clone()).await;
+        let mut cards = routes.list().await.unwrap();
+        cards.retain(|card| !card.is_built_in());
+        (renewed.unwrap().len(), cards)
+    };
+    let (_, first) = refresh().await;
+    let theirs = vpn("10.0.0.9");
+    let known = vec![(first[0].id, theirs.clone())];
+    let done = routes.import(Vec::new(), known, Some(key.clone())).await;
+    assert_eq!(done.unwrap(), []);
+    let (renewed, now) = refresh().await;
+    assert_eq!((renewed, now.len()), (0, 1), "one key is for one way");
+    assert_eq!((now[0].id, &now[0].way), (first[0].id, &theirs.way));
+    assert_eq!(now[0].subscription, None);
+}
+
+#[tokio::test]
+async fn an_import_is_done_whole_or_not_at_all() {
+    let setup = setup().await;
+    let (routes, key) = (setup.store.routes(), Some(setup.vault.key().await.unwrap()));
+    let Listed { way, password, .. } = vpn("10.0.0.1");
+    let saved = NewRoute {
+        name: None,
+        way,
+        password,
+    };
+    let id = routes.add(vec![saved], key.clone()).await.unwrap()[0].id;
+    let known = vec![(id, vpn("10.0.0.9")), (RouteId::new(), vpn("10.0.0.9"))];
+    let refused = routes.import(vec![new("1.1.1.1:80")], known, key).await;
+    assert!(matches!(refused, Err(StoreError::RouteNotFound(_))));
+    let mut cards = routes.list().await.unwrap();
+    cards.retain(|card| !card.is_built_in());
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].way, vpn("10.0.0.1").way);
 }
 
 /// Somebody only wants to hear less of it: it is the same proxy with the same past.
@@ -529,7 +590,7 @@ async fn a_change_keeps_what_is_not_named() {
     let key = setup.vault.key().await.unwrap();
     let routes = setup.store.routes();
     let added = routes
-        .add(vec![new("a:b@1.1.1.1:80")], Some(key.clone()), true)
+        .add(vec![new("a:b@1.1.1.1:80")], Some(key.clone()))
         .await
         .unwrap();
     let id = added[0].id;
@@ -597,9 +658,9 @@ async fn a_way_is_looked_at_whoever_writes_it() {
         way,
         password: Password::default(),
     };
-    let refused = routes.add(vec![route(tor(TWO_LINES))], None, true).await;
+    let refused = routes.add(vec![route(tor(TWO_LINES))], None).await;
     assert_eq!(tor_problem(&refused), Some(TorProblem::Country));
-    let added = routes.add(vec![route(tor("DE"))], None, true).await;
+    let added = routes.add(vec![route(tor("DE"))], None).await;
     let id = added.unwrap()[0].id;
     let edit = RouteEdit {
         way: Some(tor(TWO_LINES)),
@@ -621,7 +682,7 @@ async fn an_odd_way_of_the_past_is_seen_and_not_used() {
         way: tor("DE"),
         password: Password::default(),
     };
-    let id = routes.add(vec![route], None, true).await.unwrap()[0].id;
+    let id = routes.add(vec![route], None).await.unwrap()[0].id;
     let good = routes.full_way(id, None).await;
     assert!(matches!(good, Ok(FullWay::Tor(..))));
     let conn = rusqlite::Connection::open(setup.dir.path().join("hiddenpool.db")).unwrap();
@@ -648,7 +709,7 @@ async fn a_check_nobody_can_read_is_no_check() {
     let setup = setup().await;
     let routes = setup.store.routes();
     let line = vec![new("http://1.1.1.1:80")];
-    let id = routes.add(line, None, true).await.unwrap()[0].id;
+    let id = routes.add(line, None).await.unwrap()[0].id;
     let doubled = r#"{"checked_at":1,"exit":"known","ip":"198.51.100.21",
         "datagrams":"other_address","ip":"198.51.100.21"}"#;
     let conn = rusqlite::Connection::open(setup.dir.path().join("hiddenpool.db")).unwrap();
@@ -694,7 +755,7 @@ async fn a_secret_does_not_go_over_to_another_kind_of_way() {
         password: server.password,
     };
     let proxy = new("a:b@1.1.1.1:80");
-    let added = routes.add(vec![server, proxy], Some(key.clone()), true);
+    let added = routes.add(vec![server, proxy], Some(key.clone()));
     let [server, proxy] = &added.await.unwrap()[..] else {
         return assert_eq!(link, "two ways");
     };

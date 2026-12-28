@@ -95,8 +95,12 @@ impl From<reqwest::Error> for Failure {
 }
 
 impl From<NoLine> for Failure {
-    fn from(NoLine(cause): NoLine) -> Self {
-        Self::Proxy(cause)
+    fn from(NoLine { cause, is_proxied }: NoLine) -> Self {
+        if is_proxied {
+            Self::Proxy(cause)
+        } else {
+            Self::Network(cause)
+        }
     }
 }
 

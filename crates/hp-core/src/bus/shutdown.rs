@@ -8,7 +8,7 @@ use hp_domain::command::registry::CommandName;
 use hp_domain::command::{Caller, CommandBus, Envelope, OperationOutcome, OperationRef, Reply};
 use hp_domain::error::CommandError;
 use hp_domain::event::{OperationProgress, ProgressDetail, StepKind};
-use hp_domain::id::{OperationId, RequestId};
+use hp_domain::id::{OperationId, ProfileId, RequestId};
 use hp_domain::update::NeededBy;
 use hp_platform::sync::lock;
 use serde_json::json;

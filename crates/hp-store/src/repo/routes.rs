@@ -133,6 +133,23 @@ fn mark(way: &Way, password: &str, key: Option<&VaultKey>) -> Option<String> {
     key.map(|key| key.mark(&format!("{known}\n{password}")))
 }
 
+/// The saved route to the same server with the same secret.
+pub(super) fn same(
+    conn: &Connection,
+    way: &Way,
+    password: &str,
+    key: Option<&VaultKey>,
+) -> Result<Option<RouteId>, StoreError> {
+    let Some(mark) = mark(way, password, key) else {
+        return Ok(None);
+    };
+    let mut statement = conn.prepare_cached("SELECT id FROM route WHERE mark = ?1 LIMIT 1")?;
+    let id = statement.query_row([mark], |row| row.get::<_, String>(0));
+    id.optional()?
+        .map(|id| id.parse().map_err(bad_row))
+        .transpose()
+}
+
 /// Every way is looked at before it is written, wherever it comes from. `password`: `None` when
 /// there is one, but it has stayed behind.
 fn check_way(
@@ -337,23 +354,40 @@ impl RoutesRepo {
             .await
     }
 
-    /// Adds all of them or none. `key` is needed for passwords only. Names that are taken get
-    /// a number, except for the names a person has typed: `exact`.
+    /// Adds all of them or none, under the names a person has typed. `key` is needed for
+    /// passwords only.
     pub async fn add(
         &self,
         routes: Vec<NewRoute>,
         key: Option<Arc<VaultKey>>,
-        exact: bool,
     ) -> Result<Vec<RouteCard>, StoreError> {
         let now = self.store.now_ms();
         self.store
             .write_bulk(move |conn| {
-                let ids = insert(conn, routes, key.as_deref(), exact, now)?;
-                let added: Vec<_> = ids
-                    .iter()
-                    .map(|id| get(conn, *id))
-                    .collect::<Result<_, _>>()?;
-                Ok(added)
+                let ids = insert(conn, routes, key.as_deref(), true, now)?;
+                ids.into_iter().map(|id| get(conn, id)).collect()
+            })
+            .await
+    }
+
+    /// Takes in what a list or a file has brought, all of it or nothing: `new` routes, whose names
+    /// get a number when they are taken, and other settings for the `known` ones. Answers with
+    /// the new ones.
+    pub async fn import(
+        &self,
+        new: Vec<NewRoute>,
+        known: Vec<(RouteId, Listed)>,
+        key: Option<Arc<VaultKey>>,
+    ) -> Result<Vec<RouteId>, StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write_bulk(move |conn| {
+                for (id, listed) in &known {
+                    let key = key.as_deref().ok_or(StoreError::VaultKeyMissing)?;
+                    replace(conn, *id, listed, key, now)?;
+                    leave_subscription(conn, *id)?;
+                }
+                insert(conn, new, key.as_deref(), false, now)
             })
             .await
     }
@@ -425,11 +459,7 @@ impl RoutesRepo {
                 write_row(conn, &row, now)?;
                 if new.is_some() || is_another {
                     forget_checks(conn, id)?;
-                    // What a person has changed is not for the subscription to change back.
-                    conn.execute(
-                        "UPDATE route SET subscription_id = NULL, is_gone = 0 WHERE id = ?1",
-                        [&text],
-                    )?;
+                    leave_subscription(conn, id)?;
                 }
                 get(conn, id)
             })
@@ -624,17 +654,10 @@ impl RoutesRepo {
     ) -> Result<HashMap<usize, RouteId>, StoreError> {
         self.store
             .read(move |conn| {
-                let sql = "SELECT id FROM route WHERE mark = ?1 LIMIT 1";
-                let mut statement = conn.prepare_cached(sql)?;
                 let mut known = HashMap::new();
                 for (index, (way, password)) in ways.iter().enumerate() {
-                    let Some(mark) = mark(way, password.expose(), key.as_deref()) else {
-                        continue;
-                    };
-                    let id = statement.query_row([mark], |row| row.get::<_, String>(0));
-                    if let Some(id) = id.optional()? {
-                        known.insert(index, id.parse().map_err(bad_row)?);
-                    }
+                    let id = same(conn, way, password.expose(), key.as_deref())?;
+                    known.extend(id.map(|id| (index, id)));
                 }
                 Ok(known)
             })
@@ -642,7 +665,7 @@ impl RoutesRepo {
     }
 }
 
-/// See [`RoutesRepo::add`].
+/// Adds all of them. `exact`: a person has typed the names, and none of them may be taken.
 pub(super) fn insert(
     conn: &Connection,
     routes: Vec<NewRoute>,
@@ -726,21 +749,16 @@ pub(super) fn find(
         return Ok(Some(packed.id));
     }
     let is_lost = packed.has_password && packed.password.is_empty();
-    let found = if is_lost {
-        // Its password has stayed behind: whatever has the same settings will do.
-        let (kind, params) = columns(&packed.way)?;
-        conn.prepare_cached("SELECT id FROM route WHERE kind = ?1 AND params = ?2 LIMIT 1")?
-            .query_row((kind, params), |row| row.get::<_, String>(0))
-            .optional()?
-            .filter(|_| kind != "chain")
-    } else {
-        let Some(mark) = mark(&packed.way, packed.password.expose(), key) else {
-            return Ok(None);
-        };
-        conn.prepare_cached("SELECT id FROM route WHERE mark = ?1 LIMIT 1")?
-            .query_row([mark], |row| row.get::<_, String>(0))
-            .optional()?
-    };
+    if !is_lost {
+        return same(conn, &packed.way, packed.password.expose(), key);
+    }
+    // Its password has stayed behind: whatever has the same settings will do.
+    let (kind, params) = columns(&packed.way)?;
+    let found = conn
+        .prepare_cached("SELECT id FROM route WHERE kind = ?1 AND params = ?2 LIMIT 1")?
+        .query_row((kind, params), |row| row.get::<_, String>(0))
+        .optional()?
+        .filter(|_| kind != "chain");
     found.map(|id| id.parse().map_err(bad_row)).transpose()
 }
 
@@ -881,6 +899,13 @@ pub(super) fn replace(
     write_row(conn, &row, now)?;
     forget_checks(conn, id)?;
     Ok(true)
+}
+
+/// What a person has changed is not for the subscription to change back.
+fn leave_subscription(conn: &Connection, id: RouteId) -> Result<(), StoreError> {
+    let sql = "UPDATE route SET subscription_id = NULL, is_gone = 0 WHERE id = ?1";
+    conn.prepare_cached(sql)?.execute([id.to_string()])?;
+    Ok(())
 }
 
 /// The checks of a route, and of the chains it is a part of, tell nothing any more.

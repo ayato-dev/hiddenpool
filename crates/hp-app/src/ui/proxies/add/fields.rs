@@ -13,8 +13,8 @@ use hp_domain::RouteId;
 use hp_domain::command::routes::RouteCreate;
 use hp_domain::profile::RouteName;
 use hp_domain::route::tor::Bridges;
+use hp_domain::route::xray::ServerProblem;
 use hp_domain::route::{LineProblem, is_conf};
-use hp_domain::subscription::address_of;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormGroup, FormRow, TextArea, TextField};
@@ -248,27 +248,30 @@ impl Fields {
         cx.notify();
     }
 
-    /// Takes a pasted text. `false`: it is nothing but the value of one field.
-    fn take_paste(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(draft) = self.written(cx).with_pasted(text) {
-            self.fill(draft, window, cx);
-            return true;
+    /// Takes a pasted text. A refused one may still be the value of one field.
+    fn take_paste(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), LineProblem> {
+        match self.written(cx).with_pasted(text)? {
+            Some(draft) => self.fill(draft, window, cx),
+            None => cx.emit(Filled::Other(text.to_owned())),
         }
-        let lines = text.lines().filter(|line| !line.trim().is_empty());
-        let is_other = lines.count() > 1 || address_of(text).is_some();
-        if is_other {
-            cx.emit(Filled::Other(text.to_owned()));
-        }
-        is_other
+        Ok(())
     }
 
     /// Takes a text that is meant to be everything at once.
     pub fn take_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.take_paste(text, window, cx) {
-            let problem = words::line_problem(&LineProblem::Form, cx);
-            self.problem = Some((Slot::Host, problem));
-            cx.notify();
+        if let Err(problem) = self.take_paste(text, window, cx) {
+            self.refuse(&problem, cx);
         }
+    }
+
+    fn refuse(&mut self, problem: &LineProblem, cx: &mut Context<Self>) {
+        self.problem = Some((Slot::Host, words::line_problem(problem, cx)));
+        cx.notify();
     }
 
     fn choose_file(window: &mut Window, cx: &mut Context<Self>) {
@@ -296,13 +299,13 @@ impl Fields {
         let name = file.file_stem().unwrap_or_default().to_string_lossy();
         match text {
             Some(text) if is_conf(&text) => match self.draft.with_pasted(&text) {
-                Some(mut draft) => {
+                Ok(Some(mut draft)) => {
                     draft.texts.insert(Slot::Name, name.into_owned());
                     self.fill(draft, window, cx);
                 }
                 // It leads to several servers, or something is wrong with it. Either is told
                 // of beside the list.
-                None => cx.emit(Filled::Other(text)),
+                _ => cx.emit(Filled::Other(text)),
             },
             Some(text) => self.take_text(&text, window, cx),
             None => {
@@ -329,6 +332,7 @@ impl Fields {
             Reason::Bridge => return i18n::text("refusals.tor_bridge", cx),
             Reason::Proxy(problem) => return words::proxy_problem(*problem, cx),
             Reason::File(problem) => return words::file_problem(problem, cx),
+            Reason::Open => return words::server_problem(ServerProblem::Open, cx),
             Reason::Settings => "settings",
         };
         i18n::text(&format!("proxies.refused.{key}"), cx)
@@ -489,7 +493,15 @@ impl Fields {
             // People paste the whole line here, and it is clear what they mean by that.
             let this = cx.entity();
             field = field.on_paste(move |text, window, cx| {
-                this.update(cx, |this, cx| this.take_paste(text, window, cx))
+                this.update(cx, |this, cx| {
+                    match this.take_paste(text, window, cx) {
+                        Err(problem) if problem.is_about_a_server() => this.refuse(&problem, cx),
+                        // It may be the address alone.
+                        Err(_) => return false,
+                        Ok(()) => {}
+                    }
+                    true
+                })
             });
         }
         Some(FormRow::new(name, field).problem(problem))

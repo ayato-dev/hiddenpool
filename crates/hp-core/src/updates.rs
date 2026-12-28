@@ -27,6 +27,7 @@ use tokio::sync::broadcast;
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
+use crate::again::again;
 use crate::app_env::AppEnv;
 use crate::error::CoreError;
 use crate::settings::SettingsService;
@@ -249,18 +250,15 @@ impl UpdatesService {
         }
         // What this version has come from. An installer that still runs goes at the next start.
         drop_versions(&self.folder());
-        let this = self.clone();
-        tokio::spawn(async move {
-            let mut pause = FIRST_LOOK_IN;
-            loop {
-                sleep(pause).await;
-                pause = LOOK_EVERY;
+        let (this, clock) = (self.clone(), Arc::clone(&self.0.parts.clock));
+        let look = move || {
+            let this = this.clone();
+            async move {
                 let settings = this.0.parts.settings.view().await.db;
-                if settings.updates_auto_check {
-                    this.look(&settings, false).await;
-                }
+                settings.updates_auto_check && this.look(&settings, false).await
             }
-        });
+        };
+        tokio::spawn(again(clock, FIRST_LOOK_IN, LOOK_EVERY, look));
     }
 
     /// The person asks, so a version they have skipped is told about as well.
@@ -270,9 +268,10 @@ impl UpdatesService {
         self.state()
     }
 
-    async fn look(&self, settings: &Settings, is_asked: bool) {
+    /// Answers whether there is anything to tell.
+    async fn look(&self, settings: &Settings, is_asked: bool) -> bool {
         let Some(mut look) = Look::begin(self) else {
-            return;
+            return false;
         };
         look.after = match self.find().await {
             Ok(Some(found)) => {
@@ -287,13 +286,14 @@ impl UpdatesService {
                 }
             }
             Ok(None) => self.fresh(),
-            // Nobody has asked, and tomorrow is another day.
-            Err(UpdateProblem::Network | UpdateProblem::Proxy) if !is_asked => return,
+            // Nobody has asked, and there will be other times.
+            Err(UpdateProblem::Network | UpdateProblem::Proxy) if !is_asked => return false,
             Err(problem) => UpdateState::Failed {
                 problem,
                 release: None,
             },
         };
+        true
     }
 
     fn fresh(&self) -> UpdateState {

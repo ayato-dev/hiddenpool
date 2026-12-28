@@ -245,6 +245,12 @@ impl List {
         })
     }
 
+    fn renewed_ones(&self) -> usize {
+        count(&self.lines, |result| {
+            matches!(result, LineResult::Renewed { .. })
+        })
+    }
+
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -253,7 +259,7 @@ impl List {
             self.subscribe(&url, window, cx);
             return;
         }
-        if self.new_ones() == 0 {
+        if self.new_ones() + self.renewed_ones() == 0 {
             return;
         }
         self.busy = true;
@@ -343,11 +349,12 @@ fn count(lines: &[ImportedLine], wanted: impl Fn(&LineResult) -> bool) -> usize 
 fn added(line: &ImportedLine) -> Option<RouteId> {
     match &line.result {
         LineResult::New { route_id, .. } => *route_id,
+        LineResult::Renewed { route_id, .. } => Some(*route_id),
         _ => None,
     }
 }
 
-/// What is not added of a list, and why. `true`: something is wrong with it.
+/// What is not simply added of a list, and why. `true`: something is wrong with it.
 fn left_out(lines: &[ImportedLine], cx: &App) -> Vec<(SharedString, bool)> {
     let mut told = Vec::new();
     let known = count(lines, |result| {
@@ -358,6 +365,11 @@ fn left_out(lines: &[ImportedLine], cx: &App) -> Vec<(SharedString, bool)> {
     });
     if known > 0 {
         let text = i18n::text_counted("proxies.already_here", known, cx);
+        told.push((text, false));
+    }
+    let renewed = count(lines, |result| matches!(result, LineResult::Renewed { .. }));
+    if renewed > 0 {
+        let text = i18n::text_counted("proxies.renewed", renewed, cx);
         told.push((text, false));
     }
     let file = lines.iter().find_map(|line| match &line.result {
@@ -410,17 +422,20 @@ impl Render for List {
         let this = cx.entity();
         let count = self.new_ones();
         let is_subscription = self.subscription.is_some();
+        let renews = self.renewed_ones() > 0;
         let press = if is_subscription {
             i18n::text("proxies.subs.add", cx)
-        } else if count == 0 {
-            i18n::text("proxies.add_none", cx)
-        } else {
+        } else if count > 0 {
             i18n::text_counted("proxies.add_many", count, cx)
-        };
-        let look = if count == 0 && !is_subscription {
-            ActionLook::Quiet
+        } else if renews {
+            i18n::text("proxies.renew", cx)
         } else {
+            i18n::text("proxies.add_none", cx)
+        };
+        let look = if count > 0 || renews || is_subscription {
             ActionLook::Main
+        } else {
+            ActionLook::Quiet
         };
         let question = self.question(cx);
         let choosing = cx.entity();
@@ -465,6 +480,11 @@ impl Render for List {
                             .stacked()
                             .problem(self.problem.clone()),
                     )
+                    // What has been understood of the text, before a long one pushes it out of
+                    // sight.
+                    .children(about)
+                    .children(question)
+                    .children(left_out)
                     .child(
                         div()
                             .flex()
@@ -472,13 +492,10 @@ impl Render for List {
                             .gap(metrics::GAP)
                             .child(files.wide()),
                     )
-                    .children(about)
                     .children(
                         (!is_subscription)
                             .then(|| FormRow::new(i18n::text("proxies.kind", cx), self.kinds(cx))),
-                    )
-                    .children(question)
-                    .children(left_out),
+                    ),
             )
             .child(card::foot(cx).child(add.wide().busy(self.busy)))
     }

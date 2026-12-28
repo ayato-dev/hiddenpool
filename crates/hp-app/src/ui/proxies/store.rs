@@ -304,6 +304,7 @@ impl ProxiesStore {
         let subscription = serde_json::json!({
             "id": SubscriptionId::new(), "name": "Быстрый VPN", "host": "sub.example.net",
             "refresh_hours": 24, "fetched_at": 1_797_930_000_000_i64, "routes": 24, "gone": 1,
+            "problem": { "problem": "unsupported", "count": 5 },
             "usage": { "used": 6_630_043_024_u64, "total": 107_374_182_400_u64,
                        "ends_at": 1_798_675_200_000_i64 }
         });

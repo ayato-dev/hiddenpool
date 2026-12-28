@@ -297,6 +297,7 @@ async fn a_server_an_unlocked_profile_goes_through_outlives_its_subscription() {
         refresh_hours: 6,
         usage: Usage::default(),
         servers: servers.collect(),
+        problem: None,
     };
     let (name, host) = (RouteName::new("Provider").unwrap(), "sub.example".into());
     let address = Password::new("https://sub.example/a".into());

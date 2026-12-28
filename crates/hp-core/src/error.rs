@@ -165,6 +165,7 @@ impl HasErrorCode for CoreError {
                 FetchProblem::Refused { .. } => "subscription_refused",
                 FetchProblem::TooLarge => "subscription_too_large",
                 FetchProblem::Nothing => "subscription_nothing",
+                FetchProblem::Unsupported { .. } => "subscription_unsupported",
             }),
             Self::Extension(problem) => Some(match problem {
                 PackageProblem::Unclear => "extension_unclear",

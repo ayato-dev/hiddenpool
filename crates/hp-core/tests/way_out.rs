@@ -120,7 +120,7 @@ async fn the_program_loads_through_the_chosen_proxy() {
     // Only the proxy knows this name.
     outside.names("places.test", library.address);
     let server = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;
-    let core = core_with_places("http://places.test").await;
+    let core = core_with_places("http://places.test", || None).await;
     let route = go_through(&core, &format!("socks5://alice:s3cret@{server}")).await;
     places(&core, "ready").await;
     assert!(
@@ -143,7 +143,7 @@ async fn the_program_loads_through_the_chosen_proxy() {
 #[tokio::test(flavor = "multi_thread")]
 async fn without_the_proxy_nothing_is_loaded() {
     let library = library().await;
-    let core = core_with_places(&format!("http://{}", library.address)).await;
+    let core = core_with_places(&format!("http://{}", library.address), || None).await;
     // Nobody listens on this port.
     let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = dead.local_addr().unwrap();
@@ -159,12 +159,53 @@ async fn without_the_proxy_nothing_is_loaded() {
     places(&core, "ready").await;
 }
 
+/// Clients name the proxy of the system in many forms, and profiles understand them all.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_program_goes_by_the_proxy_of_the_system_as_profiles_do() {
+    static SYSTEM: Mutex<Option<String>> = Mutex::new(None);
+    let library = library().await;
+    let outside = Outside::default();
+    outside.names("places.test", library.address);
+    let http = proxy(&outside, Kind::Http, "", "").await;
+    let socks = proxy(&outside, Kind::Socks5, "", "").await;
+    for (seen, system) in [
+        (1, format!("http={http};https={http}")),
+        (2, format!("socks={socks}")),
+    ] {
+        *SYSTEM.lock().unwrap() = Some(system);
+        let system = || SYSTEM.lock().unwrap().clone();
+        let core = core_with_places("http://places.test", system).await;
+        places(&core, "ready").await;
+        let asked = outside.asked();
+        let asked = asked.iter().filter(|name| name.contains("places.test"));
+        assert!(asked.count() >= seen);
+    }
+}
+
+/// Nobody has chosen this proxy in the program, so nobody is sent there to choose another one.
+/// What is near is reached past it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_proxy_of_the_system_is_no_fault_of_the_settings() {
+    static DEAD: Mutex<Option<String>> = Mutex::new(None);
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    *DEAD.lock().unwrap() = Some(free.local_addr().unwrap().to_string());
+    drop(free);
+    let dead = || DEAD.lock().unwrap().clone();
+    let core = core_with_places("http://places.test", dead).await;
+    let lost = places(&core, "failed").await;
+    assert_eq!(lost["problem"]["problem"], "network");
+
+    let library = library().await;
+    let core = core_with_places(&format!("http://{}", library.address), dead).await;
+    places(&core, "ready").await;
+}
+
 /// The very first proxy is checked while the base of places is still being loaded.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_place_is_told_as_soon_as_the_base_comes() {
     let library = library().await;
     library.is_open.send_replace(false);
-    let core = core_with_places(&format!("http://{}", library.address)).await;
+    let core = core_with_places(&format!("http://{}", library.address), || None).await;
     let outside = Outside::default();
     outside.exits_at(BERLIN.ip).await;
     let server = proxy(&outside, Kind::Socks5, "alice", "s3cret").await;

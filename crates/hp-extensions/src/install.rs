@@ -18,6 +18,8 @@ const UNPACKED_HERE: &str = "ext";
 /// Inside that folder, when the extension has its button beside it (see [`second`]).
 const MAIN: &str = "main";
 const BUTTON: &str = "button";
+/// Beside the two: the version of the program that has made them. The next one may make them better.
+const MADE_BY: &str = "made-by";
 /// What we have put into the folder of Firefox. A person may have put something there too.
 const OURS: &str = "ext-firefox.json";
 
@@ -80,6 +82,9 @@ fn for_chromium(folder: &Path, wanted: &[Installed]) -> io::Result<Vec<PathBuf>>
         }
     }
     for (ours, from) in &there {
+        if is_of_another_program(ours) && from.exists() {
+            remove(ours)?;
+        }
         if !ours.exists() {
             // Under its name it is always whole.
             let half = folder.join("new");
@@ -92,6 +97,7 @@ fn for_chromium(folder: &Path, wanted: &[Installed]) -> io::Result<Vec<PathBuf>>
                 if let Some(button) = pair.button {
                     archive::write_all(&button, &half.join(BUTTON))?;
                 }
+                std::fs::write(half.join(MADE_BY), env!("CARGO_PKG_VERSION"))?;
             } else {
                 link_all(from, &half)?;
             }
@@ -125,9 +131,19 @@ fn write_over(files: &[Entry], folder: &Path) -> io::Result<()> {
     archive::write_all(files, folder)
 }
 
+/// Whether the folder has an extension that Chromium takes as it is.
+fn is_plain(ours: &Path) -> bool {
+    ours.join(manifest::NAME).exists()
+}
+
+fn is_of_another_program(ours: &Path) -> bool {
+    let made_by = || std::fs::read(ours.join(MADE_BY)).unwrap_or_default();
+    !is_plain(ours) && made_by() != env!("CARGO_PKG_VERSION").as_bytes()
+}
+
 /// The folder of an extension, or those of an extension and its button.
 fn parts(ours: &Path) -> Vec<PathBuf> {
-    if ours.join(manifest::NAME).exists() {
+    if is_plain(ours) {
         return vec![ours.to_path_buf()];
     }
     let both = [MAIN, BUTTON].map(|part| ours.join(part));
@@ -526,6 +542,41 @@ mod tests {
         install(&profile, Family::Chromium, &[]).unwrap();
         let left = std::fs::read_dir(profile.join(UNPACKED_HERE)).unwrap();
         assert_eq!(left.count(), 0);
+    }
+
+    #[test]
+    fn a_pair_of_another_program_is_made_anew() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("profile");
+        let [old, new] = [("one", 2), ("two", 3)].map(|(id, version)| {
+            let one = library(root.path(), id, id, "1");
+            let manifest = json!({ "manifest_version": version, "key": "a2V5" }).to_string();
+            std::fs::write(one.folder.join(UNPACKED).join(manifest::NAME), manifest).unwrap();
+            one
+        });
+        let both = [old, new];
+        let install = || install(&profile, Family::Chromium, &both).unwrap();
+        let folders = install();
+        let written = || folders.iter().map(|folder| folder.join("index").exists());
+        let write = || {
+            for folder in &folders {
+                std::fs::write(folder.join("index"), "x").unwrap();
+            }
+        };
+        write();
+        assert_eq!(install(), folders);
+        assert_eq!(written().collect::<Vec<_>>(), [true, true]);
+        let mark = folders[0].with_file_name(MADE_BY);
+        std::fs::write(&mark, "0.0.1").unwrap();
+        assert_eq!(install(), folders);
+        assert_eq!(written().collect::<Vec<_>>(), [false, true]);
+
+        // One that nobody can make anew is better than none.
+        write();
+        std::fs::remove_file(mark).unwrap();
+        std::fs::remove_dir_all(root.path().join("library")).unwrap();
+        assert_eq!(install(), folders);
+        assert_eq!(written().collect::<Vec<_>>(), [true, true]);
     }
 
     #[test]

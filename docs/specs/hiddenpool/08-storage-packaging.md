@@ -73,6 +73,7 @@
 |---|---|---|
 | Корень данных | `~/Library/Application Support/HiddenPool/` | `$XDG_DATA_HOME/hiddenpool/` (по умолчанию `~/.local/share/hiddenpool/`) |
 | Движки | `engines.noindex\…` внутри корня компонентов: суффикс прячет копии браузеров от Spotlight | `engines/…` |
+| Копии браузеров для Dock | `open.noindex/<id профиля>/<имя>.app` рядом с движками: клон APFS с именем и значком профиля. Живёт, пока профиль открыт, места почти не занимает и не попадает в Time Machine. У профилей с паролем и одноразовых его нет (09 §6.5) | нет |
 | Загрузки | `downloads/` внутри корня, как на Windows | `$XDG_CACHE_HOME/hiddenpool/downloads/` |
 | Логи | `logs/` внутри корня, как на Windows | `$XDG_STATE_HOME/hiddenpool/logs/` |
 | Секреты | Связка ключей «Вход», своя запись на каждый корень данных | Secret Service; без него режим пароля (3.4) |

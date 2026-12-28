@@ -489,6 +489,11 @@ impl Render for List {
                             .stacked()
                             .problem(self.problem.clone()),
                     )
+                    // What has been understood of the text, before a long one pushes it out of
+                    // sight.
+                    .children(about)
+                    .children(question)
+                    .children(left_out)
                     .child(
                         div()
                             .flex()
@@ -496,13 +501,10 @@ impl Render for List {
                             .gap(metrics::GAP)
                             .child(files.wide()),
                     )
-                    .children(about)
                     .children(
                         (!is_subscription)
                             .then(|| FormRow::new(i18n::text("proxies.kind", cx), self.kinds(cx))),
-                    )
-                    .children(question)
-                    .children(left_out),
+                    ),
             )
             .child(card::foot(cx).child(add.wide().busy(self.busy)))
     }

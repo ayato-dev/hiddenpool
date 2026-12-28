@@ -829,14 +829,15 @@ fn put_together(
     on_progress: impl Fn(u64),
 ) -> Result<(), Failure> {
     std::fs::create_dir_all(staging)?;
+    let executable = Path::new(&file.archive_root).join(&file.executable);
+    let name = executable.to_string_lossy().replace('\\', "/");
     let expected = Contents {
         entries: file.entries,
         bytes: file.unpacked_size,
+        program: &name,
     };
     let Unpacked { mut files, links } =
         unpack::unpack(archive, staging, expected, stop, on_progress)?;
-    let executable = Path::new(&file.archive_root).join(&file.executable);
-    let name = executable.to_string_lossy().replace('\\', "/");
     let unpacked = files.iter_mut().find(|file| file.path == name);
     let unpacked = unpacked.ok_or(Failure::WrongFile)?;
     let expected = file.executable_sha256.as_ref();

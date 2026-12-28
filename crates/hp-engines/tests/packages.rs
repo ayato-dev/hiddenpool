@@ -305,6 +305,27 @@ async fn a_version_is_downloaded_installed_and_removed() {
     );
 }
 
+/// Nobody unpacks it but Windows.
+#[tokio::test]
+async fn an_installer_for_windows_stays_as_it_is() {
+    let installer = [&[0xd0, 0xcf, 0x11, 0xe0], noise(200_000).as_slice()].concat();
+    let claims = Claims {
+        sha256: hash(&installer),
+        entries: 1,
+        unpacked_size: installer.len() as u64,
+        executable_sha256: Some(hash(&installer)),
+    };
+    let server = serve(installer.clone(), vec![]).await;
+    let index = index(&server.url, installer.len(), &claims);
+    let shop = shop_in(tempfile::tempdir().unwrap(), index);
+    assert_eq!(shop.install().await, EngineState::Installed);
+    let program = shop
+        .packages
+        .trusted_executable(&ENGINE, &the_version())
+        .unwrap();
+    assert_eq!(std::fs::read(program).unwrap(), installer);
+}
+
 #[tokio::test]
 async fn a_broken_download_goes_on_from_where_it_stopped() {
     let content = good_archive();

@@ -16,14 +16,18 @@ use super::Failure;
 use super::receipt::InstalledFile;
 
 const BUFFER: usize = 256 * 1024;
-/// The first bytes of `.tar.gz`. Everything else is a zip.
+/// The first bytes of `.tar.gz`. What is neither this nor an installer is a zip.
 const GZIP: [u8; 2] = [0x1f, 0x8b];
+/// The first bytes of an installer for Windows. It stays as it is.
+const INSTALLER: [u8; 2] = [0xd0, 0xcf];
 
 /// What the list of versions says is inside.
 #[derive(Debug, Clone, Copy)]
-pub struct Contents {
+pub struct Contents<'a> {
     pub entries: usize,
     pub bytes: u64,
+    /// What an installer is called.
+    pub program: &'a str,
 }
 
 /// What was inside.
@@ -38,7 +42,7 @@ pub struct Unpacked {
 pub fn unpack(
     archive: &Path,
     into: &Path,
-    expected: Contents,
+    expected: Contents<'_>,
     stop: &CancellationToken,
     on_progress: impl Fn(u64),
 ) -> Result<Unpacked, Failure> {
@@ -54,8 +58,11 @@ pub fn unpack(
     let mut file = File::open(archive)?;
     file.read_exact(&mut start)?;
     file.rewind()?;
-    let file = BufReader::new(file);
-    if start == GZIP {
+    let mut file = BufReader::new(file);
+    if start == INSTALLER {
+        place.put(expected.program, Kind::File, &mut file)?;
+        on_progress(place.done);
+    } else if start == GZIP {
         let mut archive = tar::Archive::new(GzDecoder::new(file));
         let mut count = 0;
         for entry in archive.entries()? {

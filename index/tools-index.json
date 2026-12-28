@@ -64,6 +64,28 @@
           "entries": 18
         }
       }
+    },
+    {
+      "id": "winfsp",
+      "name": "WinFsp",
+      "based_on": "",
+      "version": "2.2.26323",
+      "browser_version": "",
+      "recommended": true,
+      "license": "GPL-3.0-only",
+      "source_url": "https://github.com/winfsp/winfsp",
+      "platforms": {
+        "windows-x64": {
+          "url": "https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi",
+          "size": 2220032,
+          "sha256": "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19",
+          "archive_root": "",
+          "executable": "winfsp-2.2.26323.msi",
+          "executable_sha256": "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19",
+          "unpacked_size": 2220032,
+          "entries": 1
+        }
+      }
     }
   ]
 }

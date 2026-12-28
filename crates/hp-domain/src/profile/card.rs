@@ -30,7 +30,15 @@ impl EngineId {
     /// Not a browser, but it comes and is kept in the same way.
     pub const XRAY: Self = Self(Cow::Borrowed("xray"));
     pub const TOR: Self = Self(Cow::Borrowed("tor"));
-    pub const ALL: [Self; 4] = [Self::ALIASMODE, Self::CAMOUCAT, Self::XRAY, Self::TOR];
+    /// The driver that shows files in memory as a folder of Windows.
+    pub const WINFSP: Self = Self(Cow::Borrowed("winfsp"));
+    pub const ALL: [Self; 5] = [
+        Self::ALIASMODE,
+        Self::CAMOUCAT,
+        Self::XRAY,
+        Self::TOR,
+        Self::WINFSP,
+    ];
 
     #[must_use]
     pub fn as_str(&self) -> &str {

@@ -3,6 +3,7 @@
 //! proxy. Here the windows of each browser get a button of their own, an icon, and a menu that only
 //! closes them. An icon lies in the memory of this program and never on the disk.
 
+use std::collections::HashSet;
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -17,15 +18,15 @@ use ::windows::Win32::System::Threading::GetCurrentThreadId;
 use ::windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use ::windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, DestroyIcon, DispatchMessageW, EVENT_OBJECT_SHOW, GA_PARENT, GW_OWNER, GWL_EXSTYLE,
-    GetAncestor, GetDesktopWindow, GetMessageW, GetWindow, GetWindowLongPtrW,
-    GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL, IsWindowVisible, MSG, OBJID_WINDOW,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SendNotifyMessageW, WINEVENT_OUTOFCONTEXT,
-    WM_APP, WM_QUIT, WM_SETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    CreateIcon, DestroyIcon, DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, GA_PARENT,
+    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetDesktopWindow, GetMessageW, GetWindow,
+    GetWindowLongPtrW, GetWindowThreadProcessId, HICON, ICON_BIG, ICON_SMALL, IsWindowVisible, MSG,
+    OBJID_WINDOW, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SendNotifyMessageW,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_SETICON, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 use ::windows::core::BSTR;
 
-use super::browsers::windows_of;
+use super::browsers::{all_windows, windows_of};
 use super::os_error;
 use super::process::parents;
 use crate::PlatformError;
@@ -41,7 +42,7 @@ const NAME: &str = "HiddenPool.Profile.";
 
 /// What the thread of the taskbar hears from the others, and from its own hook.
 const ORDERED: u32 = WM_APP;
-const SHOWN: u32 = WM_APP + 1;
+const SEEN: u32 = WM_APP + 1;
 
 enum Order {
     Dress(Identity),
@@ -155,7 +156,7 @@ fn listen(orders: &Receiver<Order>) {
                     dresser.follow(order);
                 }
             }
-            SHOWN if message.hwnd.is_invalid() => {
+            SEEN if message.hwnd.is_invalid() => {
                 dresser.meet(HWND(message.wParam.0 as *mut _));
             }
             _ => {
@@ -232,54 +233,69 @@ impl Dresser {
         drop(before);
     }
 
-    /// For a browser with these `windows`. They may wear a number from the last time this program ran.
+    /// For a browser with these `windows`. They may wear a number from the last time this program ran,
+    /// and others may have one from a second HiddenPool with other data.
     fn number_for(&self, windows: &[HWND]) -> u32 {
         let own = windows.iter().find_map(|window| number_on(*window));
-        let is_free = |number: &u32| self.outfits.iter().all(|outfit| outfit.number != *number);
-        let free = own.into_iter().chain(1..=u32::MAX).find(is_free);
+        let others = all_windows().into_iter().map(|(_, window)| window);
+        let others = others.filter(|window| has_button(*window) && !windows.contains(window));
+        let mut taken: HashSet<_> = others.filter_map(number_on).collect();
+        taken.extend(self.outfits.iter().map(|outfit| outfit.number));
+        let mut wanted = own.into_iter().chain(1..=u32::MAX);
+        let free = wanted.find(|number| !taken.contains(number));
         free.unwrap_or_default()
     }
 
-    /// A window has opened somewhere on this computer.
+    /// Somebody on this computer makes or shows a window.
     fn meet(&self, window: HWND) {
         let mut pid = 0;
         // SAFETY: a window that has gone meanwhile makes the call answer with nothing.
         unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
-        let is_worn_by = |one: &Identity| self.outfits.iter().find(|it| it.browser == *one);
-        if let Some(outfit) = and_ancestors(pid).iter().find_map(is_worn_by) {
+        if let Some(outfit) = self.outfit_of(pid) {
             outfit.put_on(window);
         }
     }
+
+    /// Of the browser whose window the process shows. Firefox does that in a child of the one we have
+    /// started.
+    fn outfit_of(&self, pid: u32) -> Option<&Outfit> {
+        let one = Process::open(pid)?.identity().clone();
+        // Most windows are of somebody else, and nobody has to look at every process for them.
+        let is_of_browser = |outfit: &Outfit| one.is_part_of(&outfit.browser);
+        if !self.outfits.iter().any(is_of_browser) {
+            return None;
+        }
+        let worn_by = |one: &Identity| self.outfits.iter().find(|it| it.browser == *one);
+        worn_by(&one).or_else(|| worn_by(&parent(&one)?))
+    }
 }
 
-/// The windows of the browser the taskbar shows.
+/// The windows of the browser the taskbar shows. A program the person has opened from it keeps its own
+/// button.
 fn windows_with_buttons(browser: &Identity) -> Vec<HWND> {
     let processes = tree(browser);
-    let pids: Vec<u32> = processes.iter().map(|one| one.identity().pid).collect();
+    let parts = processes.iter().map(Process::identity);
+    let parts = parts.filter(|one| one.is_part_of(browser));
+    let pids: Vec<u32> = parts.map(|one| one.pid).collect();
     let windows = windows_of(&pids);
     windows.filter(|window| has_button(*window)).collect()
 }
 
-/// The process and those it descends from, the nearest first.
-fn and_ancestors(pid: u32) -> Vec<Identity> {
-    /// A window belongs to the program we have started or to a child of it.
-    const MOST: usize = 8;
-    let parents = parents();
-    let parent_of = |child: &Identity| {
-        let (_, parent) = parents.iter().find(|(pid, _)| *pid == child.pid)?;
-        let parent = Process::open(*parent)?.identity().clone();
-        // A younger one has only got the id of the parent.
-        (parent.created <= child.created).then_some(parent)
-    };
-    let first = Process::open(pid).map(|process| process.identity().clone());
-    let line = std::iter::successors(first, parent_of);
-    line.take(MOST).collect()
+/// Who has started the process, if it still runs.
+fn parent(of: &Identity) -> Option<Identity> {
+    let (_, parent) = parents().into_iter().find(|(pid, _)| *pid == of.pid)?;
+    let parent = Process::open(parent)?.identity().clone();
+    // A younger one has only got the id of the parent.
+    (parent.created <= of.created).then_some(parent)
 }
 
 impl Outfit {
-    /// Never stops a browser: whatever does not work leaves the window as it is.
+    /// Never stops a browser: whatever does not work leaves the window as it is, and one that has gone
+    /// meanwhile needs nothing.
     fn put_on(&self, window: HWND) {
-        if let Err(error) = self.name(window) {
+        if let Err(error) = self.name(window)
+            && gets_button(window)
+        {
             tracing::warn!(%error, "a window has no button of its own");
         }
         self.show_icon(window);
@@ -294,7 +310,9 @@ impl Outfit {
             // SAFETY: takes plain values. A browser that is busy gets the message later, and one that
             // has gone never.
             let sent = unsafe { SendNotifyMessageW(window, WM_SETICON, size, icon) };
-            if let Err(error) = sent {
+            if let Err(error) = sent
+                && gets_button(window)
+            {
                 tracing::warn!(%error, "a window keeps its icon");
             }
         }
@@ -330,15 +348,20 @@ pub(super) fn number_on(window: HWND) -> Option<u32> {
     name.strip_prefix(NAME)?.parse().ok()
 }
 
-/// Whether the taskbar shows the window, as Windows decides it.
+/// Whether the taskbar shows the window.
 pub(super) fn has_button(window: HWND) -> bool {
-    // SAFETY: the calls only look at a window; one that has gone meanwhile is not visible.
+    // SAFETY: a window that has gone meanwhile is not visible.
+    unsafe { IsWindowVisible(window) }.as_bool() && gets_button(window)
+}
+
+/// Whether the taskbar shows the window as soon as it is visible, as Windows decides it.
+fn gets_button(window: HWND) -> bool {
+    // SAFETY: the calls only look at a window; one that has gone meanwhile has no parent.
     unsafe {
         let style = GetWindowLongPtrW(window, GWL_EXSTYLE).cast_unsigned();
         let has = |flag: u32| style & flag as usize != 0;
         let is_owned = || GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid());
-        IsWindowVisible(window).as_bool()
-            && GetAncestor(window, GA_PARENT) == GetDesktopWindow()
+        GetAncestor(window, GA_PARENT) == GetDesktopWindow()
             && (has(WS_EX_APPWINDOW.0) || !has(WS_EX_TOOLWINDOW.0) && !is_owned())
     }
 }
@@ -374,14 +397,17 @@ impl Drop for Icon {
     }
 }
 
-/// Hears of every window that opens.
+/// Hears of every window twice. When it is made it has to get its button, or the taskbar would show it
+/// under another one for a moment. When it is shown Chromium has given it a button and an icon itself.
 struct Hook(HWINEVENTHOOK);
 
 impl Hook {
     fn new() -> Option<Self> {
-        let (event, how) = (EVENT_OBJECT_SHOW, WINEVENT_OUTOFCONTEXT);
+        // Between these two lies only the end of a window.
+        let (made, shown) = (EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW);
+        let how = WINEVENT_OUTOFCONTEXT;
         // SAFETY: the callback lives as long as the program and is called by this thread only.
-        let hook = unsafe { SetWinEventHook(event, event, None, Some(shown), 0, 0, how) };
+        let hook = unsafe { SetWinEventHook(made, shown, None, Some(seen), 0, 0, how) };
         if hook.is_invalid() {
             tracing::warn!("nobody tells of new windows");
         }
@@ -397,7 +423,7 @@ impl Drop for Hook {
 }
 
 /// Windows calls this in the middle of other work of the thread, so it only passes the window on.
-unsafe extern "system" fn shown(
+unsafe extern "system" fn seen(
     _: HWINEVENTHOOK,
     _: u32,
     window: HWND,
@@ -406,40 +432,49 @@ unsafe extern "system" fn shown(
     _: u32,
     _: u32,
 ) {
-    if object != OBJID_WINDOW.0 || child != 0 || !has_button(window) {
+    if object != OBJID_WINDOW.0 || child != 0 || !gets_button(window) {
         return;
     }
     let window = WPARAM(window.0 as usize);
     // SAFETY: takes plain values, and the thread that runs this has a queue.
-    let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), SHOWN, window, LPARAM(0)) };
+    let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), SEEN, window, LPARAM(0)) };
 }
 
 #[cfg(test)]
+#[cfg(feature = "test-support")]
 mod tests {
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, PM_REMOVE, SendMessageW, WM_GETICON, WS_EX_NOACTIVATE,
-        WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, PM_REMOVE, SW_SHOWNA, ShowWindow, WINDOW_STYLE,
+        WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE,
     };
     use ::windows::core::w;
 
     use super::*;
+    use crate::sys::windows::fake_window::icon_on;
+    use crate::test_support::spawn;
+
+    const SOON: Duration = Duration::from_secs(5);
 
     /// Far outside of every monitor.
     struct Window(HWND);
 
     impl Window {
         fn open() -> Self {
+            Self::make(WS_VISIBLE)
+        }
+
+        fn make(shown: WINDOW_STYLE) -> Self {
             let (style, place) = (WS_EX_NOACTIVATE | WS_EX_APPWINDOW, -32_000);
-            let shown = WS_POPUP | WS_VISIBLE;
             // SAFETY: the class is one of the system; the other pointers are absent.
             let window = unsafe {
                 CreateWindowExW(
                     style,
                     w!("STATIC"),
                     None,
-                    shown,
+                    WS_POPUP | shown,
                     place,
                     place,
                     10,
@@ -462,27 +497,26 @@ mod tests {
             bool::try_from(&value).unwrap_or(false)
         }
 
-        fn icon(&self) -> isize {
-            let big = Some(WPARAM(ICON_BIG as usize));
-            // SAFETY: the window belongs to this thread.
-            unsafe { SendMessageW(self.0, WM_GETICON, big, None) }.0
+        /// Its number, as soon as it wears one with such an icon.
+        fn number(&self, is_good: impl Fn(isize) -> bool, within: Duration) -> Option<u32> {
+            within_reason(within, || {
+                number_on(self.0).filter(|_| is_good(icon_on(self.0)))
+            })
         }
+    }
 
-        /// Whether it comes to wear this number and such an icon within the time.
-        fn wears(&self, wanted: u32, is_good: impl Fn(isize) -> bool, within: Duration) -> bool {
-            let since = Instant::now();
-            loop {
-                let mut message = MSG::default();
-                // SAFETY: `message` is writable.
-                while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {}
-                if number_on(self.0) == Some(wanted) && is_good(self.icon()) {
-                    return true;
-                }
-                if since.elapsed() > within {
-                    return false;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+    /// Asks until there is an answer. The windows of this thread hear of what happens meanwhile.
+    fn within_reason<T>(within: Duration, ask: impl Fn() -> Option<T>) -> Option<T> {
+        let since = Instant::now();
+        loop {
+            let mut message = MSG::default();
+            // SAFETY: `message` is writable.
+            while unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE) }.as_bool() {}
+            let answer = ask();
+            if answer.is_some() || since.elapsed() > within {
+                return answer;
             }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -505,7 +539,6 @@ mod tests {
 
     #[test]
     fn every_window_of_a_browser_wears_its_button_and_its_icon() {
-        const SOON: Duration = Duration::from_secs(5);
         begin_com();
         let icon = || vec![200; (SIDE * SIDE * 4) as usize];
         let taskbar = Taskbar::default();
@@ -513,21 +546,79 @@ mod tests {
         let first = Window::open();
         assert_eq!(number_on(first.0), None);
         let button = taskbar.button(&this_process()).unwrap();
-        assert!(first.wears(1, |icon| icon == 0, SOON));
-        assert!(first.is_not_pinned());
+        let number = first.number(|icon| icon == 0, SOON);
+        assert!(number.is_some() && first.is_not_pinned());
         button.draw(icon());
-        assert!(first.wears(1, |icon| icon != 0, SOON));
+        assert_eq!(first.number(|icon| icon != 0, SOON), number);
         let second = Window::open();
-        assert!(second.wears(1, |icon| icon != 0, SOON));
+        assert_eq!(second.number(|icon| icon != 0, SOON), number);
         assert!(second.is_not_pinned());
 
-        let before = second.icon();
+        let before = icon_on(second.0);
         button.draw(icon());
-        assert!(second.wears(1, |icon| icon != before, SOON));
+        assert_eq!(second.number(|icon| icon != before, SOON), number);
 
         drop(button);
         let third = Window::open();
-        assert!(!third.wears(1, |_| true, SOON / 5));
+        assert_eq!(third.number(|_| true, SOON / 5), None);
+    }
+
+    /// The taskbar would show it under the button of the browser first.
+    #[test]
+    fn a_window_has_its_button_before_anybody_sees_it() {
+        begin_com();
+        let taskbar = Taskbar::default();
+        let first = Window::open();
+        let _button = taskbar.button(&this_process()).unwrap();
+        let number = first.number(|_| true, SOON);
+        assert!(number.is_some());
+        let hidden = Window::make(WINDOW_STYLE::default());
+        assert_eq!(hidden.number(|_| true, SOON), number);
+        // As Chromium does it.
+        let other = Outfit {
+            browser: this_process(),
+            number: u32::MAX,
+            icon: None,
+        };
+        other.name(hidden.0).unwrap();
+        // SAFETY: the window belongs to this thread.
+        let _ = unsafe { ShowWindow(hidden.0, SW_SHOWNA) };
+        let is_back = || (number_on(hidden.0) == number).then_some(());
+        assert!(within_reason(SOON, is_back).is_some());
+    }
+
+    /// The part of the test below that runs as a program of its own.
+    #[test]
+    #[ignore = "started by the test below"]
+    fn shows_a_window() {
+        let _window = Window::open();
+        within_reason(Duration::from_secs(30), || None::<()>);
+    }
+
+    #[test]
+    fn a_program_opened_from_a_browser_keeps_its_own_button() {
+        begin_com();
+        let own = std::env::current_exe().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let other = folder.path().join("viewer.exe");
+        std::fs::copy(&own, &other).unwrap();
+        let taskbar = Taskbar::default();
+        let button = taskbar.button(&this_process()).unwrap();
+        let name = "sys::windows::taskbar::tests::shows_a_window";
+        let start = |program: &Path| {
+            let child = spawn(program, &["--ignored", "--exact", name], &[]).unwrap();
+            let window = || windows_of(&[child.id()]).find(|window| has_button(*window));
+            let window = within_reason(SOON, window).unwrap();
+            (child, window)
+        };
+        let (_viewer, of_viewer) = start(&other);
+        let (_part, of_part) = start(&own);
+        assert!(within_reason(SOON, || number_on(of_part)).is_some());
+        // Those that are there already are dressed too.
+        button.draw(vec![200; (SIDE * SIDE * 4) as usize]);
+        let icon = |window| Some(icon_on(window)).filter(|icon| *icon != 0);
+        assert!(within_reason(SOON, || icon(of_part)).is_some());
+        assert_eq!((number_on(of_viewer), icon_on(of_viewer)), (None, 0));
     }
 
     #[test]
@@ -541,8 +632,10 @@ mod tests {
             number,
             icon: None,
         };
+        // Those of other tests are lower.
+        let (first, second) = (1000, 1001);
         let window = Window::open();
-        of(1, 3).put_on(window.0);
+        of(1, first).put_on(window.0);
         let number = |outfits: Vec<Outfit>, windows: &[HWND]| {
             let dresser = Dresser {
                 outfits,
@@ -550,10 +643,14 @@ mod tests {
             };
             dresser.number_for(windows)
         };
-        assert_eq!(number(vec![], &[]), 1);
-        assert_eq!(number(vec![of(1, 1), of(2, 3)], &[]), 2);
-        assert_eq!(number(vec![of(1, 1)], &[window.0]), 3);
-        assert_eq!(number(vec![of(1, 1), of(2, 3)], &[window.0]), 2);
+        let own = [window.0];
+        assert_eq!(number(vec![], &own), first);
+        assert_eq!(number(vec![of(1, second)], &own), first);
+        assert!(number(vec![of(1, first)], &own) < first);
+        let all_below = || (1..first).map(|number| of(number, number)).collect();
+        // A second HiddenPool has given it.
+        assert_eq!(number(all_below(), &[]), second);
+        assert_eq!(number(all_below(), &own), first);
     }
 
     #[test]

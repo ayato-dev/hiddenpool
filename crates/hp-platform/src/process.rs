@@ -38,6 +38,16 @@ impl Identity {
         // The program may be another one by now: a process can go on as one. Its beginning stays.
         Process::open(self.pid).filter(|process| process.identity().created == self.created)
     }
+
+    /// Whether the process is a part of the program that has started it, as the helpers of a browser
+    /// are: they lie in one folder. Windows counts whatever a person opens from a browser among its
+    /// processes too. A Mac starts that by itself, and keeps the helpers in folders of their own.
+    #[must_use]
+    pub fn is_part_of(&self, main: &Self) -> bool {
+        let folder = main.program.parent();
+        cfg!(target_os = "macos")
+            || folder.is_some_and(|folder| starts_with_ignore_case(&self.program, folder))
+    }
 }
 
 #[derive(Debug, Clone, Default)]

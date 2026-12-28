@@ -105,6 +105,10 @@ pub fn spawn(exe: &Path, args: &[&str], env: &[(&str, &str)]) -> io::Result<Spaw
 }
 
 impl Spawned {
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     /// `None` while the process is still running after `timeout`.
     pub fn wait_exit(&mut self, timeout: Duration) -> io::Result<Option<ExitStatus>> {
         let deadline = Instant::now() + timeout;

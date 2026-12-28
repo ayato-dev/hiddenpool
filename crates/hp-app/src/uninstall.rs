@@ -403,7 +403,16 @@ mod tests {
         for name in others {
             make(name);
         }
-        let own = ["profiles", engines, BACKUPS, "extensions", "run", "tor"];
+        let open = hp_core::OPEN;
+        let own = [
+            "profiles",
+            engines,
+            open,
+            BACKUPS,
+            "extensions",
+            "run",
+            "tor",
+        ];
         let own = own.map(|name| folder.path().join(name));
         assert_eq!(own_folders(folder.path()), own);
         assert_eq!(delete(folder.path()), [] as [PathBuf; 0]);

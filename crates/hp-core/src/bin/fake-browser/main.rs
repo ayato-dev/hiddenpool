@@ -245,11 +245,13 @@ fn main() {
     if is("Crashes") {
         exit_after(MOMENT * 4, 0xC000_0005);
     }
-    let goes_on = args.iter().any(|arg| arg == "--restore-last-session");
-    if is("Relaunches") && !is_new && !goes_on {
+    if is("Relaunches") {
         let (data, args) = (data.clone(), args.clone());
+        // A test presses the button with a file.
         std::thread::spawn(move || {
-            std::thread::sleep(MOMENT * 4);
+            while std::fs::remove_file(data.join("relaunch")).is_err() {
+                std::thread::sleep(PATIENCE / 100);
+            }
             std::process::exit(begin_anew(&data, &args).map_or(4, |()| 0));
         });
     }

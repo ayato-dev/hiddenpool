@@ -441,22 +441,22 @@ async fn a_browser_that_begins_anew_goes_on_in_its_profile() {
         (core, card)
     };
     let (core, card) = open("Relaunches").await;
-    goes_on_after_a_relaunch(&core, &card, port(&core, &card)).await;
+    goes_on_after_a_relaunch(&core, &card).await;
 
     // With a crash of the program in between. Nothing of the first one lives on, or it would go on
     // with the browser as well.
     let program = Runtime::new().unwrap();
     let opened = program.spawn(async move { open("Relaunches later").await });
     let (core, card) = opened.await.unwrap();
-    let first = port(&core, &card);
     program.shutdown_background();
     let core = core_in(core.dir, TestHooks::default()).await;
     until(&core, &card, runs).await;
-    goes_on_after_a_relaunch(&core, &card, first).await;
+    goes_on_after_a_relaunch(&core, &card).await;
 }
 
-/// `first`: the port it has now.
-async fn goes_on_after_a_relaunch(core: &TestCore, card: &ProfileCard, first: u16) {
+async fn goes_on_after_a_relaunch(core: &TestCore, card: &ProfileCard) {
+    let first = port(core, card);
+    std::fs::write(data(core, card).join("relaunch"), "").unwrap();
     until(core, card, |state| !runs(state)).await;
     until(core, card, runs).await;
     assert!(!lives_anew(core, card), "{}", card.name);

@@ -650,6 +650,7 @@ async fn a_browser_that_begins_anew_does_not_cost_the_data() {
     ask(&shop.core, "profile_update", relaunches).await;
     shop.open().await;
     shop.keep("Cookies", b"new cookies");
+    shop.keep("relaunch", b"");
     let is_anew = |_: Option<&SessionState>| shop.kept("anew.txt").is_some();
     shop.until(is_anew).await;
     let runs = |state: Option<&SessionState>| matches!(state, Some(SessionState::Running { .. }));

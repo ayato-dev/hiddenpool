@@ -181,7 +181,8 @@ mod tests {
 
         use crate::check::{Depth, Services, check};
 
-        let route = crate::Route::straight(|| std::sync::Arc::new(Here::now()));
+        let route =
+            crate::Route::straight(std::sync::Arc::new(|| std::sync::Arc::new(Here::now())));
         let report = check(&route, &Services::default().own, Depth::LAUNCH, 0).await;
         assert!(report.ip().is_some(), "{:?}", report.problem);
         assert_ne!(report.datagrams, DatagramCheck::No);

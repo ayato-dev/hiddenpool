@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Protocol};
 use hp_net::check::{Depth, Probes, Services, check, glance};
-use hp_net::world::{Kind, Outside, Spy, hop, named_hop, page_with, proxy, through};
+use hp_net::world::{Kind, Outside, Spy, hop, named_hop, page_with, proxy, straight, through};
 use hp_net::{Route, Target, Unexplored};
 use tokio::net::TcpListener;
 
@@ -313,8 +313,8 @@ async fn a_way_that_shows_the_computer_has_services_of_its_own() {
         spy.names(&name, &[public]);
         spy.leads(public, outside.address_of(&name));
     }
-    let straight = Route::direct(Arc::new(spy.clone()));
-    let report = check(&straight, services.of(&straight), SHORT, 7).await;
+    let bare = straight(&spy);
+    let report = check(&bare, services.of(&bare), SHORT, 7).await;
     assert_eq!(report.ip(), EXIT.parse().ok());
     let seen = spy.seen();
     let mut asked = seen.iter().filter_map(|seen| seen.strip_prefix("lookup "));

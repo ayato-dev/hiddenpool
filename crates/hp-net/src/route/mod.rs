@@ -42,7 +42,7 @@ const SERVER_ANSWERS: Duration = Duration::from_secs(8);
 const FOLLOWS: Duration = Duration::from_secs(5);
 
 /// Gives the straight way of one entrance. It may keep to what this computer is at that moment.
-pub type Straight = fn() -> Arc<dyn Dialer>;
+pub type Straight = Arc<dyn Fn() -> Arc<dyn Dialer> + Send + Sync>;
 
 /// A connection, whatever is under it.
 pub type Stream = Box<dyn Duplex>;
@@ -73,7 +73,7 @@ enum Kind {
     Straight {
         dialer: Arc<dyn Dialer>,
         /// Begins it anew for every entrance.
-        begin: Option<Straight>,
+        begin: Straight,
     },
     Tunnel(Arc<Tunnel>),
     Proxies(Proxies),
@@ -105,19 +105,11 @@ enum Kit {
 }
 
 impl Route {
-    /// Straight to the site: the real address of this computer.
-    pub fn direct(dialer: Arc<dyn Dialer>) -> Self {
-        Self(Kind::Straight {
-            dialer,
-            begin: None,
-        })
-    }
-
     /// Straight to the site, for every entrance from where this computer is when it opens.
     pub fn straight(begin: Straight) -> Self {
         Self(Kind::Straight {
             dialer: begin(),
-            begin: Some(begin),
+            begin,
         })
     }
 
@@ -175,7 +167,7 @@ impl Route {
     /// where this computer is now.
     pub fn apart(self: Arc<Self>, listener_id: Uuid) -> Arc<Self> {
         let apart = match &self.0 {
-            Kind::Straight { begin, .. } => begin.map(Self::straight),
+            Kind::Straight { begin, .. } => Some(Self::straight(Arc::clone(begin))),
             Kind::Tunnel(_) => None,
             Kind::Proxies(proxies) => proxies.apart(listener_id).map(Self::from),
         };

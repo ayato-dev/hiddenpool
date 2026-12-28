@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use hp_domain::host::NAMELESS;
 use hp_domain::route::{Cipher, NetProblem};
-use hp_net::{Counts, Entrance, Opening, Route};
+use hp_net::{Counts, Entrance, Opening};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Semaphore;
@@ -20,7 +20,7 @@ use tokio::time::{sleep, timeout};
 
 use hp_net::world::{
     KEY, Kind, Outside, PUBLIC, SITE, Spy, ask, browse, echo, entrance, entrance_with, hop, limits,
-    named_hop, proxy, talk, through,
+    named_hop, proxy, straight, talk, through,
 };
 
 const SHORT: Duration = Duration::from_millis(200);
@@ -31,7 +31,7 @@ async fn a_page_cannot_reach_this_computer_or_its_neighbours() {
     let outside = Outside::with_a_site().await;
     let server = proxy(&outside, Kind::Socks5, "", "").await;
     let spy = Spy::default();
-    let direct = Arc::new(Route::direct(Arc::new(spy.clone())));
+    let direct = straight(&spy);
     let proxied = through(&spy, vec![hop(Kind::Socks5, server, "", "")]);
     for route in [direct, proxied] {
         let entrance = entrance(&route);
@@ -82,7 +82,7 @@ async fn a_name_that_leads_home_is_closed_on_the_straight_way() {
     spy.names("router.test", &[Ipv4Addr::LOCALHOST.into(), home]);
     spy.names("mixed.test", &[home, PUBLIC]);
     spy.leads(PUBLIC, echo().await);
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let entrance = entrance(&straight(&spy));
 
     assert_eq!(browse(&entrance, "rebind.test", 80).await.unwrap_err(), 2);
     let answer = timeout(SHORT, browse(&entrance, "router.test", 80)).await;
@@ -111,7 +111,7 @@ async fn a_slow_address_does_not_keep_the_next_one_waiting() {
     drop(full);
     spy.leads(slow, closed);
     spy.leads(PUBLIC, echo().await);
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let entrance = entrance(&straight(&spy));
     talk(
         &mut browse(&entrance, "two.test", 80).await.unwrap(),
         b"hello",
@@ -125,7 +125,7 @@ async fn nothing_goes_through_an_entrance_that_is_shut() {
     let spy = Spy::default();
     spy.names("site.test", &[PUBLIC]);
     spy.leads(PUBLIC, echo().await);
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let entrance = entrance(&straight(&spy));
     let mut open = browse(&entrance, "site.test", 80).await.unwrap();
     talk(&mut open, b"hello").await;
     spy.seen();
@@ -150,7 +150,7 @@ async fn nothing_goes_through_an_entrance_that_is_shut() {
 
 #[tokio::test]
 async fn whoever_does_not_speak_socks_learns_nothing() {
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(Spy::default()))));
+    let entrance = entrance(&straight(&Spy::default()));
     for words in [
         &b"GET / HTTP/1.1\r\n\r\n"[..],
         b"CONNECT a:1 HTTP/1.1\r\n\r\n",
@@ -179,7 +179,7 @@ async fn whoever_does_not_speak_socks_learns_nothing() {
 
 #[tokio::test]
 async fn a_strange_request_gets_its_own_code() {
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(Spy::default()))));
+    let entrance = entrance(&straight(&Spy::default()));
     for (request, code) in [
         (&[5, 2, 0, 1, 1, 1, 1, 1, 0, 80][..], 7),
         (&[5, 1, 0, 9], 8),
@@ -356,7 +356,7 @@ async fn a_slow_name_does_not_stop_other_datagrams() {
     let spy = Spy::default();
     spy.names(SITE, &[PUBLIC]);
     spy.keeps_silent_about("slow.test");
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let entrance = entrance(&straight(&spy));
     let radio = Radio::open(&entrance).await.unwrap();
     radio.send("slow.test", b"one").await;
     radio.send(SITE, b"two").await;
@@ -396,7 +396,7 @@ async fn nothing_goes_out_once_the_computer_has_moved() {
     let spy = Spy::default();
     spy.names(SITE, &[PUBLIC]);
     spy.leads(PUBLIC, echo().await);
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let entrance = entrance(&straight(&spy));
     let radio = Radio::open(&entrance).await.unwrap();
     talk(&mut browse(&entrance, SITE, 80).await.unwrap(), b"hello").await;
     assert_eq!(entrance.trouble(), None);
@@ -508,7 +508,7 @@ async fn an_entrance_holds_only_so_much() {
 
 #[tokio::test]
 async fn everybody_who_comes_in_takes_room() {
-    let route = Arc::new(Route::direct(Arc::new(Spy::default())));
+    let route = straight(&Spy::default());
     let room_for_one = || {
         let mut limits = limits();
         limits.everywhere = Arc::new(Semaphore::new(1));

@@ -66,7 +66,7 @@ pub fn read_init(input: impl Read) -> io::Result<WorkerInit> {
 
 /// Works until the application says goodbye or nobody needs the route any more.
 pub async fn run(init: WorkerInit) -> WorkerExit {
-    let straight = || Arc::new(Here::now()) as Arc<dyn Dialer>;
+    let straight = Arc::new(|| Arc::new(Here::now()) as Arc<dyn Dialer>);
     run_with(init, straight, Services::default(), PATIENCE).await
 }
 
@@ -264,7 +264,9 @@ impl Worker {
         if let Some(waiting) = way.as_ref() {
             let dialer = Arc::new(System);
             let route = match waiting {
-                FullWay::Proxies(hops) if hops.is_empty() => Route::straight(self.straight),
+                FullWay::Proxies(hops) if hops.is_empty() => {
+                    Route::straight(Arc::clone(&self.straight))
+                }
                 FullWay::Proxies(hops) => {
                     let copies = hops.iter().map(copy_of).collect();
                     let explored = Route::explore(copies, dialer).await;

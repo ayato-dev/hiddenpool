@@ -731,6 +731,12 @@ pub fn named_hop(kind: Kind, host: &str, port: u16, login: &str, password: &str)
     }
 }
 
+/// Without any proxy, as the `spy` sees it.
+pub fn straight(spy: &Spy) -> Arc<Route> {
+    let spy = spy.clone();
+    Arc::new(Route::straight(Arc::new(move || Arc::new(spy.clone()))))
+}
+
 pub fn through(spy: &Spy, hops: Vec<Hop>) -> Arc<Route> {
     Arc::new(Route::through(hops, Arc::new(spy.clone())).unwrap())
 }

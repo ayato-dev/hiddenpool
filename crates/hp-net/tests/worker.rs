@@ -55,7 +55,7 @@ fn start_among(
     let bytes = init.expose_for_bootstrap().unwrap();
     let init = worker::read_init(bytes.expose().as_slice()).unwrap();
     let patience = Duration::from_secs(30);
-    let running = worker::run_with(init, || Arc::new(System), services, patience);
+    let running = worker::run_with(init, Arc::new(|| Arc::new(System)), services, patience);
     (pipe, tokio::spawn(running))
 }
 

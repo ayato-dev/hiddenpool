@@ -1404,6 +1404,7 @@ refusals:
   cookies_unreadable: "Не удалось прочитать файл."
   cookies_none: "Cookies не найдены. Поддерживаются JSON и cookies.txt."
   cookies_nothing: "В этом профиле нет cookies."
+  path_not_absolute: "Укажите полный путь к файлу вместе с папкой."
   cookies_unwritable: "Нет доступа для записи в эту папку. Выберите другую."
   ask_gone: "Агент больше не ждёт ответа на этот запрос."
   too_many_agents: "Можно добавить не более 50 агентов."

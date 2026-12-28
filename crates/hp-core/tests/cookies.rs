@@ -171,7 +171,12 @@ async fn files_are_read_and_written() {
     let export = json!({ "profile_id": shop.id });
     let export = shop.send(claude, "cookie_export", export).await.unwrap();
     assert!(export["text"].as_str().unwrap().contains("secret-1"));
+    // Nobody can tell which folder is meant.
+    let alone = json!({ "path": "cookies.txt" });
+    let refused = shop.cookies("export", alone.clone()).await;
+    assert_eq!(refused.unwrap_err(), "path_not_absolute");
     for (params, reason) in [
+        (alone, "path_not_absolute"),
         (
             json!({ "path": folder.path().join("nowhere") }),
             "cookies_unreadable",

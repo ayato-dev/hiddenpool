@@ -1404,6 +1404,7 @@ refusals:
   cookies_unreadable: "The file could not be read."
   cookies_none: "No cookies found. JSON and cookies.txt are supported."
   cookies_nothing: "This profile has no cookies."
+  path_not_absolute: "Enter the full path to the file, including the folder."
   cookies_unwritable: "This folder is not writable. Choose another one."
   ask_gone: "The agent is no longer waiting for this answer."
   too_many_agents: "You can add up to 50 agents."

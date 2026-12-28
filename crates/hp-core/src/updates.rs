@@ -2,6 +2,7 @@
 //! of the author, and put in place when nobody needs this one.
 
 use std::collections::BTreeMap;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +16,7 @@ use hp_domain::update::{NeededBy, Release, UpdateProblem, UpdateState};
 use hp_domain::{Clock, settings::Settings};
 use hp_engines::{PLATFORM, WayOut, load};
 use hp_platform::digits;
-use hp_platform::files::{make_executable, remove_folder};
+use hp_platform::files::remove_folder;
 use hp_platform::sync::lock;
 #[cfg(target_os = "macos")]
 use hp_platform::{desktop::bundle_of, paths::is_writable};
@@ -26,6 +27,8 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::broadcast;
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
+use zip::ZipArchive;
+use zip::read::root_dir_common_filter;
 
 use crate::again::again;
 use crate::app_env::AppEnv;
@@ -554,28 +557,10 @@ pub(crate) fn is_hash(expected: &str, content: &[u8]) -> bool {
     expected.eq_ignore_ascii_case(&digits::hex(&hash))
 }
 
-/// The files of a package without the one folder they lie in. What is signed may be trusted, and
-/// still nothing gets out of `into`.
+/// The files of a package without the one folder they lie in.
 fn unpack(package: &[u8], into: &Path) -> std::io::Result<()> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(package))?;
-    for index in 0..archive.len() {
-        let mut file = archive.by_index(index)?;
-        let path = file.enclosed_name();
-        let path = path.ok_or_else(|| std::io::Error::other("a bad name in a package"))?;
-        let inside: PathBuf = path.components().skip(1).collect();
-        if inside.as_os_str().is_empty() || file.is_dir() {
-            continue;
-        }
-        let path = into.join(inside);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::io::copy(&mut file, &mut std::fs::File::create(&path)?)?;
-        if file.unix_mode().is_some_and(|mode| mode & 0o111 != 0) {
-            make_executable(&path)?;
-        }
-    }
-    Ok(())
+    let mut archive = ZipArchive::new(Cursor::new(package))?;
+    Ok(archive.extract_unwrapped_root_dir(into, root_dir_common_filter)?)
 }
 
 #[cfg(test)]

@@ -4,7 +4,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use hp_domain::command::{CommandName, OperationOutcome, Reply};
+use hp_domain::command::engines::{EngineInstall, EngineList};
+use hp_domain::command::{CommandName, OperationOutcome, Reply, Request as _};
+use hp_domain::engine::{EngineState, EngineVersion};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::id::RequestId;
 use hp_domain::settings::Language;
@@ -13,6 +15,7 @@ use hp_ipc::{IpcError, RpcClient};
 use hp_platform::PlatformError;
 use hp_platform::pipe::PipeClient;
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::args::CliArgs;
 use crate::locale::Locale;
@@ -24,6 +27,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a command may take that goes online, and `--wait` waits for an operation.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(300);
 const MARGIN: Duration = Duration::from_secs(5);
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// Exit codes of `hiddenpool cli` (01 §7.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +73,11 @@ impl From<PlatformError> for Failure {
 }
 
 impl Failure {
+    /// Somebody has stopped it, in the window for example.
+    fn cancelled() -> Self {
+        Self::Command(CommandError::new(ErrorCode::Cancelled, []))
+    }
+
     /// Validation problems are bad arguments, the missing `--yes` has its own code.
     fn exit(&self) -> Exit {
         match self {
@@ -163,7 +172,12 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
     let Some(command) = &args.name else {
         return Err(Failure::NoName);
     };
-    let is_slow = CommandName::parse(command).is_some_and(|name| name.meta().slow);
+    let known = CommandName::parse(command);
+    let is_about_a_browser = matches!(
+        known,
+        Some(CommandName::EngineInstall | CommandName::EngineCheck)
+    );
+    let is_slow = known.is_some_and(|name| name.meta().slow);
     let patience = if is_slow { WAIT_TIMEOUT } else { CALL_TIMEOUT };
     let dispatch = BusDispatch {
         name: command.clone(),
@@ -171,11 +185,10 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
         request_id: RequestId::new(),
         yes: args.yes,
     };
-    let reply = client
-        .call(hp_ipc::control::BUS_DISPATCH, to_json(&dispatch), patience)
-        .await?;
-    let reply = serde_json::from_value(reply).map_err(Failure::BadAnswer)?;
-    match reply {
+    match send(&client, &dispatch, patience).await? {
+        Reply::Done(_) if args.wait && is_about_a_browser => {
+            print_json(&to_json(&until_installed(&client, dispatch.params).await?));
+        }
         Reply::Done(value) => print_json(&value),
         Reply::Started(started) if args.wait => {
             let wait = BusWait {
@@ -192,15 +205,62 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
             match serde_json::from_value(outcome).map_err(Failure::BadAnswer)? {
                 OperationOutcome::Succeeded(value) => print_json(&value),
                 OperationOutcome::Failed(error) => return Err(Failure::Command(error)),
-                OperationOutcome::Cancelled => {
-                    let cancelled = CommandError::new(ErrorCode::Cancelled, []);
-                    return Err(Failure::Command(cancelled));
-                }
+                OperationOutcome::Cancelled => return Err(Failure::cancelled()),
             }
         }
         Reply::Started(started) => print_json(&to_json(&started)),
     }
     Ok(())
+}
+
+async fn send(
+    client: &RpcClient<impl AsyncRead + AsyncWrite + Send + 'static>,
+    dispatch: &BusDispatch,
+    patience: Duration,
+) -> Result<Reply, Failure> {
+    let reply = client
+        .call(hp_ipc::control::BUS_DISPATCH, to_json(dispatch), patience)
+        .await?;
+    serde_json::from_value(reply).map_err(Failure::BadAnswer)
+}
+
+/// The work with a version of a browser goes on after the answer. Waits for its end, however long a
+/// download takes.
+async fn until_installed(
+    client: &RpcClient<impl AsyncRead + AsyncWrite + Send + 'static>,
+    about: Value,
+) -> Result<EngineVersion, Failure> {
+    let EngineInstall { engine, version } =
+        serde_json::from_value(about).map_err(Failure::BadJson)?;
+    loop {
+        let look = BusDispatch {
+            name: EngineList::NAME.to_owned(),
+            params: json!({}),
+            request_id: RequestId::new(),
+            yes: false,
+        };
+        let versions = match send(client, &look, CALL_TIMEOUT).await? {
+            Reply::Done(versions) => versions,
+            Reply::Started(started) => to_json(&started),
+        };
+        let versions: Vec<EngineVersion> =
+            serde_json::from_value(versions).map_err(Failure::BadAnswer)?;
+        let mut versions = versions.into_iter();
+        let known = versions.find(|known| known.engine == engine && known.version == version);
+        let known = known.ok_or_else(Failure::cancelled)?;
+        match known.state {
+            state if state.is_busy() => tokio::time::sleep(LOOK_EVERY).await,
+            EngineState::Installed => return Ok(known),
+            EngineState::Failed(problem) => {
+                let problem = to_json(&problem);
+                let problem = problem["problem"].as_str().unwrap_or_default();
+                let args = [("version", version.as_str()), ("problem", problem)];
+                let error = CommandError::new(ErrorCode::EngineNotInstalled, args);
+                return Err(Failure::Command(error));
+            }
+            _ => return Err(Failure::cancelled()),
+        }
+    }
 }
 
 fn parse_params(json: Option<&str>) -> Result<Value, Failure> {
@@ -220,7 +280,73 @@ fn print_json(value: &Value) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hp_ipc::server::{HELLO, Service, serve};
+    use hp_ipc::{RpcError, RpcRequest};
+    use tokio_util::task::TaskTracker;
+
     use super::*;
+
+    /// A program that brings a browser. With every look it is one state further.
+    struct Brings(Vec<Value>, AtomicUsize);
+
+    impl Service for Brings {
+        fn hello(&self, _: Value) -> Result<Value, RpcError> {
+            Ok(json!({}))
+        }
+
+        fn handle(&self, request: RpcRequest) -> impl Future<Output = Result<Value, RpcError>> {
+            assert_eq!(request.params["name"], "engine_list");
+            let look = self.1.fetch_add(1, Ordering::Relaxed);
+            let version = |version: &str, state: &Value| {
+                let mut told = json!({
+                    "engine": "aliasmode", "name": "AliasMode", "based_on": "Chromium",
+                    "version": version, "browser_version": version, "recommended": true,
+                    "source_url": "", "license": "MIT", "download_size": 9, "installed_size": 9,
+                    "profiles": 0,
+                });
+                let members = told.as_object_mut().unwrap();
+                members.extend(state.as_object().unwrap().clone());
+                told
+            };
+            let others = version("158.0", &json!({ "state": "installed" }));
+            let versions = [others, version("159.0", &self.0[look])];
+            std::future::ready(Ok(json!({ "Done": versions })))
+        }
+    }
+
+    async fn ends_with(states: &[Value]) -> Result<EngineVersion, Failure> {
+        let (ours, theirs) = tokio::io::duplex(1 << 16);
+        let program = Arc::new(Brings(states.to_vec(), AtomicUsize::new(0)));
+        tokio::spawn(serve(theirs, Arc::clone(&program), TaskTracker::new()));
+        let client = RpcClient::new(ours);
+        client.call(HELLO, json!({}), CALL_TIMEOUT).await.unwrap();
+        let about = json!({ "engine": "aliasmode", "version": "159.0" });
+        let ended = until_installed(&client, about).await;
+        assert_eq!(program.1.load(Ordering::Relaxed), states.len());
+        ended
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn whoever_waits_for_a_browser_hears_when_it_is_there() {
+        let loads = json!({ "state": "downloading", "done": 1 });
+        let unpacks = json!({ "state": "unpacking", "done": 1 });
+        let installed = json!({ "state": "installed" });
+        let ended = ends_with(&[loads.clone(), unpacks, installed]).await;
+        assert_eq!(ended.unwrap().state, EngineState::Installed);
+
+        let failed = json!({ "state": "failed", "problem": "network" });
+        let failed = ends_with(&[loads.clone(), failed]).await.unwrap_err();
+        assert_eq!(failed.exit(), Exit::CommandFailed);
+        let told = failed.explain(Locale::En);
+        assert!(told.contains("problem=network"), "{told}");
+
+        let paused = json!({ "state": "paused", "done": 1 });
+        let stopped = ends_with(&[loads, paused]).await.unwrap_err();
+        assert!(matches!(stopped, Failure::Command(error) if error.code == ErrorCode::Cancelled));
+    }
 
     #[test]
     fn missing_yes_has_its_own_exit_code_and_a_hint() {

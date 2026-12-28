@@ -199,7 +199,7 @@ hiddenpool-console cli profile_list
 hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
 ```
 
-Dangerous commands need the `--yes` flag. In PowerShell 5, escape quotes inside JSON as `\"`.
+Dangerous commands need the `--yes` flag. With `--wait`, `engine_install` answers when the browser is installed. In PowerShell 5, escape quotes inside JSON as `\"`.
 
 On a Mac, the program itself takes the commands:
 
@@ -225,7 +225,7 @@ Whoever gets the folder can open the rest: the cookies of Chrome profiles on a M
 
 ## Updating and uninstalling
 
-When a new version is out, a bar with an **Update** button appears at the top of the window. HiddenPool downloads the update, verifies its signature and installs it once all browsers are closed.
+When a new version is out, a bar with an **Update** button appears at the top of the window. HiddenPool downloads the update, verifies its signature and installs it once all browsers are closed and agents have finished their work. If you quit first, the update is installed then.
 
 **Uninstalling on Windows.** Remove HiddenPool in Windows Settings. Your profiles and settings stay on the disk unless you choose to delete them. For the portable version, run `hiddenpool uninstall-cleanup --remove-data` in its folder and then delete the folder. If you only delete the folder, the key of the proxy passwords stays in Credential Manager.
 

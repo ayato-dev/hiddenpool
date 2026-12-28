@@ -5,7 +5,7 @@ use gpui_kit::{
     AnyElement, App, Context, IntoElement as _, ParentElement as _, SharedString, Window,
 };
 use hp_domain::command::upkeep::{UpdateCancel, UpdateCheck, UpdateInstall, UpdateStatus};
-use hp_domain::update::{Release, UpdateProblem, UpdateState};
+use hp_domain::update::{NeededBy, Release, UpdateProblem, UpdateState};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
 use hp_ui::components::setting_row::{Note, SettingRow};
@@ -77,6 +77,16 @@ fn about(key: &str, release: &Release, cx: &App) -> SharedString {
     i18n::text_with(key, "version", &release.version, cx)
 }
 
+fn waiting(release: &Release, needed_by: Option<NeededBy>, cx: &App) -> SharedString {
+    let key = match needed_by {
+        Some(NeededBy::Browsers) => "updates.waiting.browsers",
+        Some(NeededBy::Work) => "updates.waiting.work",
+        Some(NeededBy::Agents) => "updates.waiting.agents",
+        None => "updates.restarting",
+    };
+    about(key, release, cx)
+}
+
 fn explain(problem: UpdateProblem, cx: &App) -> SharedString {
     let key = match problem {
         UpdateProblem::Network => "network",
@@ -107,17 +117,10 @@ pub fn bar(cx: &App) -> Option<Banner> {
             .child(press("update-cancel", "confirm.cancel", |cx| {
                 cancel(false, cx);
             })),
-        UpdateState::Waiting { release } => {
-            let open = Ui::global(cx).profiles.read(cx).lists().open_count();
-            let text = if open == 0 {
-                about("updates.restarting", release, cx)
-            } else {
-                about("updates.waiting", release, cx)
-            };
-            banner(text).child(press("update-cancel", "confirm.cancel", |cx| {
+        UpdateState::Waiting { release, needed_by } => banner(waiting(release, *needed_by, cx))
+            .child(press("update-cancel", "confirm.cancel", |cx| {
                 cancel(false, cx);
-            }))
-        }
+            })),
         UpdateState::Failed {
             problem,
             release: Some(_),
@@ -185,8 +188,8 @@ pub fn row(title: SharedString, cx: &App) -> AnyElement {
         UpdateState::Downloading { release } => {
             row.note(Some(told(about("updates.downloading", release, cx))))
         }
-        UpdateState::Waiting { release } => {
-            row.note(Some(told(about("updates.waiting", release, cx))))
+        UpdateState::Waiting { release, needed_by } => {
+            row.note(Some(told(waiting(release, *needed_by, cx))))
         }
     }
     .into_any_element()

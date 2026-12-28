@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Rights};
-use hp_domain::command::agents::{AgentCreate, AgentRenew, NewKey};
+use hp_domain::command::agents::{AgentCreate, AgentList, AgentRenew, NewKey};
 use hp_domain::command::{Command, Request};
 use hp_domain::profile::AgentName;
 use hp_ui::components::action::{Action, ActionLook};
@@ -127,13 +127,42 @@ fn write_down(program: Program, new: Task<Option<NewKey>>, cx: &mut App) -> Join
     })
 }
 
-/// Forgets an agent in the settings of its program.
-pub fn forget(card: &AgentCard, cx: &App) {
-    let program = Program::of(card.name.as_str());
-    let (places, hint) = (Ui::global(cx).places.clone(), card.hint.clone());
-    cx.background_executor()
-        .spawn(async move { program.disconnect(&places, &hint) })
-        .detach();
+/// Forgets an agent in the settings of its program, and tells where its entry has stayed.
+pub fn forget(card: &AgentCard, cx: &mut App) {
+    let ui = Ui::global(cx);
+    let agents = ui.agents.read(cx).list().agents.iter();
+    let stayed = agents.filter(|agent| agent.id != card.id);
+    let stayed: Vec<_> = stayed.map(|agent| agent.hint.clone()).collect();
+    let (program, hint) = (Program::of(card.name.as_str()), card.hint.clone());
+    let places = ui.places.clone();
+    let left = cx.background_spawn(async move { program.disconnect(&places, &hint, &stayed) });
+    cx.spawn(async move |cx| {
+        let left = left.await;
+        if left.is_empty() {
+            return;
+        }
+        let files = left.iter().map(|file| file.display().to_string());
+        let files = files.collect::<Vec<_>>().join("\n");
+        cx.update(|cx| {
+            let text = i18n::text_with("agents.stays", "files", &files, cx);
+            window::tell_error(&text, cx);
+        });
+    })
+    .detach();
+}
+
+/// Programs that start ours find it again when it has moved since the last time.
+pub fn lead_again(cx: &App) {
+    let ui = Ui::global(cx);
+    let (list, places) = (ui.core.call(AgentList {}), ui.places.clone());
+    let work = async move {
+        let Ok(list) = list.await else { return };
+        for agent in &list.agents {
+            let program = Program::of(agent.name.as_str());
+            program.lead_again(&places, &agent.hint, |key| programs::way(&list, key));
+        }
+    };
+    cx.background_spawn(work).detach();
 }
 
 /// What to put where, for whoever does it with their own hands.
@@ -189,8 +218,12 @@ fn copy(id: impl Into<ElementId>, recipe: &Recipe, look: ActionLook, cx: &App) -
 
 /// Every text below the words about its place. The place of several versions is told once.
 fn blocks(recipes: &[Recipe], cx: &App) -> Vec<AnyElement> {
-    // The buttons of all of them are in sight at once.
-    let height = px(if recipes.len() > 1 { 140. } else { 260. });
+    // All of them are in sight at once, with what is below.
+    let height = px(match recipes.len() {
+        1 => 260.,
+        2 => 140.,
+        _ => 110.,
+    });
     let mut blocks = Vec::new();
     let mut told = None;
     for (ix, recipe) in recipes.iter().enumerate() {

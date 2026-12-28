@@ -6,6 +6,7 @@ mod words;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -36,6 +37,8 @@ use asks::{Asks, Mark, Told};
 const KEY_BYTES: usize = 32;
 const HINT: usize = 4;
 const MOST_AGENTS: usize = 50;
+/// An agent thinks between two calls. One that is silent for longer has done its work.
+const THINKS_FOR: Duration = Duration::from_mins(2);
 
 struct Inner {
     store: Store,
@@ -51,6 +54,14 @@ struct Inner {
     asks: Asks,
     state: Mutex<(Door, u16)>,
     open: tokio::sync::Mutex<Option<(hp_mcp::Door, u16)>>,
+    calls: Mutex<Calls>,
+}
+
+/// Those of all agents.
+#[derive(Clone, Copy, Default)]
+struct Calls {
+    at_work: usize,
+    last_end: Option<Instant>,
 }
 
 fn tell(events: &broadcast::Sender<CoreEvent>) {
@@ -97,6 +108,7 @@ impl AgentsService {
                 asks: Asks::default(),
                 state: Mutex::new((Door::Closed, 0)),
                 open: tokio::sync::Mutex::default(),
+                calls: Mutex::default(),
             }),
         }
     }
@@ -174,6 +186,14 @@ impl AgentsService {
         }
     }
 
+    /// Whether an agent is in the middle of something, though no browser may be open.
+    pub fn are_at_work(&self) -> bool {
+        let is_open = matches!(self.state().0, Door::Open { .. });
+        let Calls { at_work, last_end } = *lock(&self.inner.calls);
+        let thinks = last_end.is_some_and(|end| end.elapsed() < THINKS_FOR);
+        is_open && (at_work > 0 || thinks || !self.inner.asks.open().is_empty())
+    }
+
     pub async fn list(&self) -> Result<AgentListOutput, CoreError> {
         let (door, port) = self.state().clone();
         Ok(AgentListOutput {
@@ -217,13 +237,12 @@ impl AgentsService {
     pub async fn update(&self, request: AgentUpdate) -> Result<AgentCard, CoreError> {
         let AgentUpdate {
             agent_id,
-            name,
             rights,
             forget,
         } = request;
         let agents = self.inner.store.agents();
         let old = agents.get(agent_id).await?.rights;
-        let card = agents.update(agent_id, name, rights, forget).await?;
+        let card = agents.update(agent_id, rights, forget).await?;
         // It may be in the middle of what it may not do any more.
         if card.rights.takes_away_from(&old) {
             self.show_out(Some(agent_id));
@@ -441,6 +460,10 @@ impl Call {
 impl Drop for Call {
     fn drop(&mut self) {
         let service = self.service.clone();
+        let mut calls = lock(&service.inner.calls);
+        calls.at_work -= 1;
+        calls.last_end = Some(Instant::now());
+        drop(calls);
         let entry = JournalEntry {
             id: 0,
             at: self.at,
@@ -582,6 +605,7 @@ impl Host for AgentsService {
             consent: None,
             error: Some(ErrorCode::Cancelled),
         };
+        lock(&self.inner.calls).at_work += 1;
         match Command::from_json(name.as_str(), params, &Caller::System) {
             Ok(mut command) => {
                 core.settle(&mut command).await;

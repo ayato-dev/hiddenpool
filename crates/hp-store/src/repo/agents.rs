@@ -173,7 +173,6 @@ impl AgentsRepo {
     pub async fn update(
         &self,
         id: AgentId,
-        name: Option<AgentName>,
         rights: Option<Rights>,
         forget: Option<Allowed>,
     ) -> Result<AgentCard, StoreError> {
@@ -181,14 +180,6 @@ impl AgentsRepo {
             .write(move |conn| {
                 get(conn, id)?;
                 let own = id.to_string();
-                if let Some(name) = name {
-                    let key = name.key();
-                    check_name_is_free(conn, TABLE, (name.as_str(), &key), &own)?;
-                    conn.execute(
-                        "UPDATE agent SET name = ?2, name_key = ?3 WHERE id = ?1",
-                        (&own, name.as_str(), key),
-                    )?;
-                }
                 if let Some(rights) = rights {
                     conn.execute(
                         "UPDATE agent SET rights = ?2 WHERE id = ?1",

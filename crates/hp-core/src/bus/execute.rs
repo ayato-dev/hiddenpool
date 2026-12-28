@@ -166,16 +166,11 @@ impl Core {
             Command::UpdateCheck(_) => done(&Box::pin(self.inner.updates.check()).await),
             Command::UpdateInstall(_) => {
                 let (looks, ends) = (self.weak(), self.weak());
-                let is_free = move || {
+                let needed_by = move || {
                     let core = looks.upgrade();
-                    async move {
-                        match core {
-                            Some(core) => core.make_sure_idle().await.is_ok(),
-                            None => true,
-                        }
-                    }
+                    async move { core?.needed_by().await }
                 };
-                self.inner.updates.install(is_free, move |after| {
+                self.inner.updates.install(needed_by, move |after| {
                     if let Some(core) = ends.upgrade() {
                         core.end_with(after);
                     }

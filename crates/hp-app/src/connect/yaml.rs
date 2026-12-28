@@ -204,16 +204,23 @@ impl Lines {
         }
     }
 
-    fn remove(&mut self, path: &[&str]) -> Result<(), Unreadable> {
+    /// The line of the last name of the `path`, and that of the name before it.
+    fn place_of(&self, path: &[&str]) -> Result<Option<(Option<usize>, usize)>, Unreadable> {
         let (mut table, mut found) = (None, None);
         for name in path {
             table = found;
             found = self.find(self.table(table)?, name);
             if found.is_none() {
-                return Ok(());
+                break;
             }
         }
-        let Some(found) = found else { return Ok(()) };
+        Ok(found.map(|found| (table, found)))
+    }
+
+    fn remove(&mut self, path: &[&str]) -> Result<(), Unreadable> {
+        let Some((table, found)) = self.place_of(path)? else {
+            return Ok(());
+        };
         self.all.drain(found..self.below(found).end);
         // A name with nothing below it is no table.
         if let Some(table) = table
@@ -231,6 +238,13 @@ pub fn merge(text: &str, ours: &Map<String, Value>) -> Result<String, Unreadable
     let mut lines = Lines::read(text)?;
     lines.merge(None, ours)?;
     Ok(lines.all.concat())
+}
+
+/// What is written at the end of the `path`.
+pub fn text_at(text: &str, path: &[&str]) -> Result<Option<String>, Unreadable> {
+    let lines = Lines::read(text)?;
+    let place = lines.place_of(path)?;
+    Ok(place.map(|(_, found)| lines.all[found..lines.below(found).end].concat()))
 }
 
 /// Takes out what is at the end of the `path`.

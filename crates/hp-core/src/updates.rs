@@ -11,7 +11,7 @@ use hp_domain::backup::CopyKind;
 use hp_domain::event::CoreEvent;
 use hp_domain::extension::compare_versions;
 use hp_domain::subscription::FetchProblem;
-use hp_domain::update::{Release, UpdateProblem, UpdateState};
+use hp_domain::update::{NeededBy, Release, UpdateProblem, UpdateState};
 use hp_domain::{Clock, settings::Settings};
 use hp_engines::{PLATFORM, WayOut, load};
 use hp_platform::digits;
@@ -24,6 +24,7 @@ use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::broadcast;
+use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
 use crate::app_env::AppEnv;
@@ -34,6 +35,8 @@ const FIRST_LOOK_IN: Duration = Duration::from_mins(2);
 const LOOK_EVERY: Duration = Duration::from_hours(24);
 /// How often a version that is ready looks whether its turn has come.
 const TURN_EVERY: Duration = Duration::from_secs(2);
+/// Agents that go on without a browser do not keep a version away for longer.
+const AGENTS_HAVE: Duration = Duration::from_mins(30);
 const LARGEST_LIST: usize = 64 << 10;
 const LARGEST_PACKAGE: usize = 256 << 20;
 /// The layout of the list this program understands.
@@ -88,15 +91,22 @@ impl Kind {
     }
 }
 
+/// A newer version on the disk, checked and ready to take the place of this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewVersion {
+    /// This installer puts it in place.
+    Installer(PathBuf),
+    /// The files in this folder take the places of ours.
+    Files(PathBuf),
+}
+
 /// What happens after the program has ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AfterQuit {
     /// It starts again.
     Restart,
-    /// The installer puts the newer version in place and starts it.
-    Install(PathBuf),
-    /// The files in this folder take the places of ours.
-    Replace(PathBuf),
+    /// A newer version takes its place. It `starts`, unless the person has closed the program.
+    Update { version: NewVersion, starts: bool },
     /// The program leaves this computer. On Windows its uninstaller does that.
     #[cfg(target_os = "macos")]
     Remove { with_data: bool },
@@ -150,6 +160,8 @@ struct Inner {
     kind: Option<Kind>,
     state: Mutex<UpdateState>,
     found: Mutex<Option<Found>>,
+    /// Waits for its turn.
+    ready: Mutex<Option<NewVersion>>,
     /// Breaks off the wait for the turn of a version.
     stop: Mutex<CancellationToken>,
 }
@@ -211,6 +223,7 @@ impl UpdatesService {
             kind,
             state: Mutex::new(state),
             found: Mutex::default(),
+            ready: Mutex::default(),
             stop: Mutex::default(),
         }))
     }
@@ -240,7 +253,7 @@ impl UpdatesService {
         tokio::spawn(async move {
             let mut pause = FIRST_LOOK_IN;
             loop {
-                tokio::time::sleep(pause).await;
+                sleep(pause).await;
                 pause = LOOK_EVERY;
                 let settings = this.0.parts.settings.view().await.db;
                 if settings.updates_auto_check {
@@ -331,11 +344,11 @@ impl UpdatesService {
         }))
     }
 
-    /// Brings the version that was found. `is_free` tells whether nobody needs this program
-    /// now, and `end` ends it with what follows.
-    pub fn install<F: Future<Output = bool> + Send + 'static>(
+    /// Brings the version that was found. `needed_by` tells who needs this program now, and `end`
+    /// ends it with what follows.
+    pub fn install<F: Future<Output = Option<NeededBy>> + Send + 'static>(
         &self,
-        is_free: impl Fn() -> F + Send + Sync + 'static,
+        needed_by: impl Fn() -> F + Send + Sync + 'static,
         end: impl FnOnce(AfterQuit) + Send + 'static,
     ) {
         let Some(found) = lock(&self.0.found).clone() else {
@@ -359,34 +372,43 @@ impl UpdatesService {
         let this = self.clone();
         tokio::spawn(async move {
             let work = async {
-                let after = this.bring(&found).await?;
-                this.set(UpdateState::Waiting {
-                    release: release.clone(),
-                });
-                loop {
-                    while !is_free().await {
-                        tokio::time::sleep(TURN_EVERY).await;
-                    }
-                    this.copy_the_data().await;
-                    // That may take long, and somebody may need the program again.
-                    if is_free().await {
-                        return Ok(after);
-                    }
-                }
+                let version = this.bring(&found).await?;
+                *lock(&this.0.ready) = Some(version);
+                let tell = |needed_by| {
+                    let release = release.clone();
+                    this.set(UpdateState::Waiting { release, needed_by });
+                };
+                until_its_turn(needed_by, tell, || this.copy_the_data()).await;
+                Ok(())
             };
-            let after = tokio::select! {
-                () = stop.cancelled() => return this.set(UpdateState::Available { release }),
-                after = work => after,
+            let ended = tokio::select! {
+                () = stop.cancelled() => None,
+                ended = work => Some(ended),
             };
-            let after = match after {
-                Ok(after) => after,
-                Err(problem) => {
+            let ready = lock(&this.0.ready).take();
+            match ended {
+                None => this.set(UpdateState::Available { release }),
+                Some(Err(problem)) => {
                     let release = Some(release);
-                    return this.set(UpdateState::Failed { problem, release });
+                    this.set(UpdateState::Failed { problem, release });
                 }
-            };
-            end(after);
+                Some(Ok(())) => {
+                    if let Some(version) = ready {
+                        end(AfterQuit::Update {
+                            version,
+                            starts: true,
+                        });
+                    }
+                }
+            }
         });
+    }
+
+    /// The version that waits for its turn, when the program ends before that.
+    pub async fn take_ready(&self) -> Option<NewVersion> {
+        let ready = lock(&self.0.ready).take()?;
+        self.copy_the_data().await;
+        Some(ready)
     }
 
     async fn copy_the_data(&self) {
@@ -422,7 +444,7 @@ impl UpdatesService {
     }
 
     /// The package on the disk, checked and ready to take the place of this program.
-    async fn bring(&self, found: &Found) -> Result<AfterQuit, UpdateProblem> {
+    async fn bring(&self, found: &Found) -> Result<NewVersion, UpdateProblem> {
         let Found { release, package } = found;
         let folder = self.folder();
         let bytes = self.load(&package.url, LARGEST_PACKAGE).await?;
@@ -446,11 +468,11 @@ impl UpdatesService {
             std::fs::create_dir_all(&folder)?;
             if kind == Some(Kind::Portable) {
                 unpack(&bytes, &folder)?;
-                return Ok(AfterQuit::Replace(folder));
+                return Ok(NewVersion::Files(folder));
             }
             let installer = folder.join(name);
             std::fs::write(&installer, bytes)?;
-            Ok(AfterQuit::Install(installer))
+            Ok(NewVersion::Installer(installer))
         };
         let put = tokio::task::spawn_blocking(put).await;
         let put = put.map_err(std::io::Error::other).flatten();
@@ -458,6 +480,40 @@ impl UpdatesService {
             tracing::error!(%error, "a new version is not put on the disk");
             UpdateProblem::Disk
         })
+    }
+}
+
+/// Waits until nobody needs this program, and copies the data then. `tell` hears who needs it.
+async fn until_its_turn<N, C>(
+    needed_by: impl Fn() -> N,
+    tell: impl Fn(Option<NeededBy>),
+    copy: impl Fn() -> C,
+) where
+    N: Future<Output = Option<NeededBy>>,
+    C: Future<Output = ()>,
+{
+    let mut since = Instant::now();
+    let (mut told, mut is_copied) = (None, false);
+    loop {
+        let needed_by = needed_by().await;
+        if needed_by == Some(NeededBy::Browsers) {
+            since = Instant::now();
+        }
+        let needed_by =
+            needed_by.filter(|by| *by != NeededBy::Agents || since.elapsed() < AGENTS_HAVE);
+        if told.replace(needed_by) != Some(needed_by) {
+            tell(needed_by);
+        }
+        if needed_by.is_some() {
+            is_copied = false;
+            sleep(TURN_EVERY).await;
+        } else if is_copied {
+            return;
+        } else {
+            // That may take long, and somebody may need the program again.
+            copy().await;
+            is_copied = true;
+        }
     }
 }
 
@@ -502,4 +558,49 @@ fn unpack(package: &[u8], into: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// How long a version waits, and how often the data are copied for it.
+    async fn waited(needed_by: impl Fn(Duration) -> Option<NeededBy>) -> (Duration, usize) {
+        let (since, copies) = (Instant::now(), Cell::new(0));
+        let needed_by = || std::future::ready(needed_by(since.elapsed()));
+        let copy = || async {
+            sleep(Duration::from_secs(5)).await;
+            copies.set(copies.get() + 1);
+        };
+        until_its_turn(needed_by, |_| {}, copy).await;
+        (since.elapsed(), copies.get())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_that_never_stops_does_not_keep_a_version_away_for_good() {
+        // It has worked in a browser first, and nobody hurries it then.
+        let worked = Duration::from_hours(5);
+        let needed_by = |now| {
+            if now < worked {
+                NeededBy::Browsers
+            } else {
+                NeededBy::Agents
+            }
+        };
+        let (waited, copies) = waited(|now| Some(needed_by(now))).await;
+        let turn = worked + AGENTS_HAVE;
+        assert!(waited + TURN_EVERY > turn && copies == 1, "{waited:?}");
+        assert!(waited < turn + Duration::from_secs(10), "{waited:?}");
+    }
+
+    /// The person opens a profile while the data are copied.
+    #[tokio::test(start_paused = true)]
+    async fn a_browser_that_opens_at_the_last_moment_is_waited_for() {
+        let open = Duration::from_secs(3)..Duration::from_hours(9);
+        let opens = |now| open.contains(&now).then_some(NeededBy::Browsers);
+        let (waited, copies) = waited(opens).await;
+        assert!(waited > open.end && copies == 2, "{waited:?} {copies}");
+    }
 }

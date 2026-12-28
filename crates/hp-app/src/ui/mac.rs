@@ -5,6 +5,7 @@ use gpui_kit::{
     Action, App, Application, GraphicalEnvironment, Menu, MenuItem, OsAction, SharedString,
     WindowingRequest,
 };
+use hp_domain::command::Caller;
 use hp_platform::event_loop::{self, QuitRequest};
 
 use super::actions::{
@@ -32,7 +33,7 @@ pub fn follow_the_system(cx: &App) {
         app.update(|cx| match request {
             QuitRequest::Person => super::quit(cx),
             // The browsers are asked to close as well; a question would only keep the Mac on.
-            QuitRequest::System => Ui::global(cx).core.quit(),
+            QuitRequest::System => Ui::global(cx).core.quit(Caller::System),
         });
     });
 }

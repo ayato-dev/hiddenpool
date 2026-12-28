@@ -268,7 +268,7 @@ impl Program {
         })
     }
 
-    /// Agents are called after their program, unless the person has renamed them.
+    /// Agents are called after their program, with a number when there are several.
     pub fn of(name: &str) -> Self {
         // What it was called by older versions.
         if name.starts_with("Codex") {
@@ -303,24 +303,36 @@ impl Program {
         failed.map_or(Ok(()), Err)
     }
 
-    /// Takes our entry out of the settings of the program, if it is the one with this key: its
-    /// last letters are the `hint`.
-    pub fn disconnect(self, places: &Places, hint: &str) {
+    /// Takes our entry out of the settings of the program, if its key is the one of the agent that
+    /// is `gone`. An agent is known by the last letters of its key. Answers with the files that
+    /// have an entry all the same, and with a key of none of those who have `stayed`.
+    pub fn disconnect(self, places: &Places, gone: &str, stayed: &[String]) -> Vec<PathBuf> {
+        let mut files = places.files(self);
+        files.retain(|(shape, file)| {
+            let is_out = forget(*shape, file, gone, stayed).unwrap_or_else(|error| {
+                tracing::warn!(%error, "an agent that is gone stays in the settings of its program");
+                false
+            });
+            !is_out
+        });
+        files.into_iter().map(|(_, file)| file).collect()
+    }
+
+    /// Our program has moved, and this one still starts it from where it was. Its entry is led to
+    /// where it is now: the `way` in with the key the entry has already.
+    pub fn lead_again(self, places: &Places, hint: &str, way: impl Fn(&str) -> Way) {
         for (shape, file) in places.files(self) {
-            let has_key = |text: &str| {
-                let mut keys = text.split(hp_mcp::KEY_PREFIX).skip(1);
-                keys.any(|rest| {
-                    let is_part =
-                        |letter: char| letter.is_ascii_alphanumeric() || "-_".contains(letter);
-                    let end = rest.find(|letter| !is_part(letter)).unwrap_or(rest.len());
-                    rest[..end].ends_with(hint)
-                })
+            let text = read(&file).unwrap_or_default();
+            let ours = shape.ours(&text);
+            let Some(key) = keys(&ours).find(|key| key.ends_with(hint)) else {
+                continue;
             };
-            if !fs::read_to_string(&file).is_ok_and(|text| has_key(&text)) {
+            if shape.program(&text).is_none_or(|program| program.exists()) {
                 continue;
             }
-            if let Err(error) = change(shape, &file, None) {
-                tracing::warn!(%error, "an agent that is gone stays in the settings of its program");
+            match change(shape, &file, Some(&way(key))) {
+                Ok(()) => tracing::info!(program = ?self, "a program finds ours again"),
+                Err(error) => tracing::warn!(%error, "a program looks for ours where it was"),
             }
         }
     }
@@ -331,8 +343,6 @@ impl Program {
         if files.is_empty() {
             files.extend(self.usual_file(places));
         }
-        // Several files of one kind are the same file for its older and newer versions.
-        files.dedup_by_key(|(shape, _)| *shape);
         let recipes = files
             .iter()
             .flat_map(|(shape, file)| shape.recipes(file, way));
@@ -373,25 +383,50 @@ impl Program {
     }
 }
 
+/// See [`Program::disconnect`]. `false`: an entry is there, and nobody comes in with its key.
+fn forget(shape: Shape, file: &Path, gone: &str, stayed: &[String]) -> Result<bool, Trouble> {
+    let ours = shape.ours(&read(file)?);
+    let has = |hint: &str| keys(&ours).any(|key| key.ends_with(hint));
+    if has(gone) {
+        change(shape, file, None)?;
+        return Ok(true);
+    }
+    Ok(keys(&ours).next().is_none() || stayed.iter().any(|hint| has(hint)))
+}
+
 /// Reads the file, changes our entry in it and puts it back whole.
 fn change(shape: Shape, file: &Path, way: Option<&Way>) -> Result<(), Trouble> {
     if way.is_some() && shape == Shape::OpenCode(None) {
         return Err(Trouble::Unclear);
     }
     let _lock = (shape == Shape::ClaudeCode).then(|| Lock::take(file));
-    let old = match fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error.into()),
-    };
-    // Some programs of Windows put an invisible mark at the beginning.
-    let old = old.trim_start_matches('\u{feff}');
-    let new = shape.put(old, way);
+    let old = read(file)?;
+    let new = shape.put(&old, way);
     let new = new.map_err(|Unreadable| Trouble::Unreadable(file.to_owned()))?;
     if new != old {
         replace(file, &new)?;
     }
     Ok(())
+}
+
+/// A file that is not there says nothing.
+fn read(file: &Path) -> io::Result<String> {
+    match fs::read_to_string(file) {
+        // Some programs of Windows put an invisible mark at the beginning.
+        Ok(text) => Ok(text.trim_start_matches('\u{feff}').to_owned()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// The keys of agents in a text, whatever it is.
+fn keys(text: &str) -> impl Iterator<Item = &str> {
+    let is_part = |letter: char| letter.is_ascii_alphanumeric() || "-_".contains(letter);
+    text.match_indices(hp_mcp::KEY_PREFIX)
+        .map(move |(start, _)| {
+            let key = &text[start..];
+            &key[..key.find(|letter| !is_part(letter)).unwrap_or(key.len())]
+        })
 }
 
 /// Nobody ever sees half of the file, and its rights stay as they were. A link stays a link.
@@ -532,6 +567,35 @@ impl Shape {
             Self::Hermes => yaml::remove(text, path),
             _ => json::remove(text, path),
         }
+    }
+
+    /// What is written at the end of the `path`.
+    fn text_at(self, text: &str, path: &[&str]) -> Result<Option<String>, Unreadable> {
+        match self {
+            Self::Codex => toml::text_at(text, path),
+            Self::Hermes => yaml::text_at(text, path),
+            _ => json::text_at(text, path),
+        }
+    }
+
+    /// What the settings say of us: our entry, or everything when nobody can tell where it is.
+    fn ours(self, text: &str) -> String {
+        let entries = self.paths().iter().map(|path| self.text_at(text, path));
+        let entries: Result<Vec<_>, _> = entries.collect();
+        match entries {
+            Ok(entries) => entries.into_iter().flatten().collect(),
+            Err(Unreadable) => text.to_owned(),
+        }
+    }
+
+    /// The program our entry starts. Most programs go to an address instead.
+    fn program(self, text: &str) -> Option<PathBuf> {
+        if !matches!(self, Self::ClaudeDesktop | Self::Codex) {
+            return None;
+        }
+        let path = [self.paths().first()?, &["command"][..]].concat();
+        let program = self.text_at(text, &path).ok()??;
+        Some(program.into())
     }
 
     /// The text of the settings with our entry, or without it when there is no `way`. What the

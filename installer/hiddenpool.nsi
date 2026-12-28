@@ -35,8 +35,9 @@ AllowSkipFiles off
 !define RUNS 3
 ; Beside the program: the folders with data it could not delete, see the same file.
 !define LEFT "left.txt"
-; Beside the program too: the files of the version before until the new ones are there. The next
-; start of the program deletes what could not be deleted at once, see crates/hp-app/src/after.
+; Beside the program too: the new files until all of them are there, and then those of the version
+; before. The next start of the program deletes what is still there, see crates/hp-app/src/after.
+!define NEW "hiddenpool.new"
 !define OLD "hiddenpool.old"
 ; What it answers when it could not open its window, see crates/hp-app/src/ui/setup/mod.rs.
 !define NO_WINDOW 70
@@ -96,9 +97,10 @@ LangString SomeStay ${LANG_RUSSIAN} "Не удалось удалить част
 Var Present
 ; What it is asked before anything is done to it.
 Var Question
-; Where its files wait until all the new ones are there, and whether all of them do.
+; Where its files wait until all the new ones are in place. Empty: nothing has changed yet.
 Var Aside
-Var IsAside
+; How many of the new files are in place.
+Var Changed
 Var RemovesData
 Var DataBox
 ; The folders with data that could not be deleted.
@@ -178,20 +180,29 @@ Function CheckFolder
   ${EndIf}
 FunctionEnd
 
-; Everything an installation consists of.
-!macro ForEachFile do
-  !insertmacro ${do} "${EXE}"
-  !insertmacro ${do} "${CONSOLE}"
-  !insertmacro ${do} "LICENSE-MIT"
-  !insertmacro ${do} "LICENSE-APACHE"
-  !insertmacro ${do} "NOTICE"
-  !insertmacro ${do} "THIRD_PARTY_LICENSES.txt"
-  !insertmacro ${do} "uninstall.exe"
+; Everything an installation consists of. The program itself is the last: until it changes, it is
+; the one before.
+!macro ForEachFile act
+  !insertmacro ${act} "${CONSOLE}"
+  !insertmacro ${act} "LICENSE-MIT"
+  !insertmacro ${act} "LICENSE-APACHE"
+  !insertmacro ${act} "NOTICE"
+  !insertmacro ${act} "THIRD_PARTY_LICENSES.txt"
+  !insertmacro ${act} "uninstall.exe"
+  !insertmacro ${act} "${EXE}"
+!macroend
+
+; Waits until the new file is on the disk: what Windows has only in its memory goes with the power.
+!macro Flush name
+  ; GENERIC_WRITE, FILE_SHARE_READ and OPEN_EXISTING.
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\${NEW}\${name}", i 0x40000000, i 1, p 0, i 3, i 0, p 0) p .r1'
+  System::Call 'kernel32::FlushFileBuffers(p r1)'
+  System::Call 'kernel32::CloseHandle(p r1)'
 !macroend
 
 ; Windows does not let anybody write over a program that runs, and a helper of an agent may
 ; still do. But it can be moved.
-!macro PutAside name
+!macro Change name
   ${If} ${FileExists} "$Present\${name}"
     ClearErrors
     Rename "$Present\${name}" "$Aside\${name}"
@@ -199,12 +210,30 @@ FunctionEnd
       Abort
     ${EndIf}
   ${EndIf}
+  ; In a folder the person has chosen there may be something of the same name.
+  Delete "$INSTDIR\${name}"
+  StrCpy $1 0
+  ${Do}
+    ClearErrors
+    Rename "$INSTDIR\${NEW}\${name}" "$INSTDIR\${name}"
+    ${IfNot} ${Errors}
+      ${ExitDo}
+    ${EndIf}
+    ; An antivirus may be looking at a file that has just come.
+    IntOp $1 $1 + 1
+    ${If} $1 > 20
+      Abort
+    ${EndIf}
+    Sleep 250
+  ${Loop}
+  IntOp $Changed $Changed + 1
 !macroend
 
-; What lies in its place is new only when all of the old files are aside.
+; The first of them have changed. The next one is where it was or aside.
 !macro PutBack name
-  ${If} $IsAside = 1
+  ${If} $Changed > 0
     Delete "$INSTDIR\${name}"
+    IntOp $Changed $Changed - 1
   ${EndIf}
   Rename "$Aside\${name}" "$Present\${name}"
 !macroend
@@ -229,6 +258,25 @@ Section
   ${IfNot} ${FileExists} "$Present\${EXE}"
     StrCpy $Present $INSTDIR
   ${EndIf}
+
+  ; This takes seconds, and the installation may be cut off meanwhile. So nothing changes until all of
+  ; it is there, and then only names do.
+  RMDir /r "$INSTDIR\${NEW}"
+  SetOutPath "$INSTDIR\${NEW}"
+  File "${SOURCE}\${EXE}"
+  File "${SOURCE}\${CONSOLE}"
+  File "${SOURCE}\LICENSE-MIT"
+  File "${SOURCE}\LICENSE-APACHE"
+  File "${SOURCE}\NOTICE"
+  File "${SOURCE}\THIRD_PARTY_LICENSES.txt"
+  ClearErrors
+  WriteUninstaller "$INSTDIR\${NEW}\uninstall.exe"
+  ${If} ${Errors}
+    Abort
+  ${EndIf}
+  !insertmacro ForEachFile Flush
+
+  ; As late as this: until now anybody could open the program, and it needs the files it has begun with.
   StrCpy $Question "instance-status"
   Call WaitUntilFree
 
@@ -241,21 +289,9 @@ Section
   ${If} ${Errors}
     Abort
   ${EndIf}
-  !insertmacro ForEachFile PutAside
-  StrCpy $IsAside 1
-
+  !insertmacro ForEachFile Change
   SetOutPath "$INSTDIR"
-  File "${SOURCE}\${EXE}"
-  File "${SOURCE}\${CONSOLE}"
-  File "${SOURCE}\LICENSE-MIT"
-  File "${SOURCE}\LICENSE-APACHE"
-  File "${SOURCE}\NOTICE"
-  File "${SOURCE}\THIRD_PARTY_LICENSES.txt"
-  ClearErrors
-  WriteUninstaller "$INSTDIR\uninstall.exe"
-  ${If} ${Errors}
-    Abort
-  ${EndIf}
+  RMDir "$INSTDIR\${NEW}"
   RMDir /r "$Present\${OLD}"
   RMDir "$Present"
   Call KeepAutostart
@@ -299,11 +335,14 @@ FunctionEnd
 
 ; Everything is as it was before, and the person gets the program back.
 Function .onInstFailed
-  !insertmacro ForEachFile PutBack
-  ; Only empty folders go.
+  ${If} $Aside != ""
+    !insertmacro ForEachFile PutBack
+    ; Only empty folders go.
+    RMDir "$Aside"
+    RMDir "$Present\${OLD}"
+  ${EndIf}
   SetOutPath "$TEMP"
-  RMDir "$Aside"
-  RMDir "$Present\${OLD}"
+  RMDir /r "$INSTDIR\${NEW}"
   RMDir "$INSTDIR"
   StrCpy $INSTDIR $Present
   Call StartAgain
@@ -392,6 +431,7 @@ Section "Uninstall"
   !insertmacro ForEachFile Remove
   Delete "$INSTDIR\hiddenpool*.old"
   RMDir /r "$INSTDIR\${OLD}"
+  RMDir /r "$INSTDIR\${NEW}"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   DeleteRegKey HKCU "${KEY}"

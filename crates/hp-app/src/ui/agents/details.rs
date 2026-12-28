@@ -219,7 +219,6 @@ impl Details {
             let take_back = move |_: &mut Window, cx: &mut App| {
                 let request = AgentUpdate {
                     agent_id: id,
-                    name: None,
                     rights: None,
                     forget: Some(taken.clone()),
                 };

@@ -5,17 +5,20 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use hp_domain::ProfileId;
 use hp_domain::backup::CopyKind;
 use hp_domain::profile::EngineId;
+use hp_domain::{ProfileId, SystemClock};
 use hp_platform::files::remove_folder;
 use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::process::{Identity, running_from};
+use hp_store::{Store, StoreError};
 
 use crate::args::Args;
+use crate::connect::{Places, Program};
 use crate::output::{err, out};
 use crate::paths::{instance_of, is_usual_root, resolve_existing_root};
 
@@ -71,6 +74,11 @@ pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
     let Some(data) = resolve_existing_root(args)?.filter(|_| remove_data) else {
         return Ok(ExitCode::SUCCESS);
     };
+    if let Some(places) = Places::of_this_person()
+        && let Err(error) = leave_programs(&data, &places)
+    {
+        err(&format!("HiddenPool: {error}"));
+    }
     if let Err(error) = hp_store::forget_key(&SystemKeychain, &instance_of(&data)?) {
         err(&format!("HiddenPool: {error}"));
     }
@@ -84,6 +92,28 @@ pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
         std::fs::write(exe.with_file_name(LEFT), told)?;
     }
     Ok(ExitCode::FAILURE)
+}
+
+/// Programs with agents would look for one that is gone, with keys that open nothing any more. The
+/// entry of another copy stays: it has other data, and other agents.
+fn leave_programs(data: &Path, places: &Places) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let agents = runtime.block_on(async {
+        let store = Store::open(data, Arc::new(SystemClock)).await?;
+        let agents = store.agents().list().await?;
+        store.close().await?;
+        Ok::<_, StoreError>(agents)
+    })?;
+    let hints: Vec<_> = agents.iter().map(|agent| agent.hint.clone()).collect();
+    for agent in agents {
+        let program = Program::of(agent.name.as_str());
+        for file in program.disconnect(places, &agent.hint, &hints) {
+            err(&format!("HiddenPool stays in {}", file.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Deletes the data, tells of what it cannot delete, and answers with that.
@@ -212,7 +242,55 @@ fn remove(place: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use hp_domain::agent::Rights;
+    use hp_domain::profile::AgentName;
+    use hp_store::KeyMark;
+
     use super::*;
+    use crate::connect::Way;
+
+    #[test]
+    fn programs_with_agents_forget_the_copy_that_goes_and_no_other() {
+        let (data, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let places = Places::inside(home.path());
+        let programs = [
+            (Program::Cursor, ".cursor", "mcp.json", "hpmcp_ours-aB3d"),
+            (Program::Codex, ".codex", "config.toml", "hpmcp_theirs-zZ9x"),
+        ];
+        let settings = programs.map(|(program, folder, file, key)| {
+            let folder = home.path().join(folder);
+            std::fs::create_dir(&folder).unwrap();
+            let way = Way {
+                address: "http://127.0.0.1:47811/mcp".to_owned(),
+                key: key.to_owned(),
+                program: "hiddenpool".to_owned(),
+                args: Vec::new(),
+            };
+            program.connect(&places, &way).unwrap();
+            folder.join(file)
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let store = Store::open(data.path(), Arc::new(SystemClock)).await;
+            let store = store.unwrap();
+            for (byte, name, hint) in [(1, "Cursor", "aB3d"), (2, "ChatGPT Codex", "cC4e")] {
+                let key = KeyMark {
+                    hash: [byte; 32],
+                    hint: hint.to_owned(),
+                };
+                let name = AgentName::new(name).unwrap();
+                let agents = store.agents();
+                agents.create(name, Rights::default(), key).await.unwrap();
+            }
+            store.close().await.unwrap();
+        });
+        leave_programs(data.path(), &places).unwrap();
+        let has_entry = settings.map(|file| {
+            let text = std::fs::read_to_string(file).unwrap();
+            text.contains("hiddenpool")
+        });
+        assert_eq!(has_entry, [false, true]);
+    }
 
     #[test]
     fn only_what_is_ours_is_taken_out_of_a_folder_of_the_person() {

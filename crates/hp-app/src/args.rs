@@ -80,7 +80,8 @@ pub struct CliArgs {
     #[arg(long, value_name = "JSON")]
     pub json: Option<String>,
 
-    /// Wait for a long operation to finish.
+    /// Wait for the end of what goes on after the answer: a download of a browser, a check of its
+    /// files or the end of the program.
     #[arg(long)]
     pub wait: bool,
 

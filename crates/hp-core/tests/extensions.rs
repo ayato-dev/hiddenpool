@@ -17,6 +17,7 @@ use common::{TestCore, core_in, core_with_catalogue, core_with_stores, test_core
 use hp_core::TestHooks;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::ErrorCode;
+use hp_domain::extension::Origin;
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use hp_extensions::ChromeId;
@@ -539,6 +540,63 @@ async fn a_package_the_store_has_not_signed_is_not_from_the_store() {
         library(&core).await["extensions"].as_array().unwrap().len(),
         1
     );
+}
+
+/// Somebody answers in the place of the store. The hash is in the same answer, so it fits.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_comes_has_to_be_what_the_store_has_promised() {
+    let shelf = Shelf::open().await;
+    shelf.put_addon("1.5", &json!([]));
+    let core = core_with_stores(shelf.stores()).await;
+    let notes = json!({ "source": "https://addons.mozilla.org/en-US/firefox/addon/notes/" });
+    ask(&core, "extension_add", notes.clone()).await;
+    // An old version with a hole in it, under a new number.
+    shelf.put_addon("1.0", &json!([]));
+    let page = shelf.answers.lock().unwrap()["/addon/notes/"].clone();
+    let page = String::from_utf8(page).unwrap();
+    shelf.put(
+        "/addon/notes/",
+        page.replace(r#""version":"1.0""#, r#""version":"9.0""#),
+    );
+
+    // One of the Chrome Web Store whose newer version only its author has signed.
+    let author = Author::new();
+    let clock = |version: &str| {
+        let manifest = json!({ "manifest_version": 3, "name": "Clock", "version": version });
+        author.crx(&package(&manifest))
+    };
+    let file = core.dir.path().join("clock.crx");
+    std::fs::write(&file, clock("1.0")).unwrap();
+    let id = ask(&core, "extension_add", json!({ "source": file })).await["id"].take();
+    let extensions = core.store.extensions();
+    let known = extensions.get(serde_json::from_value(id).unwrap());
+    let mut known = known.await.unwrap();
+    known.card.origin = Origin::ChromeStore;
+    extensions.put(known).await.unwrap();
+    let newer = clock("2.0");
+    let answer = format!(
+        r#"<gupdate><app appid="{}"><updatecheck status="ok" version="2.0"
+        codebase="{}/files/clock.crx" hash_sha256="{}"/></app></gupdate>"#,
+        author.id(),
+        shelf.address,
+        hash(&newer)
+    );
+    shelf.put("response=updatecheck", answer);
+    shelf.put("/files/clock.crx", newer);
+
+    let updates = ask(&core, "extension_check_updates", json!({})).await;
+    assert_eq!(updates, json!({ "updated": 0, "waiting": 0 }));
+    // Nor does a person get it.
+    let added = core.dispatch(ui_env("extension_add", notes)).await;
+    assert!(added.is_err(), "{added:?}");
+    let library = library(&core).await;
+    let told = |name: &str| {
+        let mut cards = cards(&library).iter();
+        let card = cards.find(|card| card["name"]["first"] == name).unwrap();
+        (card["version"].clone(), card["problem"].clone())
+    };
+    assert_eq!(told("Notes"), (json!("1.5"), json!("another_one")));
+    assert_eq!(told("Clock"), (json!("1.0"), json!("signature")));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -993,7 +993,7 @@ proxies:
     cipher: "The cipher %{name} is insecure or unknown."
     plugin: "Shadowsocks plugins are not supported."
     carrier: "The transport %{name} is not supported."
-    behind: "The server is reached through another one, %{name}. Build such a chain manually."
+    behind: "This server is reached through another one, %{name}. Chains are not imported."
     server_key: "The key in the link is missing or damaged."
     server_settings: "The settings in the link are not compatible with each other."
     server_old: "The old VMess format with alterId is not supported."

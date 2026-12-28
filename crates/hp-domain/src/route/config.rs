@@ -4,11 +4,11 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io::Read as _;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use flate2::read::ZlibDecoder;
 use serde::de::{DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize as _, Deserializer};
@@ -43,6 +43,14 @@ const NO_SERVERS: [&str; 10] = [
     "reject",
 ];
 
+/// What only Clash can put around a server.
+const COVERS_OF_CLASH: [&str; 4] = [
+    "shadow-tls-opts",
+    "restls-opts",
+    "jls-opts",
+    "tlsmirror-opts",
+];
+
 type Read = Result<Listed, LineProblem>;
 
 /// Every server of a text in any form, a file or a plain list, with its number from one.
@@ -63,11 +71,8 @@ fn parse_config(text: &str, kind: &Protocol, most: usize) -> Option<Vec<(usize, 
         from_json(&serde_json::from_str(text).ok()?, most)?
     } else if text.lines().any(|line| line.starts_with("proxies:")) {
         let file = of_clash(text)?;
-        let proxies = Told(&file).rows("proxies");
-        let straight = Straight::of(&proxies);
-        let proxies = proxies.into_iter().take(most);
-        proxies
-            .map(|entry| straight.check(entry).and_then(|()| clash_entry(entry)))
+        servers(Told(&file).rows("proxies"), clash_entry)
+            .take(most)
             .collect()
     } else {
         let list: String = text.split_whitespace().collect();
@@ -83,6 +88,19 @@ fn parse_config(text: &str, kind: &Protocol, most: usize) -> Option<Vec<(usize, 
             .map(|(index, line)| (index + 1, line))
             .collect(),
     )
+}
+
+/// Every server among the entries of a file. `read` gets an entry with its kind.
+fn servers<'a>(
+    entries: Vec<Told<'a>>,
+    read: impl Fn(Told<'a>, &str) -> Read,
+) -> impl Iterator<Item = Read> {
+    let straight = Straight::of(&entries);
+    entries.into_iter().filter_map(move |entry| {
+        let kind = kind(entry);
+        (!NO_SERVERS.contains(&kind.as_str()))
+            .then(|| straight.check(entry).and_then(|()| read(entry, &kind)))
+    })
 }
 
 /// The proxies of a file of Clash, with nothing around them.
@@ -330,6 +348,11 @@ impl<'a> Told<'a> {
     }
 }
 
+/// What an entry is. Only Xray calls it a protocol.
+fn kind(entry: Told<'_>) -> String {
+    entry.text(&["protocol", "type"])
+}
+
 /// Which other entry of its file a server is reached through.
 fn front(entry: Told<'_>) -> String {
     entry.text(&[
@@ -347,8 +370,11 @@ struct Straight(HashSet<String>);
 impl Straight {
     fn of(entries: &[Told<'_>]) -> Self {
         let straight = entries.iter().filter(|entry| {
-            let kind = entry.text(&["protocol", "type"]);
-            ["direct", "freedom"].contains(&kind.as_str()) && front(**entry).is_empty()
+            // One with another address in it leads there and not to the server.
+            let elsewhere = entry.text(&["settings.redirect", "override_address"]);
+            ["direct", "freedom"].contains(&kind(**entry).as_str())
+                && front(**entry).is_empty()
+                && elsewhere.is_empty()
         });
         let names = straight.map(|entry| entry.text(&["tag", "name"]));
         // Clash knows this one without being told.
@@ -367,19 +393,20 @@ impl Straight {
     }
 }
 
-/// The key of ECH as Xray takes it: in base64, or where to ask for it.
-fn ech(told: Told<'_>, is_on: &str, key: &str, names: &[&str]) -> String {
+/// The key of ECH as Xray takes it: in base64, or where to ask for it. `name`: whose key it is
+/// when it is not that of the site in the certificate.
+fn ech(told: Told<'_>, [is_on, key, name]: [&str; 3]) -> String {
     if !told.is(is_on) {
         return String::new();
     }
-    let key = told.text(&[key]);
+    let (key, name) = (told.text(&[key]), told.text(&[name]));
     // sing-box has it between the lines of a PEM file.
     let lines = key.split([',', '\n']).map(str::trim);
     let key: String = lines.filter(|line| !line.starts_with("-----")).collect();
-    if key.is_empty() {
-        format!("{}+{ECH_FROM}", told.text(names))
-    } else {
-        key
+    match (key.as_str(), name.as_str()) {
+        ("", "") => ECH_FROM.to_owned(),
+        ("", name) => format!("{name}+{ECH_FROM}"),
+        _ => key,
     }
 }
 
@@ -408,20 +435,32 @@ fn shadowsocks(method: &str, address: &str, password: &str, name: Option<String>
     )
 }
 
-const HTTPS: fn(String, bool) -> Protocol = |name, insecure| Protocol::Https {
-    server_name: name.parse().ok(),
-    insecure,
-};
+/// A proxy inside TLS. It is known by the name of its site and by nothing else, so the `marks` a
+/// file knows its certificate by would be lost.
+fn https(
+    told: Told<'_>,
+    name: &str,
+    insecure: &str,
+    marks: &[&str],
+) -> Result<Protocol, LineProblem> {
+    if !told.text(marks).is_empty() {
+        return Err(unknown("HTTPS fingerprint"));
+    }
+    Ok(Protocol::Https {
+        server_name: told.text(&[name]).parse().ok(),
+        insecure: told.is(insecure),
+    })
+}
 
-fn clash_entry(told: Told<'_>) -> Read {
+fn clash_entry(told: Told<'_>, kind: &str) -> Read {
     let name = told.name(&["name"]);
     let address = told.address(&["server"], &["port"]);
     let (login, password) = (told.text(&["username"]), told.text(&["password"]));
     let user = (login.as_str(), password.as_str());
-    let kind = told.text(&["type"]);
-    match kind.as_str() {
+    match kind {
         "http" if told.is("tls") => {
-            let protocol = HTTPS(told.text(&["sni"]), told.is("skip-cert-verify"));
+            let marks = ["fingerprint", "name-cert-verify"];
+            let protocol = https(told, "sni", "skip-cert-verify", &marks)?;
             plain(&protocol, &address, user, name)
         }
         "http" => plain(&Protocol::Http, &address, user, name),
@@ -460,9 +499,17 @@ fn clash_entry(told: Told<'_>) -> Read {
             if told.is("ws-opts.v2ray-http-upgrade") {
                 params.put("type", "httpupgrade");
             }
-            let names = ["ech-opts.query-server-name", "servername", "sni", "server"];
-            let ech = ech(told, "ech-opts.enable", "ech-opts.config", &names);
-            params.put("ech", ech);
+            let key = [
+                "ech-opts.enable",
+                "ech-opts.config",
+                "ech-opts.query-server-name",
+            ];
+            params.put("ech", ech(told, key));
+            let strange = COVERS_OF_CLASH.into_iter().find(|cover| told.has(cover));
+            let strange = strange.or(told.is("ss-opts.enabled").then_some("ss-opts"));
+            if let Some(cover) = strange {
+                return Err(carrier_problem(cover));
+            }
             if let Some(Value::Object(settings)) = told.value("xhttp-opts") {
                 params.put("extra", xhttp_of_clash(settings)?);
             }
@@ -473,7 +520,7 @@ fn clash_entry(told: Told<'_>) -> Read {
                 told.address(&["server"], &["ports"]).replace('/', ",")
             };
             let secret = told.text(&["uuid", "password"]);
-            server(&kind, &address, &secret, params, name)
+            server(kind, &address, &secret, params, name)
         }
         "wireguard" => {
             let mut file = File::new(told, &["private-key"], &["ip"], &["ipv6"]);
@@ -563,20 +610,31 @@ fn from_json(json: &Value, most: usize) -> Option<Vec<Read>> {
     let servers = files.into_iter().flat_map(|file| {
         let title = file.name(&["remarks"]);
         let entries = [file.rows("outbounds"), file.rows("endpoints")].concat();
-        let straight = Straight::of(&entries);
-        entries.into_iter().filter_map(move |entry| {
-            let kind = entry.text(&["protocol", "type"]);
-            (!NO_SERVERS.contains(&kind.as_str())).then(|| {
-                straight.check(entry)?;
-                if entry.has("protocol") {
-                    xray_entry(entry, &kind, title.clone())
-                } else {
-                    sing_box_entry(entry, &kind)
-                }
-            })
+        servers(entries, move |entry, kind| {
+            if entry.has("protocol") {
+                xray_entry(entry, kind, title.clone())
+            } else {
+                sing_box_entry(entry, kind)
+            }
         })
     });
     Some(servers.take(most).collect())
+}
+
+/// The fingerprints of certificates that sing-box has in base64, in the digits all others use.
+fn pins(told: &str) -> String {
+    let pins = told.split(',').map(|pin| {
+        // What is no fingerprint is refused like any other.
+        let Ok(bytes) = STANDARD.decode(pin.trim()) else {
+            return pin.to_owned();
+        };
+        bytes.iter().fold(String::new(), |mut digits, byte| {
+            // Writing into a String cannot fail.
+            let _ = write!(digits, "{byte:02x}");
+            digits
+        })
+    });
+    pins.collect::<Vec<_>>().join(",")
 }
 
 fn sing_box_entry(told: Told<'_>, kind: &str) -> Read {
@@ -587,7 +645,11 @@ fn sing_box_entry(told: Told<'_>, kind: &str) -> Read {
     let is_covered = told.is("tls.enabled");
     match kind {
         "http" if is_covered => {
-            let protocol = HTTPS(told.text(&["tls.server_name"]), told.is("tls.insecure"));
+            let marks = [
+                "tls.certificate_sha256",
+                "tls.certificate_public_key_sha256",
+            ];
+            let protocol = https(told, "tls.server_name", "tls.insecure", &marks)?;
             plain(&protocol, &address, user, name)
         }
         "http" => plain(&Protocol::Http, &address, user, name),
@@ -625,11 +687,13 @@ fn sing_box_entry(told: Told<'_>, kind: &str) -> Read {
             } else {
                 params.put("security", if is_covered { "tls" } else { "none" });
             }
-            let names = ["tls.ech.query_server_name", "tls.server_name", "server"];
-            params.put(
-                "ech",
-                ech(told, "tls.ech.enabled", "tls.ech.config", &names),
-            );
+            params.put("pcs", pins(&told.text(&["tls.certificate_sha256"])));
+            let key = [
+                "tls.ech.enabled",
+                "tls.ech.config",
+                "tls.ech.query_server_name",
+            ];
+            params.put("ech", ech(told, key));
             let address = if told.has("server_ports") {
                 let ports = told.text(&["server_ports"]).replace(':', "-");
                 format!("{}{ports}", told.address(&["server"], &[]))
@@ -683,15 +747,17 @@ fn xray_entry(told: Told<'_>, kind: &str, title: Option<String>) -> Read {
         "http" | "socks" => {
             let login = told.text(&["settings.servers.0.users.0.user", "settings.user"]);
             let password = told.text(&["settings.servers.0.users.0.pass", "settings.pass"]);
-            let mut stream = stream(told);
-            let is_pinned = stream.has("pcs") || stream.has("vcn");
-            let protocol = match (kind, cover_of_bare(&mut stream)?) {
+            let protocol = match (kind, cover_of_bare(&mut stream(told))?) {
                 ("http", "") => Protocol::Http,
-                // Such a proxy is known by the name of its site, and by nothing else.
-                ("http", "tls") if !is_pinned => HTTPS(
-                    told.text(&["streamSettings.tlsSettings.serverName"]),
-                    told.is("streamSettings.tlsSettings.allowInsecure"),
-                ),
+                ("http", "tls") => https(
+                    told,
+                    "streamSettings.tlsSettings.serverName",
+                    "streamSettings.tlsSettings.allowInsecure",
+                    &[
+                        "streamSettings.tlsSettings.pinnedPeerCertSha256",
+                        "streamSettings.tlsSettings.verifyPeerCertByName",
+                    ],
+                )?,
                 (_, "") => Protocol::Socks5,
                 (_, cover) => return Err(carrier_problem(cover)),
             };
@@ -1025,6 +1091,7 @@ proxies:
     allowed-ips: ['0.0.0.0/0']
     amnezia-wg-option: {{ jc: 4, jmin: 40, jmax: 70, s1: 52, s2: 94, h1: 1234567891,
       h2: 1234567892, h3: 1234567893, h4: 1234567894 }}
+  - {{ name: straight, type: direct }}
   - {{ name: t, type: tuic, server: h.example, port: 1 }}
   - {{ name: p, type: ss, server: h.example, port: 1, cipher: aes-256-gcm, password: a, plugin: obfs }}
 rules:
@@ -1200,7 +1267,8 @@ proxies:
                   "detour": front },
                 { "type": "socks", "tag": "front", "server": "h.example", "server_port": 1 },
                 { "type": "direct", "tag": "out" },
-                { "type": "direct", "tag": "through", "detour": "front" } ] });
+                { "type": "direct", "tag": "through", "detour": "front" },
+                { "type": "direct", "tag": "elsewhere", "override_address": "127.0.0.1" } ] });
             told(&lines(&text.to_string())[0])
         };
         let xray = |front: &str| {
@@ -1210,14 +1278,16 @@ proxies:
                 "streamSettings": { "finalmask": { "tcp": [{ "type": "fragment" }] } } });
             let through = json!({ "tag": "through", "protocol": "freedom",
                 "proxySettings": { "tag": "front" } });
+            let elsewhere = json!({ "tag": "elsewhere", "protocol": "freedom",
+                "settings": { "redirect": "127.0.0.1:4000" } });
             file["outbounds"][0]["streamSettings"]["sockopt"] = json!({ "dialerProxy": front });
             file["outbounds"]
                 .as_array_mut()
                 .unwrap()
-                .extend([other, out, through]);
+                .extend([other, out, through, elsewhere]);
             told(&lines(&file.to_string())[0])
         };
-        for front in ["front", "through", "a group"] {
+        for front in ["front", "through", "elsewhere", "a group"] {
             let wanted = format!("Behind {{ name: {front:?} }}");
             for told in [clash(front), sing_box(front), xray(front)] {
                 assert_eq!(told, wanted);
@@ -1252,14 +1322,79 @@ proxies:
         let carrier = |name: &str| format!("Carrier {{ name: {name:?} }}");
         assert_eq!(read("socks", tls.clone()), carrier("tls"));
         assert_eq!(read("shadowsocks", tls), carrier("tls"));
-        let pinned = json!({ "pinnedPeerCertSha256": "ab".repeat(32) });
-        let pinned = json!({ "security": "tls", "tlsSettings": pinned });
-        assert_eq!(read("http", pinned), carrier("tls"));
         let mask = json!({ "finalmask": { "tcp": [{ "type": "sudoku" }] } });
         for protocol in ["http", "socks", "shadowsocks"] {
             assert_eq!(read(protocol, json!({ "network": "ws" })), carrier("ws"));
             assert_eq!(read(protocol, mask.clone()), carrier("sudoku"));
         }
+    }
+
+    /// Without it anybody could stand in for the proxy and hear its password.
+    #[test]
+    fn an_https_proxy_known_by_its_certificate_is_not_taken_without_it() {
+        let pin = "ab".repeat(32);
+        let clash = |more: &str| {
+            format!(
+                "proxies:\n  - {{ type: http, server: h.example, port: 443, tls: true, \
+                 skip-cert-verify: true{more} }}\n"
+            )
+        };
+        let sing_box = |more: Value| {
+            let tls = json!({ "enabled": true, "insecure": true, "certificate_sha256": more });
+            let entry = json!({ "type": "http", "server": "h.example", "server_port": 443,
+                "tls": tls });
+            json!({ "outbounds": [entry] }).to_string()
+        };
+        let xray = |more: Value| {
+            let stream = json!({ "security": "tls", "tlsSettings":
+                { "allowInsecure": true, "pinnedPeerCertSha256": more } });
+            let entry = json!({ "protocol": "http", "streamSettings": stream,
+                "settings": { "address": "h.example", "port": 443 } });
+            json!({ "outbounds": [entry] }).to_string()
+        };
+        for file in [clash(""), sing_box(Value::Null), xray(Value::Null)] {
+            let open = "-, h.example:443, Https { server_name: None, insecure: true }";
+            assert_eq!(told(&lines(&file)[0]), open, "{file}");
+        }
+        for file in [
+            clash(&format!(", fingerprint: {pin}")),
+            clash(", name-cert-verify: a.example"),
+            sing_box(json!([STANDARD.encode([0xab; 32])])),
+            xray(pin.into()),
+        ] {
+            let wanted = r#"Scheme { scheme: "HTTPS fingerprint" }"#;
+            assert_eq!(told(&lines(&file)[0]), wanted, "{file}");
+        }
+    }
+
+    #[test]
+    fn a_cover_only_clash_knows_is_told_about() {
+        let read = |more: &str| {
+            let trojan = "type: trojan, server: h.example, port: 443, password: a";
+            told(&lines(&format!("proxies:\n  - {{ {trojan}, {more} }}\n"))[0])
+        };
+        for cover in ["shadow-tls-opts", "restls-opts", "jls-opts", "ss-opts"] {
+            let wanted = format!("Carrier {{ name: {cover:?} }}");
+            assert_eq!(read(&format!("{cover}: {{ enabled: true }}")), wanted);
+        }
+        let good = "-, h.example:443, trojan tls";
+        assert_eq!(read("ss-opts: { enabled: false }"), good);
+    }
+
+    #[test]
+    fn a_fingerprint_is_the_same_in_every_file() {
+        let pin = "ab".repeat(32);
+        let wanted = linked(&format!("trojan://a@h.example:443?pcs={pin},{pin}"));
+        let digest = STANDARD.encode([0xab; 32]);
+        let sing_box = json!({ "outbounds": [{ "type": "trojan", "server": "h.example",
+            "server_port": 443, "password": "a", "tls": { "enabled": true, "insecure": true,
+            "certificate_sha256": [digest, digest] } }] });
+        assert_eq!(only(&sing_box.to_string()), wanted);
+        let clash = format!(
+            "proxies:\n  - {{ type: trojan, server: h.example, port: 443, password: a, \
+             fingerprint: '{pin},{pin}', skip-cert-verify: true }}\n"
+        );
+        assert_eq!(only(&clash), wanted);
     }
 
     #[test]
@@ -1350,12 +1485,25 @@ proxies:
             "AEX+DQ=="
         );
         assert_eq!(sing_box(json!({ "enabled": false, "config": pem })), "");
-        // Whoever has no key asks for it.
-        let asked = "a.example+https://1.1.1.1/dns-query";
-        assert_eq!(sing_box(json!({ "enabled": true })), asked);
-        let clash = "proxies:\n  - { type: trojan, server: h.example, port: 443, password: a, \
-                     sni: a.example, ech-opts: { enable: true } }\n";
-        assert_eq!(ech(clash), asked);
+        // Whoever has no key asks for it, for the site of the certificate or for another one.
+        let clash = |more: &str| {
+            ech(&format!(
+                "proxies:\n  - {{ type: trojan, server: h.example, port: 443, password: a, \
+                 ech-opts: {{ enable: true{more} }} }}\n"
+            ))
+        };
+        let named = json!({ "enabled": true, "query_server_name": "b.example" });
+        for (told, wanted) in [
+            (sing_box(json!({ "enabled": true })), ECH_FROM),
+            (clash(""), ECH_FROM),
+            (sing_box(named), "b.example+https://1.1.1.1/dns-query"),
+            (
+                clash(", query-server-name: b.example"),
+                "b.example+https://1.1.1.1/dns-query",
+            ),
+        ] {
+            assert_eq!(told, wanted);
+        }
         let mut file = xray_file();
         let reality = &mut file["outbounds"][0]["streamSettings"]["realitySettings"];
         reality["mldsa65Verify"] = "abc".into();

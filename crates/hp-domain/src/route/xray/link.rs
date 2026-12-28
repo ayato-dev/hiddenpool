@@ -33,10 +33,6 @@ impl Params {
         self.0.insert(key.to_owned(), value.into());
     }
 
-    pub fn has(&self, key: &str) -> bool {
-        !self.get(key).is_empty()
-    }
-
     /// Empty when nothing is told.
     fn get(&self, key: &str) -> &str {
         self.0.get(key).map_or("", String::as_str)
@@ -202,7 +198,7 @@ fn host_and_ports(address: &str) -> (&str, &str) {
 /// of their own in the links of Hysteria2. The server does not notice those that only cut or blur
 /// what is sent, but any other one it wears as well.
 fn take_masks(params: &mut Params, is_hysteria: bool) -> Result<(), LineProblem> {
-    if !params.has("fm") {
+    if params.get("fm").is_empty() {
         return Ok(());
     }
     let told: Value =
@@ -222,7 +218,10 @@ fn take_masks(params: &mut Params, is_hysteria: bool) -> Result<(), LineProblem>
     }
     for (key, theirs) in [("up", "brutalUp"), ("down", "brutalDown")] {
         if let Some(speed) = told["quicParams"].get(theirs) {
-            params.put(key, text(Some(speed)));
+            let speed = text(Some(speed));
+            // A bare number is of bits here, and of megabits in a link.
+            let is_bare = !speed.contains(char::is_alphabetic);
+            params.put(key, speed + if is_bare { "bps" } else { "" });
         }
     }
     Ok(())
@@ -681,6 +680,12 @@ mod tests {
         let worn = masked(json!({ "udp": [noise, salamander, hop] }));
         let wanted = read("hy2://a@h.example:5000-6000?obfs=salamander&obfs-password=m4sk");
         assert_eq!(worn, wanted);
+        // Xray counts in bits.
+        let speeds = json!({ "brutalUp": 50_000_000, "brutalDown": "100 mbps" });
+        assert_eq!(
+            masked(json!({ "quicParams": speeds })),
+            read("hy2://a@h.example:443?up=50&down=100")
+        );
         // The other end does not notice these two.
         let fragment = "%7B%22tcp%22%3A%5B%7B%22type%22%3A%22fragment%22%7D%5D%7D";
         let link = format!("vless://{ID}@h.example:443?security=tls");

@@ -142,9 +142,9 @@ pub fn profiles(command: &Command) -> Vec<ProfileId> {
 
 /// The profiles a command has made, from its `answer`.
 pub fn made(command: CommandName, answer: &Value) -> Vec<ProfileId> {
-    let cards = match command.as_str() {
-        "profile_create" => answer["profiles"].as_array().map_or(&[][..], Vec::as_slice),
-        "profile_clone" => std::slice::from_ref(answer),
+    let cards = match command {
+        CommandName::ProfileCreate => answer["profiles"].as_array().map_or(&[][..], Vec::as_slice),
+        CommandName::ProfileClone => std::slice::from_ref(answer),
         _ => &[],
     };
     let ids = cards.iter().map(|card| &card["id"]);

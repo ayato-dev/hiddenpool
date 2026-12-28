@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Ack, CommandMeta, Request};
+use super::{Ack, Command, CommandMeta, Request};
 use crate::id::ProfileId;
 use crate::page::{
     Dialog, ElementId, Modifier, MouseButton, Outcome, Point, Scroll, Snapshot, Stage, Tab, TabId,
@@ -427,6 +427,31 @@ request!(
     PageEvaluateOutput
 );
 
+impl Command {
+    /// The page it is for. A command for whole tabs is for none.
+    #[must_use]
+    pub fn place(&self) -> Option<Place> {
+        match self {
+            Self::PageNavigate(PageNavigate { place, .. })
+            | Self::PageGo(PageGo { place, .. })
+            | Self::PageSnapshot(PageSnapshot { place, .. })
+            | Self::PageText(PageText { place, .. })
+            | Self::PageScreenshot(PageScreenshot { place, .. })
+            | Self::PageClick(PageClick { place, .. })
+            | Self::PageType(PageType { place, .. })
+            | Self::PagePressKey(PagePressKey { place, .. })
+            | Self::PageSelect(PageSelect { place, .. })
+            | Self::PageHover(PageHover { place, .. })
+            | Self::PageScroll(PageScroll { place, .. })
+            | Self::PageDrag(PageDrag { place, .. })
+            | Self::PageWaitFor(PageWaitFor { place, .. })
+            | Self::PageEvaluate(PageEvaluate { place, .. })
+            | Self::DialogRespond(DialogRespond { place, .. }) => Some(*place),
+            _ => None,
+        }
+    }
+}
+
 /// Hands the profile over to the person at the computer: for a captcha, a code from a phone or
 /// anything else only they can do. Page tools refuse until they give it back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -483,6 +508,35 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::command::{Caller, CommandName};
+
+    /// Whoever adds one has to name it in `Command::place`: the person is asked about its site.
+    #[test]
+    fn a_command_for_a_page_tells_which() {
+        let all = json!({ "profile_id": ProfileId::new(), "tab_id": "t7", "url": "https://a.example",
+            "direction": "back", "text": "a", "keys": "a", "options": [], "from": {}, "to": {},
+            "script": "", "accept": true });
+        for name in CommandName::ALL
+            .iter()
+            .filter(|name| name.is_about_a_page())
+        {
+            let schema = name.schema();
+            let needed = schema["required"].as_array().unwrap();
+            let has_tab = schema["properties"].get("tab_id").is_some();
+            let is_wanted = |field: &str| match field {
+                "tab_id" => has_tab,
+                _ => needed.contains(&json!(field)),
+            };
+            let mut params = all.clone();
+            let fields = params.as_object_mut().unwrap();
+            fields.retain(|field, _| is_wanted(field));
+            let command = Command::from_json(name.as_str(), params, &Caller::Ui);
+            let tab = command.unwrap().place().map(|place| place.tab_id);
+            let is_of_tabs = name.as_str().starts_with("tab_");
+            let wanted = (!is_of_tabs).then_some(Some(TabId(7)));
+            assert_eq!(tab, wanted, "{}", name.as_str());
+        }
+    }
 
     #[test]
     fn one_thing_is_meant_or_none() {

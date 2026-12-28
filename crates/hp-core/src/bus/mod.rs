@@ -207,18 +207,9 @@ impl Core {
 
     /// The site of the page a command is for.
     pub(crate) async fn site_of(&self, command: &Command, caller: &Caller) -> Option<String> {
-        let name = command.name().as_str();
-        if !["page_", "dialog_"]
-            .iter()
-            .any(|part| name.starts_with(part))
-        {
-            return None;
-        }
-        let params = command.params();
-        let id = params["profile_id"].as_str()?.parse().ok()?;
-        let tab = params["tab_id"].as_str().and_then(|tab| tab.parse().ok());
-        let task = self.inner.sessions.pages(id, caller).ok()?;
-        task.pages.site(&task.worker, tab).await
+        let place = command.place()?;
+        let task = self.inner.sessions.pages(place.profile_id, caller).ok()?;
+        task.pages.site(&task.worker, place.tab_id).await
     }
 
     /// What an agent wants with a command as things stand now. `None`: it is not for agents.

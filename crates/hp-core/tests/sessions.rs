@@ -377,6 +377,42 @@ async fn a_browser_found_again_is_closed_only_when_its_helpers_have_written_ever
     drop(old);
 }
 
+/// "Relaunch" in the settings of the browser. The new one would have no network.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_begins_anew_goes_on_in_its_profile() {
+    for name in ["Relaunches", "Relaunches after a crash of the program"] {
+        let mut core = core_with_browser().await;
+        let card = one(&core, name).await;
+        launch(&core, &card).await;
+        until(&core, &card, runs).await;
+        let first = port(&core, &card);
+        let mut before = None;
+        if name.ends_with("program") {
+            let TestCore { dir, core: old, .. } = core;
+            before = Some(old);
+            core = core_in(dir, TestHooks::default()).await;
+        }
+        // It opens without a proxy, and after a crash the person has to agree once more.
+        let asks = |state: Option<&SessionState>| {
+            state == Some(&SessionState::Failed(LaunchProblem::DirectAsks))
+        };
+        until(&core, &card, |state| !runs(state)).await;
+        until(&core, &card, |state| runs(state) || asks(state)).await;
+        let new = std::fs::read_to_string(data(&core, &card).join("anew.txt")).unwrap();
+        assert!(Process::open(new.parse().unwrap()).is_none(), "{name}");
+        if before.is_some() {
+            assert!(asks(state(&core, &card).await.as_ref()));
+            continue;
+        }
+        let args = std::fs::read_to_string(data(&core, &card).join("args.txt")).unwrap();
+        assert!(args.contains("--restore-last-session"), "{args}");
+        assert_ne!(port(&core, &card), first);
+        assert!(answers(port(&core, &card)).await);
+        stop(&core, &card, false).await;
+        until(&core, &card, |state| state.is_none()).await;
+    }
+}
+
 /// The program that shows a document from the browser.
 #[cfg(windows)]
 async fn reader(core: &TestCore, card: &ProfileCard) -> Process {

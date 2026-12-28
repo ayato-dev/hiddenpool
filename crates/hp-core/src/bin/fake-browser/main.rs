@@ -104,6 +104,18 @@ fn start_helper(data: &Path) -> std::io::Result<Option<ChildStdin>> {
     Ok(helper.spawn()?.stdin)
 }
 
+/// As Chromium does it: it says so at its end, and the new one has the same arguments. On a Mac that
+/// is of nobody's family.
+fn begin_anew(data: &Path, args: &[String]) -> std::io::Result<()> {
+    let state = json!({ "was": { "restarted": true } });
+    std::fs::write(data.join("Local State"), state.to_string())?;
+    let mut new = Command::new(std::env::current_exe()?);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut new, 0);
+    let new = new.arg("anew").args(args).spawn()?;
+    std::fs::write(data.join("anew.txt"), new.id().to_string())
+}
+
 /// Another program with a document the person has downloaded and opened from the browser.
 fn open_document(data: &Path) -> std::io::Result<()> {
     let downloads = data.with_file_name("downloads");
@@ -169,7 +181,11 @@ fn main() {
     if role.as_deref() == Some("reader") {
         return read_document();
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let is_new = role.as_deref() == Some("anew");
+    if is_new {
+        std::thread::sleep(MOMENT);
+    }
+    let args: Vec<String> = std::env::args().skip(1 + usize::from(is_new)).collect();
     let value = |name: &str| args.iter().find_map(|arg| arg.strip_prefix(name));
     let data = PathBuf::from(value("--user-data-dir=").unwrap_or_default());
     let label = value("--aliasmode-window-label=").unwrap_or_default();
@@ -210,6 +226,14 @@ fn main() {
     // Long enough to be seen on a busy computer.
     if is("Crashes") {
         exit_after(MOMENT * 4, 0xC000_0005);
+    }
+    let goes_on = args.iter().any(|arg| arg == "--restore-last-session");
+    if is("Relaunches") && !is_new && !goes_on {
+        let (data, args) = (data.clone(), args.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(MOMENT * 4);
+            std::process::exit(begin_anew(&data, &args).map_or(4, |()| 0));
+        });
     }
     if is("Leaves") {
         exit_after(MOMENT * 4, 0);

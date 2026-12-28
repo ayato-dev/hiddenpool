@@ -628,6 +628,27 @@ async fn data_a_document_holds_go_when_it_is_closed() {
     assert_eq!(shop.archives(), ["2.hpa"]);
 }
 
+/// "Relaunch" in the settings of the browser is not its end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_begins_anew_does_not_cost_the_data() {
+    let shop = Shop::sealed().await;
+    let relaunches = json!({ "profile_id": shop.card.id, "patch": { "name": "Relaunches" } });
+    ask(&shop.core, "profile_update", relaunches).await;
+    shop.open().await;
+    shop.keep("Cookies", b"new cookies");
+    let is_anew = |_: Option<&SessionState>| shop.kept("anew.txt").is_some();
+    shop.until(is_anew).await;
+    let runs = |state: Option<&SessionState>| matches!(state, Some(SessionState::Running { .. }));
+    shop.until(|state| !runs(state)).await;
+    shop.until(runs).await;
+    assert_eq!(shop.archives(), ["1.hpa"], "nobody has sealed it meanwhile");
+    shop.close().await;
+    assert!(!shop.folder().exists());
+    shop.open().await;
+    assert_eq!(shop.kept("Cookies").unwrap(), b"new cookies");
+    shop.close().await;
+}
+
 /// Whoever deletes the open data does not delete the archive with them.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_archive_never_takes_the_place_of_the_data() {

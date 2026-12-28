@@ -16,7 +16,7 @@ use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
 use hp_engines::{Hands, Launch, Network, PackagesError, bring_tabs_back, keep_tabs};
 use hp_extensions::{Installed, foreign_with_proxy, has_files, install};
-use hp_platform::held::is_held;
+use hp_platform::held::{holder, is_held};
 use hp_platform::memory;
 use hp_platform::process::{Process, SpawnSpec};
 use hp_store::StoreError;
@@ -513,22 +513,26 @@ fn keep_inside(spec: &mut SpawnSpec, folder: &Path) -> std::io::Result<()> {
 
 /// Whether a browser we do not follow works with the data of the profile. It would take our
 /// command line for its own or ask the person a question.
-fn is_taken(folder: &Path, executable: &Path) -> bool {
-    let folder = folder.join("browser");
-    // Chromium and Firefox on Windows, Firefox on a Mac.
-    let files = ["lockfile", "parent.lock", ".parentlock"];
-    files.iter().any(|name| is_held(&folder.join(name))) || has_singleton(&folder, executable)
+pub(super) fn is_taken(folder: &Path, executable: &Path) -> bool {
+    // Of Chromium and Firefox on Windows.
+    let mut files = ["lockfile", "parent.lock"].iter();
+    files.any(|name| is_held(&folder.join("browser").join(name)))
+        || who_has_taken(folder, executable).is_some()
 }
 
-/// On a Mac Chromium leaves a link there instead: to nowhere, but with its process in the name,
-/// as `computer-123`. One that has crashed leaves it as well, and the number may have gone to
-/// another program since.
-fn has_singleton(folder: &Path, executable: &Path) -> bool {
-    let Ok(link) = std::fs::read_link(folder.join("SingletonLock")) else {
-        return false;
-    };
-    let link = link.to_string_lossy();
-    let process = link.rsplit_once('-').and_then(|(_, pid)| pid.parse().ok());
-    let process = process.and_then(Process::open);
-    process.is_some_and(|other| other.identity().program.file_name() == executable.file_name())
+/// The browser that works with the data of the profile, on a Mac: Windows tells only that there is
+/// one.
+pub(super) fn who_has_taken(folder: &Path, executable: &Path) -> Option<Process> {
+    let folder = folder.join("browser");
+    singleton(&folder, executable).or_else(|| Process::open(holder(&folder.join(".parentlock"))?))
+}
+
+/// On a Mac Chromium leaves a link there: to nowhere, but with its process in the name, as
+/// `computer-123`. One that has crashed leaves it as well, and the number may have gone to another
+/// program since.
+fn singleton(folder: &Path, executable: &Path) -> Option<Process> {
+    let link = std::fs::read_link(folder.join("SingletonLock")).ok()?;
+    let (_, pid) = link.to_str()?.rsplit_once('-')?;
+    let process = Process::open(pid.parse().ok()?)?;
+    (process.identity().program.file_name() == executable.file_name()).then_some(process)
 }

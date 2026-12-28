@@ -7,6 +7,7 @@ use std::path::Path;
 
 use hp_domain::extension::Family;
 use hp_platform::files::{patiently, remove_folder};
+use serde_json::Value;
 
 /// Where they lie, in the folder of the profile. There they are always whole.
 const KEPT: &str = "tabs";
@@ -55,6 +56,23 @@ pub fn bring_tabs_back(folder: &Path, family: Family) -> io::Result<()> {
     patiently(|| remove_folder(&half))
 }
 
+/// Whether a browser that has just ended begins anew by itself, with the tabs it had. Both write that
+/// down at their end and strike it out at their next start.
+#[must_use]
+pub fn begins_anew(folder: &Path) -> bool {
+    let read = |name: &str| fs::read(folder.join("browser").join(name)).unwrap_or_default();
+    let state: Value = serde_json::from_slice(&read("Local State")).unwrap_or_default();
+    let of_firefox = read("prefs.js");
+    let of_firefox = String::from_utf8_lossy(&of_firefox);
+    let is_set = |name: &str| {
+        let line = format!("user_pref(\"browser.sessionstore.{name}\", true);");
+        of_firefox.lines().any(|other| other == line)
+    };
+    // The second one tells that the whole computer begins anew.
+    let is_firefox = is_set("resume_session_once") && !is_set("resuming_after_os_restart");
+    is_firefox || state["was"]["restarted"] == true
+}
+
 /// A file or a folder with everything in it. What is not there is not copied.
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
     if from.is_dir() {
@@ -85,6 +103,28 @@ fn remove(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_browser_tells_that_it_begins_anew() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        assert!(!begins_anew(folder));
+        for (is_told, state) in [
+            (true, r#"{"was":{"restarted":true}}"#),
+            (false, r#"{"was":{"restarted":false}}"#),
+            (false, "{"),
+        ] {
+            write(folder, "Local State", state);
+            assert_eq!(begins_anew(folder), is_told, "{state}");
+        }
+        let line = |name: &str| format!("user_pref(\"browser.sessionstore.{name}\", true);\n");
+        let once = line("resume_session_once");
+        write(folder, "prefs.js", &format!("// Mozilla\n{once}"));
+        assert!(begins_anew(folder));
+        let with_the_computer = once + &line("resuming_after_os_restart");
+        write(folder, "prefs.js", &with_the_computer);
+        assert!(!begins_anew(folder));
+    }
 
     fn write(folder: &Path, name: &str, text: &str) {
         let file = folder.join("browser").join(name);

@@ -32,7 +32,9 @@ pub fn prepare(launch: &Launch<'_>, cores: u16, fonts: &[String]) -> io::Result<
     let data = launch.data();
     let prefs = prefs(launch.identity, launch.point().is_some());
     // What the browser has saved would win over what it is given.
-    let names: Vec<&str> = prefs.keys().map(String::as_str).collect();
+    let mut names: Vec<&str> = prefs.keys().map(String::as_str).collect();
+    // See `begins_anew`: only what this browser says at its end counts.
+    names.push("browser.sessionstore.resume_session_once");
     files::drop_prefs(&data.join("prefs.js"), &names)?;
     replace(&data.join("user.js"), user_js(launch).as_bytes())?;
 
@@ -608,7 +610,9 @@ mod tests {
         let saved = folder.join("browser").join("prefs.js");
         std::fs::write(
             &saved,
-            "user_pref(\"permissions.default.geo\", 1);\nuser_pref(\"x\", 1);\n",
+            "user_pref(\"permissions.default.geo\", 1);\n\
+             user_pref(\"browser.sessionstore.resume_session_once\", true);\n\
+             user_pref(\"x\", 1);\n",
         )
         .unwrap();
 

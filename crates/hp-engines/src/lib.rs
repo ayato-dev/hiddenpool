@@ -20,5 +20,5 @@ pub use launch::{Hands, Launch, Network, refusal};
 pub use made_again::is_made_again;
 pub use packages::{ENGINES, Packages, PackagesError};
 pub use page::{Loaded, Page, load};
-pub use tabs::{bring_tabs_back, keep_tabs};
+pub use tabs::{begins_anew, bring_tabs_back, keep_tabs};
 pub use way_out::{Line, NoLine, Opening, WayOut};

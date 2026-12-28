@@ -36,10 +36,22 @@ pub fn is_held(path: &Path) -> bool {
 #[cfg(target_os = "macos")]
 #[must_use]
 pub fn is_held(path: &Path) -> bool {
+    holder(path).is_some()
+}
+
+/// The process that holds the file. Windows does not tell it.
+#[cfg(windows)]
+#[must_use]
+pub fn holder(_path: &Path) -> Option<u32> {
+    None
+}
+
+/// The process that holds the file.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn holder(path: &Path) -> Option<u32> {
     use std::os::fd::AsRawFd as _;
-    let Ok(file) = File::open(path) else {
-        return false;
-    };
+    let file = File::open(path).ok()?;
     let mut lock = libc::flock {
         l_start: 0,
         l_len: 0,
@@ -50,7 +62,8 @@ pub fn is_held(path: &Path) -> bool {
     };
     // SAFETY: the file is open, and the structure is writable and belongs to this question.
     let asked = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut lock) };
-    asked == 0 && lock.l_type != libc::F_UNLCK
+    let is_held = asked == 0 && lock.l_type != libc::F_UNLCK;
+    u32::try_from(lock.l_pid).ok().filter(|_| is_held)
 }
 
 #[cfg(test)]
@@ -103,7 +116,7 @@ mod tests {
         let mut word = [0; 4];
         other.output.read_exact(&mut word).await.unwrap();
         assert_eq!(&word, b"held");
-        assert!(is_held(&path));
+        assert_eq!(holder(&path), Some(other.process.identity().pid));
         other.job.terminate().unwrap();
         other.process.exited().await.unwrap();
         assert!(!is_held(&path));

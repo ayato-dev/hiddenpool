@@ -1,6 +1,7 @@
 //! Open profiles (01 §5): starting their browsers a few at a time, following them to their
 //! end and finding them again after a crash of HiddenPool.
 
+mod anew;
 mod browser;
 mod check;
 mod cookies;
@@ -166,6 +167,21 @@ impl Entry {
             route_id: None,
             new_address: None,
             next: None,
+        }
+    }
+
+    /// What it opens with when it closes only to open again.
+    fn goes_on(&self) -> Wishes {
+        let before = &self.wishes;
+        Wishes {
+            on_mismatch: before.on_mismatch,
+            allow_direct: before.allow_direct,
+            launch_mode: before.launch_mode,
+            way: before.way,
+            goes_on: true,
+            is_of_person: before.is_of_person,
+            hold: self.pages.as_deref().map(Pages::hold),
+            ..Wishes::default()
         }
     }
 }
@@ -362,12 +378,8 @@ impl SessionsService {
                     // The person has chosen the place.
                     on_mismatch: OnMismatch::Fit,
                     allow_direct: true,
-                    launch_mode: entry.wishes.launch_mode,
                     way: only_now.then_some(route_id),
-                    goes_on: true,
-                    is_of_person: entry.wishes.is_of_person,
-                    hold: entry.pages.as_deref().map(Pages::hold),
-                    ..Wishes::default()
+                    ..entry.goes_on()
                 });
                 entry.wishes.close.cancel();
             }
@@ -555,7 +567,7 @@ impl SessionsService {
                 // It may take minutes to begin again.
                 let entrance = tokio::select! {
                     entrance = network.find_again(entrance, browser.identity()) => entrance,
-                    code = browser.exited() => return has_ended(id, &browser, code).await,
+                    code = browser.exited() => return this.has_ended(id, &browser, code).await,
                     () = is_unwanted(&browser, &wishes) => {
                         this.set(id, SessionState::Closing { stuck: false });
                         this.end(&browser, &wishes).await;
@@ -628,7 +640,7 @@ impl SessionsService {
             }
         });
         tokio::select! {
-            code = browser.exited() => return has_ended(id, browser, code).await,
+            code = browser.exited() => return self.has_ended(id, browser, code).await,
             () = is_unwanted(browser, wishes) => {}
             problem = &mut lost => {
                 self.end(browser, wishes).await;
@@ -820,19 +832,5 @@ async fn is_unwanted(browser: &Browser, wishes: &Wishes) {
     tokio::select! {
         () = wishes.close.cancelled() => {}
         () = browser.abandoned() => {}
-    }
-}
-
-/// A browser has ended by itself, with this code.
-async fn has_ended(
-    id: ProfileId,
-    browser: &Browser,
-    code: Result<u32, PlatformError>,
-) -> Result<(), LaunchProblem> {
-    let code = code.map_err(cannot_follow(id))?;
-    browser.everybody_left().await;
-    match code {
-        0 => Ok(()),
-        code => Err(LaunchProblem::Crashed { code }),
     }
 }

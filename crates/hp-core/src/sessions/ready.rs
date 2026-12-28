@@ -10,7 +10,7 @@ use std::time::Duration;
 use hp_domain::extension::Family;
 use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason, ScreenSize};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind, Startup};
-use hp_domain::route::{Bare, CheckReport, DatagramCheck, Exit, Place, Way};
+use hp_domain::route::{Bare, CheckReport, Exit, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
@@ -338,9 +338,7 @@ impl Parts {
         let report = report.await;
         // Those nobody could check are not let through, and neither are those from another
         // address: a site would see both, and that of this computer past its VPN may be one.
-        let datagrams = report.as_ref().is_ok_and(|report| {
-            matches!(report.exit, Exit::Known { .. }) && report.datagrams == DatagramCheck::Yes
-        });
+        let datagrams = report.as_ref().is_ok_and(CheckReport::carries_datagrams);
         let seen = async {
             let report = report?;
             self.make_sure_it_hides(&report, wishes.allow_bare).await?;

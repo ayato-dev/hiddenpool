@@ -25,7 +25,7 @@ fn messages_keep_their_form() {
     let id = "00000000-0000-0000-0000-000000000007";
     same(
         &Hello::current("k"),
-        &json!({ "proto": "hp.worker", "major": 4, "minor": 0, "session_key": "k" }),
+        &json!({ "proto": "hp.worker", "major": 5, "minor": 0, "session_key": "k" }),
     );
     same(
         &RouteStart {
@@ -84,6 +84,7 @@ fn messages_keep_their_form() {
         udp_assocs: 4,
         rejected: 5,
         is_shut: true,
+        datagrams: true,
         trouble: Some(HopProblem {
             hop: 1,
             problem: NetProblem::Rejected,
@@ -96,7 +97,7 @@ fn messages_keep_their_form() {
         &json!({ "listeners": [{
             "listener_id": id, "port": 5, "holder": { "pid": 1, "created": 2 },
             "up_bytes": 1, "down_bytes": 2, "active_conns": 3, "udp_assocs": 4, "rejected": 5,
-            "is_shut": true,
+            "is_shut": true, "datagrams": true,
             "trouble": { "hop": 1, "problem": "rejected" }
         }] }),
     );

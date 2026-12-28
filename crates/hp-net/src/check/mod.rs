@@ -103,6 +103,8 @@ impl Default for Probes {
 pub struct Depth {
     pub limit: Duration,
     pub pings: usize,
+    /// Whether to ask where datagrams come out.
+    pub datagrams: bool,
 }
 
 impl Depth {
@@ -110,11 +112,13 @@ impl Depth {
     pub const LAUNCH: Self = Self {
         limit: Duration::from_secs(15),
         pings: 1,
+        datagrams: true,
     };
     /// While a person waits for the check itself.
     pub const FULL: Self = Self {
         limit: Duration::from_secs(30),
         pings: 3,
+        datagrams: true,
     };
 }
 
@@ -126,12 +130,17 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
         trouble: &trouble,
     };
     let end = Instant::now() + depth.limit;
+    let stun = if depth.datagrams {
+        &probes.stun[..]
+    } else {
+        &[]
+    };
     let (exit, (ipv6, latency_ms, mapped, told)) = {
         let mut rest = pin!(async {
             tokio::join!(
-                by(end, asker.ipv6(&probes.v6), None),
+                by(end, ipv6(route, &probes.v6), None),
                 by(end, asker.latency(&probes.ping, depth.pings), None),
-                by(end, datagrams(route, &probes.stun), DatagramCheck::No),
+                by(end, mapped(route, stun), DatagramCheck::No),
                 by(end, asker.places(&probes.places), Vec::new()),
             )
         });
@@ -151,14 +160,7 @@ pub async fn check(route: &Route, probes: &Probes, depth: Depth, now_ms: i64) ->
         };
         (exit, rest)
     };
-    let datagrams = match (mapped, &exit) {
-        (DatagramCheck::OtherAddress { ip }, Exit::Known { ip: seen })
-            if ip == *seen || ipv6.is_some_and(|six| ip == six) =>
-        {
-            DatagramCheck::Yes
-        }
-        (mapped, _) => mapped,
-    };
+    let datagrams = compared(mapped, &exit, ipv6);
     let trouble = trouble.into_inner().unwrap_or_default();
     CheckReport {
         checked_at: now_ms,
@@ -215,6 +217,28 @@ pub async fn glance(route: &Route, pages: &[Page], now_ms: i64) -> CheckReport {
         bare: Bare::No,
         told: Vec::new(),
         place: None,
+    }
+}
+
+/// Whether datagrams come out at the `exit` of the way, as at the start.
+pub async fn datagrams(route: &Route, probes: &Probes, exit: &Exit) -> DatagramCheck {
+    let mapped = mapped(route, &probes.stun).await;
+    let ipv6 = match mapped {
+        DatagramCheck::OtherAddress { ip } if ip.is_ipv6() => ipv6(route, &probes.v6).await,
+        _ => None,
+    };
+    compared(mapped, exit, ipv6)
+}
+
+/// Datagrams from an address connections come from as well are as they should be.
+fn compared(mapped: DatagramCheck, exit: &Exit, ipv6: Option<Ipv6Addr>) -> DatagramCheck {
+    match (mapped, exit) {
+        (DatagramCheck::OtherAddress { ip }, Exit::Known { ip: seen })
+            if ip == *seen || ipv6.is_some_and(|six| ip == six) =>
+        {
+            DatagramCheck::Yes
+        }
+        (mapped, _) => mapped,
     }
 }
 
@@ -284,25 +308,6 @@ impl Asker<'_> {
         }
     }
 
-    async fn ipv6(&self, pages: &[Page]) -> Option<Ipv6Addr> {
-        // Tor would look for another way out, and stay on it.
-        if self.route.is_tor() {
-            return None;
-        }
-        // A silent IPv6 is no trouble: most proxies have none.
-        let quiet = Mutex::new(None);
-        let asker = Asker {
-            route: self.route,
-            trouble: &quiet,
-        };
-        let ask = |page| asker.address::<Ipv6Addr>(page, V6_ANSWERS);
-        join_all(pages.iter().map(ask))
-            .await
-            .into_iter()
-            .flatten()
-            .next()
-    }
-
     async fn places(&self, pages: &[Page]) -> Vec<Told> {
         // The way works without them.
         let quiet = Mutex::new(None);
@@ -332,10 +337,29 @@ impl Asker<'_> {
     }
 }
 
+async fn ipv6(route: &Route, pages: &[Page]) -> Option<Ipv6Addr> {
+    // Tor would look for another way out, and stay on it.
+    if route.is_tor() {
+        return None;
+    }
+    // A silent IPv6 is no trouble: most proxies have none.
+    let quiet = Mutex::new(None);
+    let asker = Asker {
+        route,
+        trouble: &quiet,
+    };
+    let ask = |page| asker.address::<Ipv6Addr>(page, V6_ANSWERS);
+    let answers = join_all(pages.iter().map(ask)).await;
+    answers.into_iter().flatten().next()
+}
+
 /// The address the first server to answer has seen, or that none did.
-async fn datagrams(route: &Route, servers: &[Target]) -> DatagramCheck {
+async fn mapped(route: &Route, servers: &[Target]) -> DatagramCheck {
     if !route.carries_datagrams() {
         return DatagramCheck::NotSupported;
+    }
+    if servers.is_empty() {
+        return DatagramCheck::No;
     }
     let asked = servers
         .iter()

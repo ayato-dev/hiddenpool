@@ -24,7 +24,7 @@ use hp_net::world::{Kind, Outside, Teller, page_with, proxy};
 use hp_platform::process::Process;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 
 const CHICAGO: Entry = Entry {
@@ -175,18 +175,23 @@ fn args(core: &TestCore, id: &Value) -> String {
     std::fs::read_to_string(folder.join("browser").join("args.txt")).unwrap()
 }
 
+/// Where the browser of the profile goes.
+fn port_of(core: &TestCore, id: &Value) -> u16 {
+    let args = args(core, id);
+    let mark = "--proxy-server=socks5://127.0.0.1:";
+    let port = args.lines().find_map(|arg| arg.strip_prefix(mark)).unwrap();
+    port.parse().unwrap()
+}
+
 async fn page(core: &TestCore, id: &Value) -> Option<String> {
     page_of(core, id, "a.test").await
 }
 
 /// What a page of the profile gets from the site with this name; `None`: there is no way.
 async fn page_of(core: &TestCore, id: &Value, name: &str) -> Option<String> {
-    let args = args(core, id);
-    let mark = "--proxy-server=socks5://127.0.0.1:";
-    let port = args.lines().find_map(|arg| arg.strip_prefix(mark)).unwrap();
-    let port: u16 = port.parse().unwrap();
     let read = async {
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.ok()?;
+        let entrance = (Ipv4Addr::LOCALHOST, port_of(core, id));
+        let mut stream = TcpStream::connect(entrance).await.ok()?;
         let length = u8::try_from(name.len()).ok()?;
         let hello = [&[5, 1, 0, 5, 1, 0, 3, length], name.as_bytes(), &[0, 80]].concat();
         stream.write_all(&hello).await.ok()?;
@@ -301,6 +306,66 @@ async fn another_address_of_the_same_country_stops_nothing_and_is_told_of() {
         assert!(since.elapsed() < PATIENCE, "another country");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Whether a datagram of the profile comes out at the `radio`.
+async fn sends(core: &TestCore, id: &Value, radio: &UdpSocket) -> bool {
+    let request = [5, 3, 0, 1, 0, 0, 0, 0, 0, 0];
+    let (_control, port) = hp_net::world::ask(port_of(core, id), &request)
+        .await
+        .unwrap();
+    let page = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let packet = [&[0, 0, 0, 3, 10][..], b"radio.test", &[0, 80], b"hello"].concat();
+    for _ in 0..3 {
+        page.send_to(&packet, (Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let mut packet = [0; 64];
+        let heard = radio.recv(&mut packet);
+        if let Ok(heard) = tokio::time::timeout(Duration::from_secs(1), heard).await {
+            assert_eq!(heard.unwrap(), 5);
+            return true;
+        }
+    }
+    false
+}
+
+/// The next server of the program is in the same country, but carries no datagrams, and the program
+/// sends them past it.
+#[tokio::test(flavor = "multi_thread")]
+async fn datagrams_do_not_leave_past_a_server_that_carries_none() {
+    let core = core_with_browser().await;
+    put_base(core.dir.path(), &[CHICAGO, EVANSTON, TOKYO]);
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    let radio = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    outside.names("radio.test", radio.local_addr().unwrap());
+    let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    assert!(sends(&core, &id, &radio).await);
+
+    outside.exits_at(EVANSTON.ip).await;
+    outside.stun("stun.test", TOKYO.ip).await;
+    let since = Instant::now();
+    while session(&core).await["new_address"].is_null() {
+        page(&core, &id).await;
+        assert!(since.elapsed() < PATIENCE, "nobody has noticed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let goes_on = async || {
+        while page(&core, &id).await.is_none() {
+            assert!(since.elapsed() < PATIENCE, "the pages do not go on");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    goes_on().await;
+    assert!(!sends(&core, &id, &radio).await);
+    // The next process of the way knows it too.
+    let process = network_process(&core);
+    process.terminate().unwrap();
+    process.exited().await.unwrap();
+    goes_on().await;
+    assert!(!sends(&core, &id, &radio).await);
 }
 
 /// Its connections break when it is switched off, and that is enough to stop the next ones.

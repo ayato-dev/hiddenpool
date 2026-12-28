@@ -30,10 +30,10 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::check::{Depth, Probes, check, glance};
+use crate::check::{Depth, Probes, check, datagrams, glance};
 use crate::here::Here;
 use crate::port::listen_beside;
-use crate::{Counts, Dialer, Entrance, Limits, Opening, Route, Straight, System, Unexplored};
+use crate::{Counts, Dialer, Entrance, Limits, Look, Opening, Route, Straight, System, Unexplored};
 
 /// How often the application learns what has changed.
 const TICK: Duration = Duration::from_secs(1);
@@ -147,16 +147,32 @@ struct Door {
     /// Since when nobody has come for it.
     waiting_since: Instant,
     /// What the application was told last.
-    told: (Counts, Option<HopProblem>),
+    told: News,
+}
+
+/// What may change about an entrance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct News {
+    counts: Counts,
+    trouble: Option<HopProblem>,
+    datagrams: bool,
 }
 
 impl Door {
-    fn now(&self) -> (Counts, Option<HopProblem>) {
-        (self.entrance.counts(), self.entrance.trouble())
+    fn now(&self) -> News {
+        News {
+            counts: self.entrance.counts(),
+            trouble: self.entrance.trouble(),
+            datagrams: self.entrance.has_datagrams(),
+        }
     }
 
     fn state(&self, listener_id: Uuid) -> ListenerState {
-        let (counts, trouble) = self.now();
+        let News {
+            counts,
+            trouble,
+            datagrams,
+        } = self.now();
         ListenerState {
             listener_id,
             port: self.entrance.port(),
@@ -167,6 +183,7 @@ impl Door {
             udp_assocs: counts.associations,
             rejected: counts.turned_away,
             is_shut: self.entrance.is_shut(),
+            datagrams,
             trouble,
         }
     }
@@ -300,13 +317,31 @@ impl Worker {
             Some(look) => Arc::clone(look.route()),
             None => self.route()?.apart(wanted.listener_id),
         };
+        // One press changes the server of a program beside us, and past the next one datagrams may
+        // go straight out. So even a glance has to follow them there.
+        let is_enough = wanted.depth == CheckDepth::Glance && !route.is_near();
+        let has_datagrams = !is_enough && look.as_ref().is_none_or(Look::has_datagrams);
+        let depth = |depth| Depth {
+            datagrams: has_datagrams,
+            ..depth
+        };
+        let (probes, now) = (&self.probes, wanted.now_ms);
         let report = match wanted.depth {
-            CheckDepth::Glance => glance(&route, &self.probes.v4, wanted.now_ms).await,
-            CheckDepth::Own => glance(&route, &self.probes.own, wanted.now_ms).await,
-            CheckDepth::Launch => check(&route, &self.probes, Depth::LAUNCH, wanted.now_ms).await,
-            CheckDepth::Full => check(&route, &self.probes, Depth::FULL, wanted.now_ms).await,
+            CheckDepth::Glance => {
+                let mut report = glance(&route, &probes.v4, now).await;
+                if has_datagrams && report.works() {
+                    report.datagrams = datagrams(&route, probes, &report.exit).await;
+                }
+                report
+            }
+            CheckDepth::Own => glance(&route, &probes.own, now).await,
+            CheckDepth::Launch => check(&route, probes, depth(Depth::LAUNCH), now).await,
+            CheckDepth::Full => check(&route, probes, depth(Depth::FULL), now).await,
         };
         if let Some(look) = look {
+            if has_datagrams && report.works() && !report.carries_datagrams() {
+                look.ends_datagrams();
+            }
             look.done();
         }
         to_value(&report)
@@ -331,7 +366,7 @@ impl Worker {
             entrance,
             holder: None,
             waiting_since: Instant::now(),
-            told: <_>::default(),
+            told: News::default(),
         };
         lock(&self.doors).insert(wanted.listener_id, door);
         to_value(&ListenerOpened { port })

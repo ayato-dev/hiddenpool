@@ -430,6 +430,10 @@ impl Way {
                     lost_port(&error)
                 })?;
         }
+        let record = EntranceRecord {
+            datagrams: open.map_or(record.datagrams, |open| open.datagrams),
+            ..record
+        };
         // One that has been opened anew, or was shut before, is shut until somebody has looked.
         let is_shut = open.is_none_or(|open| open.is_shut);
         self.promise(record, Some(holder), is_shut)
@@ -480,7 +484,9 @@ impl Way {
             return;
         };
         for listener in news.listeners {
-            if let Some(lease) = self.entrances.get(&listener.listener_id) {
+            if let Some(lease) = self.entrances.get_mut(&listener.listener_id) {
+                // The next process opens it as it is now.
+                lease.record.datagrams = listener.datagrams;
                 lease.show(&listener);
             }
         }

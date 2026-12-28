@@ -17,7 +17,7 @@ use uuid::Uuid;
 pub const PROTO: &str = "hp.worker";
 /// Rises with everything the kill switch relies on as well: a process of an earlier version would
 /// pass over what it does not know, and nobody would notice.
-pub const MAJOR: u32 = 4;
+pub const MAJOR: u32 = 5;
 pub const MINOR: u32 = 0;
 
 /// Has to come before everything that needs the route.
@@ -279,6 +279,8 @@ pub struct ListenerState {
     /// Nothing goes through until `listener.shut` says otherwise.
     #[serde(default)]
     pub is_shut: bool,
+    /// Whether datagrams go through. Once they have been seen elsewhere, none do any more.
+    pub datagrams: bool,
     /// What is wrong with a proxy now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<HopProblem>,

@@ -164,6 +164,13 @@ impl CheckReport {
         matches!(self.exit, Exit::Known { .. } | Exit::Changing { .. })
     }
 
+    /// Whether datagrams come back, and from the address of the exit: any other one may be that of
+    /// this computer.
+    #[must_use]
+    pub fn carries_datagrams(&self) -> bool {
+        matches!(self.exit, Exit::Known { .. }) && self.datagrams == DatagramCheck::Yes
+    }
+
     /// Every address sites have seen.
     #[must_use]
     pub fn ips(&self) -> &[IpAddr] {

@@ -264,6 +264,32 @@ async fn datagrams_go_through_the_proxies_that_carry_them() {
 }
 
 /// Datagrams go where the proxy has answered, whatever it says about itself.
+/// The next server of a program beside us carries none, and the program sends them past it.
+#[tokio::test]
+async fn datagrams_that_come_out_elsewhere_go_out_no_more() {
+    let outside = Outside::with_a_site().await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let spy = Spy::default();
+    spy.names("proxy.test", &[server.ip()]);
+    let hop = named_hop(Kind::Socks5, "proxy.test", server.port(), "", "");
+    let entrance = entrance(&through(&spy, vec![hop]));
+    let radio = Radio::open(&entrance).await.unwrap();
+    radio.send(SITE, b"one").await;
+    assert_eq!(radio.hear().await.as_deref(), Some(&b"one"[..]));
+    outside.asked();
+
+    assert!(entrance.has_datagrams());
+    entrance.look().ends_datagrams();
+    assert!(!entrance.has_datagrams());
+    // A page is told nothing of it.
+    for radio in [radio, Radio::open(&entrance).await.unwrap()] {
+        radio.send(SITE, b"two").await;
+        assert_eq!(radio.hear().await, None);
+    }
+    assert_eq!(outside.asked(), Vec::<String>::new());
+    talk(&mut browse(&entrance, SITE, 80).await.unwrap(), b"hello").await;
+}
+
 #[tokio::test]
 async fn datagrams_follow_the_connection_to_the_proxy() {
     let outside = Outside::with_a_site().await;

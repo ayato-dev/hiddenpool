@@ -88,8 +88,9 @@ pub struct Opening {
 struct Gate {
     route: Arc<Route>,
     judge: Judge,
-    /// Whether the check of the route saw datagrams come back.
-    datagrams: bool,
+    /// Whether datagrams go out: the check of the route and every look since saw them come back
+    /// from where the way comes out.
+    datagrams: watch::Sender<bool>,
     /// Servers that tell the address of datagrams.
     stun: Vec<Target>,
     connections: Semaphore,
@@ -118,6 +119,16 @@ pub struct Look {
 impl Look {
     pub fn route(&self) -> &Arc<Route> {
         &self.gate.route
+    }
+
+    pub fn has_datagrams(&self) -> bool {
+        self.gate.has_datagrams()
+    }
+
+    /// They come out elsewhere by now, or not at all. None go out any more, not even if they would
+    /// come out where they should again: nobody asks about them from now on.
+    pub fn ends_datagrams(&self) {
+        self.gate.datagrams.send_replace(false);
     }
 
     /// The answer is there.
@@ -158,7 +169,7 @@ impl Entrance {
         let is_watched = route.may_lead_elsewhere() && !probes.v4.is_empty();
         let is_held = is_watched && approved.is_some();
         let gate = Arc::new(Gate {
-            datagrams: datagrams && route.carries_datagrams(),
+            datagrams: watch::Sender::new(datagrams && route.carries_datagrams()),
             route,
             judge,
             stun: probes.stun.clone(),
@@ -204,6 +215,11 @@ impl Entrance {
         *lock(&self.gate.approved) = approved;
         self.gate.trouble.send_replace(None);
         self.gate.is_good();
+    }
+
+    /// Whether datagrams go through while it is open.
+    pub fn has_datagrams(&self) -> bool {
+        self.gate.has_datagrams()
     }
 
     pub fn is_shut(&self) -> bool {
@@ -289,6 +305,16 @@ impl Gate {
 
     fn approved(&self) -> Option<IpAddr> {
         *lock(&self.approved)
+    }
+
+    fn has_datagrams(&self) -> bool {
+        *self.datagrams.borrow()
+    }
+
+    /// Waits until datagrams go out no more.
+    async fn has_no_datagrams(&self) {
+        // The sender lives as long as this gate.
+        let _ = self.datagrams.subscribe().wait_for(|goes| !goes).await;
     }
 
     fn is_held(&self) -> bool {
@@ -414,7 +440,7 @@ impl Gate {
             return handshake::answer(&mut stream, Reply::Failed).await;
         };
         let way = async {
-            if self.datagrams {
+            if self.has_datagrams() {
                 self.beyond(|| self.route.datagrams()).await
             } else {
                 // As in any network that lets none through. A refusal would tell a page more.

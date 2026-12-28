@@ -9,6 +9,7 @@ pub mod digits;
 mod error;
 pub mod files;
 pub mod held;
+pub mod installed;
 pub mod instance;
 pub mod keychain;
 pub mod mapped;

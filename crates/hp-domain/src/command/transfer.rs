@@ -122,6 +122,10 @@ pub struct FileProfile {
     /// It is here already, so it does not come once more: two profiles with one fingerprint
     /// would tie their accounts together.
     pub is_here: bool,
+    /// The one that is here is in the bin. It can be restored, or deleted for good to make room for
+    /// the one in the file.
+    #[serde(default)]
+    pub is_in_trash: bool,
 }
 
 request!(ProfileImportLook, "profile_import_look", LOOK, FileContents);

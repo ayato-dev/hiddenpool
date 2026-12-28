@@ -196,7 +196,7 @@ impl SessionsService {
         work: CookieWork,
     ) -> Result<CookiesDone, CoreError> {
         let Some(Place { close, .. }) = held.pass(id) else {
-            return Err(CoreError::ProfileRunning);
+            return Err(CoreError::ProfileRunning(id));
         };
         let wishes = Wishes {
             close,

@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use anyhow::Context as _;
 use hp_domain::backup::CopyKind;
 use hp_domain::profile::EngineId;
 use hp_domain::{ProfileId, SystemClock};
 use hp_platform::files::remove;
 use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
-use hp_platform::paths::{AppMode, DataRoots};
+use hp_platform::paths::{AppMode, DataRoots, canonical_root};
 use hp_platform::process::{Identity, running_from};
 use hp_store::{Store, StoreError};
 
@@ -33,13 +34,32 @@ const MOST_TOLD: usize = 3;
 
 /// Answers the installer: 0 when nobody uses the program.
 pub fn status(args: &Args) -> anyhow::Result<ExitCode> {
-    let Some(data) = resolve_existing_root(args)? else {
-        return Ok(ExitCode::SUCCESS);
-    };
-    Ok(match InstanceLock::try_acquire(&data)? {
-        Some(_) => ExitCode::SUCCESS,
-        None => ExitCode::from(RUNS),
-    })
+    status_of(resolve_existing_root(args)?.as_slice())
+}
+
+/// Whether nobody uses any of these folders with data.
+fn status_of(data: &[PathBuf]) -> anyhow::Result<ExitCode> {
+    for data in data {
+        if InstanceLock::try_acquire(data)?.is_none() {
+            return Ok(ExitCode::from(RUNS));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The folders with data of the `program` in this folder: the one it finds by itself, and those the
+/// person has chosen when they started it.
+pub fn data_folders(args: &Args, program: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut folders = Vec::from_iter(resolve_existing_root(args)?);
+    for folder in hp_platform::installed::data_folders(program)? {
+        // It may be gone, or on a disk that is not here now.
+        if let Ok(folder) = canonical_root(&folder, false)
+            && !folders.contains(&folder)
+        {
+            folders.push(folder);
+        }
+    }
+    Ok(folders)
 }
 
 /// Whether the program in this `folder` does something without its window: for a browser that
@@ -56,13 +76,15 @@ fn is_at_work_there(one: &Identity, own: u32) -> bool {
 
 /// Before the files of the program go. Tells what it could not delete.
 pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
-    let status = status(args)?;
+    let exe = std::env::current_exe()?;
+    let program = exe.parent().context("the program is in no folder")?;
+    let folders = data_folders(args, program)?;
+    let status = status_of(&folders)?;
     if status != ExitCode::SUCCESS {
         return Ok(status);
     }
-    let exe = std::env::current_exe()?;
     // A Mac lets such files go.
-    if cfg!(windows) && exe.parent().is_some_and(is_at_work) {
+    if cfg!(windows) && is_at_work(program) {
         return Ok(ExitCode::from(RUNS));
     }
     // It would start a program that is not there any more.
@@ -71,18 +93,22 @@ pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
     }
     #[cfg(target_os = "macos")]
     hp_platform::desktop::forget_notes();
-    let Some(data) = resolve_existing_root(args)?.filter(|_| remove_data) else {
+    if !remove_data {
         return Ok(ExitCode::SUCCESS);
-    };
-    if let Some(places) = Places::of_this_person()
-        && let Err(error) = leave_programs(&data, &places)
-    {
-        err(&format!("HiddenPool: {error}"));
     }
-    if let Err(error) = hp_store::forget_key(&SystemKeychain, &instance_of(&data)?) {
-        err(&format!("HiddenPool: {error}"));
+    let settings = Places::of_this_person();
+    let mut left = Vec::new();
+    for data in &folders {
+        if let Some(settings) = &settings
+            && let Err(error) = leave_programs(data, settings)
+        {
+            err(&format!("HiddenPool: {error}"));
+        }
+        if let Err(error) = hp_store::forget_key(&SystemKeychain, &instance_of(data)?) {
+            err(&format!("HiddenPool: {error}"));
+        }
+        left.extend(delete(data));
     }
-    let left = delete(&data);
     if left.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }

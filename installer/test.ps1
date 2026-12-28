@@ -152,9 +152,24 @@ try {
     Assert (-not (Test-Path $shortcut)) 'the shortcut is gone'
     Assert (Test-Path (Join-Path $data 'hiddenpool.db')) 'the data are still there'
 
+    # The person names a folder at the start, and nobody names it to the uninstaller.
     Assert ((Invoke-Setup $Setup @('/S')) -eq 0) 'it is installed once more'
+    Start-Process (Join-Path $place 'hiddenpool.exe') -ArgumentList '--background', '--data-dir', "`"$elsewhere`""
+    $env:HIDDENPOOL_DATA_DIR = $elsewhere
+    Wait-Program
+    Invoke-Program @('cli', 'app_quit') *> $null
+    Start-Sleep -Seconds 3
+    # A copy that was not installed goes with its own data.
+    New-Item -ItemType Directory $another > $null
+    Copy-Item (Join-Path $place 'hiddenpool.exe') $another
+    $env:HIDDENPOOL_DATA_DIR = Join-Path $another 'data'
+    $code = Invoke-Setup (Join-Path $another 'hiddenpool.exe') @('uninstall-cleanup', '--remove-data')
+    Assert ($code -eq 0) 'another copy is taken away'
+    Assert (Test-Path (Join-Path $elsewhere 'hiddenpool.db')) 'the data of the installed one are still there'
+    $env:HIDDENPOOL_DATA_DIR = $data
     Assert ((Invoke-Uninstall @('/S', '/REMOVEDATA')) -eq 0) 'it is removed with its data'
     Assert (-not (Test-Path $data)) 'the data are gone'
+    Assert (-not (Test-Path $elsewhere)) 'and so are those in the folder the person has named'
 
     # An antivirus has taken the program away.
     Assert ((Invoke-Setup $Setup @('/S')) -eq 0) 'it is installed for the last time'

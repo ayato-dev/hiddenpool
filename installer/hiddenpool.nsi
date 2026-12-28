@@ -412,7 +412,8 @@ FunctionEnd
 Section "Uninstall"
   StrCpy $Present $INSTDIR
   StrCpy $Question "uninstall-cleanup"
-  ; The program knows where its data are, even when the person has moved them.
+  ; The program knows where its data are, even when the person has moved them: it has written that
+  ; down in the key below.
   ${If} $RemovesData = 1
     StrCpy $Question "uninstall-cleanup --remove-data"
   ${EndIf}

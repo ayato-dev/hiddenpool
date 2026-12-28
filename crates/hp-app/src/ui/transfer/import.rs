@@ -29,7 +29,7 @@ use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 use super::{Kind, is_busy, parts, run};
 use crate::ui::files::Wanted;
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
-use crate::ui::profiles::{chosen, engine_name, entries};
+use crate::ui::profiles::{chosen, engine_name, entries, undo};
 use crate::ui::proxies::pick::{Offer, ProxyList};
 use crate::ui::proxies::words;
 use crate::ui::{Ui, card, files, i18n, window};
@@ -246,6 +246,7 @@ impl Import {
         window.close_dialog(cx);
         let count = self.chosen.len();
         let tell = |done: ProfileImportOutput, window: &mut Window, cx: &mut App| {
+            undo::forget(cx);
             let text = i18n::text_counted("transfer.imported", done.profile_ids.len(), cx);
             toast::show(ToastKind::Info, text, None, window, cx);
         };
@@ -277,7 +278,9 @@ impl Import {
     fn profile(&self, ix: usize, profile: &FileProfile, cx: &mut Context<Self>) -> CheckRow {
         let t = tokens(cx);
         let (this, id) = (cx.entity(), profile.id);
-        let about = if profile.is_here {
+        let about = if profile.is_in_trash {
+            i18n::text("transfer.import.is_in_trash", cx)
+        } else if profile.is_here {
             i18n::text("transfer.import.is_here", cx)
         } else if let Some(engine) = &profile.engine {
             engine_name(engine)

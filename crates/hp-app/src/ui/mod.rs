@@ -63,6 +63,7 @@ use gpui_kit::{App, AppContext as _, Entity, Global, QuitMode, Window};
 use hp_core::{AppEnv, ShutdownSignal};
 use hp_domain::command::settings::GeneralSettingsView;
 use hp_domain::command::{Caller, CommandBus};
+use hp_domain::session::SessionState;
 use hp_platform::paths::AppMode;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -251,12 +252,15 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     }
 }
 
-/// What the person is asked about before the end: open browsers close together with the program, and
-/// data that are not encrypted lie there without it. `None`: nothing of that.
+/// What the person is asked about before the end: the work with a file and open browsers end together
+/// with the program, and data that are not encrypted lie there without it. `None`: nothing of that.
 fn ends_with_the_program(cx: &App) -> Option<Question> {
     let lists = Ui::global(cx).profiles.read(cx).lists();
     let stays_open = SettingsStore::read(cx).app.keep_browsers_on_exit;
-    let open = if stays_open { 0 } else { lists.open_count() };
+    // Its data are on their way into a file, so it is not open.
+    let is_moving = |state: &SessionState| matches!(state, SessionState::Moving { .. });
+    let is_open = |state: &&SessionState| state.is_active() && !stays_open && !is_moving(state);
+    let open = lists.sessions.values().filter(is_open).count();
     let browsers = (open > 0).then(|| {
         let text = if lists.is_disposable_open() {
             "closing.open_text_disposable"
@@ -266,12 +270,19 @@ fn ends_with_the_program(cx: &App) -> Option<Question> {
         let title = i18n::text_counted("closing.open", open, cx);
         (title, i18n::text(text, cx))
     });
+    // Of what an agent does with a file only the profiles tell.
+    let of_agent = || lists.sessions.values().any(is_moving).then_some("export");
+    let file = transfer::at_work(cx).or_else(of_agent).map(|kind| {
+        let text = |part| i18n::text(&format!("closing.{kind}.{part}"), cx);
+        (text("title"), text("text"))
+    });
     let unsealed = lists.unsealed_count();
     let data = (unsealed > 0).then(|| {
         let text = i18n::text_counted("closing.unsealed", unsealed, cx);
         (i18n::text("closing.really", cx), text)
     });
-    let (titles, texts): (Vec<_>, Vec<_>) = browsers.into_iter().chain(data).unzip();
+    let asked = file.into_iter().chain(browsers).chain(data);
+    let (titles, texts): (Vec<_>, Vec<_>) = asked.unzip();
     Some(Question {
         title: titles.into_iter().next()?,
         text: texts.join(" ").into(),

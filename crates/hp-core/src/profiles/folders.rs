@@ -23,6 +23,8 @@ const OPENING: &str = ".opening";
 /// The ending of the folder with what lay at the places of a profile when it came back in a file: its
 /// database had forgotten it.
 const FORGOTTEN: &str = ".old";
+/// What the places of a profile end with after its id.
+const ENDINGS: [&str; 4] = ["", SEALED, OPENING, FORGOTTEN];
 /// How the names of temporary folders begin. Whatever else lies beside them waits only to be
 /// deleted.
 const TEMPORARY: &str = "check-";
@@ -96,7 +98,7 @@ impl ProfileFolders {
     /// Everything of the profile: its place, and where it lies when it is not there.
     fn places(&self, id: ProfileId) -> [(PathBuf, PathBuf); 4] {
         let purge = self.root.join(PURGE);
-        ["", SEALED, OPENING, FORGOTTEN].map(|ending| {
+        ENDINGS.map(|ending| {
             let name = format!("{id}{ending}");
             (self.root.join(&name), purge.join(name))
         })
@@ -118,17 +120,24 @@ impl ProfileFolders {
     pub fn throw_away(&self, folder: &Path) -> std::io::Result<()> {
         if folder.exists() {
             memory::uncover(folder).map_err(std::io::Error::other)?;
-            let purge = self.root.join(PURGE);
-            let aside = purge.join(format!("{}{}", Uuid::new_v4(), ending_of(folder)));
-            patiently(|| {
-                std::fs::create_dir_all(&purge)?;
-                std::fs::rename(folder, &aside)
-            })?;
+            self.give_up_folder(folder)?;
         }
         patiently(|| {
             self.thrown(folder)
                 .try_for_each(|left| remove_folder(&left))
         })
+    }
+
+    /// Moves the folder to where nobody looks for a profile: gigabytes take a while to go, and
+    /// meanwhile it may come back in a file. Answers with what is to be deleted.
+    fn give_up_folder(&self, folder: &Path) -> std::io::Result<PathBuf> {
+        let purge = self.root.join(PURGE);
+        let given_up = purge.join(format!("{}{}", Uuid::new_v4(), ending_of(folder)));
+        patiently(|| {
+            std::fs::create_dir_all(&purge)?;
+            std::fs::rename(folder, &given_up)
+        })?;
+        Ok(given_up)
     }
 
     /// What is left of the folder after [`Self::throw_away`].
@@ -232,23 +241,39 @@ impl ProfileFolders {
         self.places(id).iter().any(|(_, aside)| aside.exists())
     }
 
-    /// What cannot be deleted now is deleted by [`Self::tidy`] at the next start.
-    pub fn delete_set_aside(&self, ids: &[ProfileId]) {
+    /// Gives up what is set aside of the profiles. Answers with what is to be deleted. What cannot
+    /// be moved now is left to [`Self::tidy`] at the next start.
+    pub fn give_up(&self, ids: &[ProfileId]) -> Vec<PathBuf> {
+        let mut given_up = Vec::new();
         for (_, aside) in ids.iter().flat_map(|id| self.places(*id)) {
-            delete_folder(&aside);
-        }
-    }
-
-    /// Somebody may be at work in the temporary folders, so they stay.
-    pub fn tidy(&self, known: &HashSet<ProfileId>) {
-        for folder in self.on_their_way_out().filter(|it| !is_temporary(it)) {
-            match profile_of(&folder) {
-                Some(id) if known.contains(&id) => {
-                    self.put_back(&[id]);
+            if !aside.exists() {
+                continue;
+            }
+            match self.give_up_folder(&aside) {
+                Ok(folder) => given_up.push(folder),
+                Err(error) => {
+                    tracing::warn!(%error, "the data of a deleted profile stay for now");
                 }
-                _ => delete_folder(&folder),
             }
         }
+        given_up
+    }
+
+    pub fn delete_set_aside(&self, ids: &[ProfileId]) {
+        delete_folders(self.give_up(ids));
+    }
+
+    /// Puts back what belongs to the `known` profiles, and answers with what is to be deleted.
+    /// Somebody may be at work in the temporary folders, so they stay.
+    pub fn tidy(&self, known: &HashSet<ProfileId>) -> Vec<PathBuf> {
+        let folders: Vec<PathBuf> = self.on_their_way_out().collect();
+        let ids: HashSet<ProfileId> = folders.iter().filter_map(|it| profile_of(it)).collect();
+        let (known, gone): (Vec<_>, Vec<_>) = ids.into_iter().partition(|id| known.contains(id));
+        self.put_back(&known);
+        let given_up = folders
+            .into_iter()
+            .filter(|it| !is_temporary(it) && profile_of(it).is_none());
+        given_up.chain(self.give_up(&gone)).collect()
     }
 }
 
@@ -263,13 +288,22 @@ fn is_temporary(folder: &Path) -> bool {
     name.is_some_and(|name| name.starts_with(TEMPORARY))
 }
 
-/// Whose folder it is, whatever its ending.
+/// Whose folder is set aside there. `None`: it is given up, or it is no folder of a profile.
 fn profile_of(folder: &Path) -> Option<ProfileId> {
     let name = folder.file_name()?.to_str()?;
-    name.split('.').next()?.parse().ok()
+    let mut ids = ENDINGS
+        .iter()
+        .filter_map(|ending| name.strip_suffix(ending));
+    ids.find_map(|id| id.parse().ok())
 }
 
-pub(super) fn delete_folder(path: &Path) {
+pub(super) fn delete_folders(folders: Vec<PathBuf>) {
+    for folder in folders {
+        delete_folder(&folder);
+    }
+}
+
+fn delete_folder(path: &Path) {
     if let Err(error) = remove_folder(path) {
         tracing::warn!(%error, "the data of a deleted profile stay for now");
     }
@@ -297,7 +331,7 @@ mod tests {
         assert_eq!(folders.set_aside(vec![known]), [known]);
         let work = folders.temporary();
         make(&work);
-        folders.tidy(&HashSet::from([known]));
+        delete_folders(folders.tidy(&HashSet::from([known])));
         assert!(folders.path(known).exists() && folders.opening(known).exists());
         let left: Vec<_> = folders.on_their_way_out().collect();
         assert_eq!(left, [work]);
@@ -333,7 +367,7 @@ mod tests {
         assert!(!folder.exists());
         let left: Vec<_> = folders.on_their_way_out().collect();
         std::fs::set_permissions(left[0].join("browser"), access(0o700)).unwrap();
-        folders.tidy(&HashSet::new());
+        delete_folders(folders.tidy(&HashSet::new()));
         assert_eq!(folders.on_their_way_out().count(), 0);
     }
 
@@ -350,8 +384,51 @@ mod tests {
         assert!(folders.lies_open(id) && !folders.is_aside(id));
         folders.throw_away(&folders.path(id)).unwrap();
         assert!(!folders.lies_open(id) && folders.lies_open(other));
-        folders.tidy(&HashSet::from([id, other]));
+        delete_folders(folders.tidy(&HashSet::from([id, other])));
         assert_eq!(folders.on_their_way_out().count(), 0);
+    }
+
+    /// They may take minutes to go, and a file with the same profile is opened meanwhile.
+    #[test]
+    fn what_is_being_deleted_is_in_nobodys_way() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = ProfileFolders::new(root.path().to_path_buf());
+        let (id, left) = (ProfileId::new(), ProfileId::new());
+        make(&folders.path(id));
+        make(&folders.aside().path(left));
+        assert_eq!(folders.set_aside(vec![id]), [id]);
+        let mut given_up = folders.give_up(&[id]);
+        given_up.extend(folders.tidy(&HashSet::new()));
+        for id in [id, left] {
+            // Until they are gone somebody can tell whose they were.
+            assert!(!folders.is_aside(id) && folders.lies_open(id));
+            make(&folders.aside().path(id));
+        }
+        delete_folders(given_up);
+        assert!(folders.is_aside(id) && folders.is_aside(left));
+        assert_eq!(folders.on_their_way_out().count(), 2);
+    }
+
+    /// By the time it could be deleted, the data of a file may lie in its place.
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_moved_waits_for_the_next_start() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let folders = ProfileFolders::new(root.path().to_path_buf());
+        let id = ProfileId::new();
+        make(&folders.aside().path(id));
+        let purge = root.path().join(PURGE);
+        let access = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&purge, access(0o500)).unwrap();
+        // The administrator of the computer may do everything.
+        let is_held = std::fs::create_dir(purge.join("x")).is_err();
+        let given_up = is_held.then(|| folders.tidy(&HashSet::new()));
+        std::fs::set_permissions(&purge, access(0o700)).unwrap();
+        assert!(given_up.is_none_or(|given_up| given_up.is_empty()));
+        assert!(folders.is_aside(id));
+        delete_folders(folders.tidy(&HashSet::new()));
+        assert!(!folders.is_aside(id));
     }
 
     /// Its database has forgotten a profile, and then it comes back in a file.

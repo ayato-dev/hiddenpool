@@ -21,8 +21,7 @@ use super::Core;
 use crate::error::{CoreError, command_error};
 use crate::updates::AfterQuit;
 
-/// Whoever has something to save at the end has done it by then. The interface gives up a command
-/// after the same time.
+/// Whoever has something to save at the end has done it by then, or is stuck.
 const SAVES_IN: Duration = Duration::from_secs(10);
 
 /// The end of the program, whoever has asked for it: it is announced, everybody saves what they
@@ -123,16 +122,18 @@ impl Core {
 
     /// Refuses while a browser is open or something is done with the data of a profile.
     pub(super) async fn make_sure_idle(&self) -> Result<(), CoreError> {
-        match self.needed_by().await {
-            Some(NeededBy::Browsers) => Err(CoreError::ProfileRunning),
-            Some(NeededBy::Work) => Err(CoreError::AtWork),
-            Some(NeededBy::Agents) | None => Ok(()),
+        if let Some(open) = self.open_browser() {
+            return Err(CoreError::ProfileRunning(open));
         }
+        if self.inner.registry.is_busy().await {
+            return Err(CoreError::AtWork);
+        }
+        Ok(())
     }
 
     /// Who would lose something if the program ended now.
     pub(super) async fn needed_by(&self) -> Option<NeededBy> {
-        if self.has_open_browser() {
+        if self.open_browser().is_some() {
             return Some(NeededBy::Browsers);
         }
         if self.inner.registry.is_busy().await {
@@ -142,9 +143,11 @@ impl Core {
         are_at_work.then_some(NeededBy::Agents)
     }
 
-    fn has_open_browser(&self) -> bool {
-        let sessions = self.inner.sessions.list();
-        sessions.iter().any(|session| session.state.is_active())
+    /// One of those that are open, if any is.
+    fn open_browser(&self) -> Option<ProfileId> {
+        let mut sessions = self.inner.sessions.list().into_iter();
+        let open = sessions.find(|session| session.state.is_active());
+        open.map(|session| session.profile_id)
     }
 
     /// Ends the program for something that has to come after it.
@@ -173,7 +176,7 @@ impl Core {
         // Something else may follow already.
         if !is_by_system
             && self.inner.shutdown.after().is_none()
-            && !self.has_open_browser()
+            && self.open_browser().is_none()
             && let Some(version) = updates.take_ready().await
         {
             let after = AfterQuit::Update {

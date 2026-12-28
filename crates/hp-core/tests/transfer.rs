@@ -240,15 +240,18 @@ async fn a_profile_moves_with_everything_it_has() {
     let seed = async |core| ask(core, "fingerprint_get", seed.clone()).await["identity"].take();
     assert_eq!(seed(&shop.core).await, seed(&there).await);
 
-    // A second time there is nothing to bring.
-    assert_eq!(
-        shop.look(&there, PASSWORD).await["profiles"][0]["is_here"],
-        true
-    );
-    assert_eq!(
-        shop.import(&there, PASSWORD).await.unwrap_err(),
-        "transfer_nothing"
-    );
+    // A second time there is nothing to bring, not even when it lies in the bin.
+    let ids = json!({ "profile_ids": [shop.id] });
+    for (work, is_in_trash) in [("profile_restore", false), ("profile_trash", true)] {
+        ask(&there, work, ids.clone()).await;
+        let profile = shop.look(&there, PASSWORD).await["profiles"][0].take();
+        assert_eq!(profile["is_here"], true);
+        assert_eq!(profile["is_in_trash"], is_in_trash);
+        assert_eq!(
+            shop.import(&there, PASSWORD).await.unwrap_err(),
+            "transfer_nothing"
+        );
+    }
     assert_eq!(proxies(&there).await.len(), 1);
     // Nothing of the work stays on the disk.
     let left = std::fs::read_dir(there.dir.path().join("profiles/.purge"));

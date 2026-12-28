@@ -215,6 +215,7 @@ async fn an_update_changes_only_what_it_names() {
     .await
     .unwrap_err();
     assert_eq!(refused.reason(), Some("too_many_tags"));
+    assert_eq!(refused.profile(), Some(before.id));
 }
 
 #[tokio::test]

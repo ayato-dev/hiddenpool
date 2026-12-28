@@ -215,7 +215,8 @@ impl TransferService {
                     name: card.name.clone(),
                     engine: profile.sealed().is_none().then(|| card.engine.clone()),
                     has_data: about.data_of(card.id).is_some(),
-                    is_here: known.profiles.contains(&card.id),
+                    is_here: known.profiles.contains_key(&card.id),
+                    is_in_trash: known.profiles.get(&card.id) == Some(&true),
                 }
             })
             .collect();
@@ -286,8 +287,9 @@ impl TransferService {
         } = self.read(path.clone(), password.clone()).await?;
         let key = self.key(&luggage).await?;
         let known = self.known(&luggage, key.clone()).await?;
-        let wanted: HashSet<ProfileId> = profile_ids.into_iter().collect();
-        luggage.keep_only(&(&wanted - &known.profiles));
+        let mut wanted: HashSet<ProfileId> = profile_ids.into_iter().collect();
+        wanted.retain(|id| !known.profiles.contains_key(id));
+        luggage.keep_only(&wanted);
         if luggage.profiles.is_empty() {
             return Err(TransferProblem::Nothing.into());
         }

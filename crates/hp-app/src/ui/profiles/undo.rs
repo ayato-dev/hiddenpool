@@ -70,6 +70,12 @@ impl Undo {
     }
 }
 
+/// What follows a change that cannot be taken back: the keys leave alone what was before it.
+pub fn forget(cx: &mut App) {
+    let profiles = Ui::global(cx).profiles.clone();
+    profiles.update(cx, |profiles, _| profiles.keep_nothing());
+}
+
 /// What follows a change: the keys can take it back, and when it has touched many profiles, the
 /// button of a toast as well. One change is visible in its row. `before`: the profiles as they were.
 pub fn changed(

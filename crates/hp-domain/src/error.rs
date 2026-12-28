@@ -6,7 +6,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::id::ErrorId;
+use crate::id::{ErrorId, ProfileId};
 
 macro_rules! error_codes {
     ($($(#[$note:meta])* $code:ident => $name:literal,)+) => {
@@ -127,6 +127,12 @@ pub trait HasErrorCode {
     /// What a `VALIDATION_ERROR` is about, for a caller that has its own words for it, such
     /// as `name_taken`.
     fn reason(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The profile that is in the way. Whoever has asked for something with many learns from it
+    /// which one that is.
+    fn profile(&self) -> Option<ProfileId> {
         None
     }
 }

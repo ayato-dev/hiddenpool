@@ -1,16 +1,15 @@
 //! Which profiles the list shows and in what order.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use hp_domain::extension::ExtensionSet;
 use hp_domain::profile::{ProfileCard, RunState};
-use hp_domain::query::{Now, ProfileQuery, Subject};
+use hp_domain::query::{Names, Now, ProfileQuery, Subject};
 use hp_domain::session::SessionState;
 use hp_domain::settings::ListOrder;
 use hp_domain::text::natural_key;
-use hp_domain::{Clock as _, ExtensionId, GroupId, ProfileId, RouteId, StageId, SystemClock};
+use hp_domain::{Clock as _, GroupId, ProfileId, StageId, SystemClock};
 
 use super::store::{Cards, Lists};
 
@@ -45,22 +44,6 @@ pub struct Rows {
     has_tags: bool,
 }
 
-/// What the search calls the things of a profile that live on other pages.
-#[derive(Default)]
-pub struct Names {
-    pub proxies: HashMap<RouteId, String>,
-    pub extensions: HashMap<ExtensionId, String>,
-    pub sets: Vec<ExtensionSet>,
-}
-
-impl Names {
-    fn extensions_of(&self, card: &ProfileCard) -> Vec<&str> {
-        let all = card.extensions.all(&self.sets).into_iter();
-        all.filter_map(|id| self.extensions.get(&id).map(String::as_str))
-            .collect()
-    }
-}
-
 /// Each of them once.
 fn once<T: Eq + Hash>(all: impl Iterator<Item = T>) -> Vec<T> {
     all.collect::<HashSet<_>>().into_iter().collect()
@@ -79,26 +62,16 @@ impl Rows {
             Tab::Bin => &lists.bin,
             _ => &lists.profiles,
         });
-        let unix_ms = SystemClock.now_ms();
         let now = Now {
-            unix_ms,
-            utc_offset_ms: hp_platform::os::utc_offset_ms(unix_ms),
+            unix_ms: SystemClock.now_ms(),
+            utc_offset_ms: hp_platform::os::utc_offset_ms,
         };
         let wanted = |card: &ProfileCard| {
-            let extensions = names.extensions_of(card);
+            let session = lists.session(card.id);
             let subject = Subject {
-                extensions: &extensions,
                 card,
-                group: card
-                    .group_id
-                    .and_then(|id| Some(lists.group(id)?.name.as_str())),
-                stage: card
-                    .stage_id
-                    .and_then(|id| Some(lists.stage(id)?.name.as_str())),
-                route: names.proxies.get(&card.route_id).map(String::as_str),
-                state: lists
-                    .session(card.id)
-                    .map_or(RunState::Stopped, SessionState::run_state),
+                state: session.map_or(RunState::Stopped, SessionState::run_state),
+                names,
             };
             tab.holds(card) && query.matches(&subject, now)
         };

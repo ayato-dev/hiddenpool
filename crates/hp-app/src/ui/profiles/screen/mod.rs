@@ -17,7 +17,7 @@ use gpui_kit::{
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfileBulkUpdate, ProfileClone, ProfileRestore, ProfileTrash};
 use hp_domain::profile::{EngineId, ProfileCard, ProfileName};
-use hp_domain::query::{ProfileQuery, QueryError};
+use hp_domain::query::{Names, ProfileQuery, QueryError};
 use hp_domain::session::SessionState;
 use hp_domain::settings::ListOrder;
 use hp_ui::components::Callback;
@@ -27,7 +27,7 @@ use hp_ui::metrics;
 use super::create::{Create, Ended};
 use super::details::{Details, Page};
 use super::opening::{self, Press};
-use super::rows::{Names, Rows, Tab};
+use super::rows::{Rows, Tab};
 use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::undo::{self, Undo};
 use super::view;
@@ -342,12 +342,14 @@ impl ProfilesScreen {
             Names::default()
         } else {
             let ui = Ui::global(cx);
-            let extensions = ui.extensions.read(cx);
-            Names {
-                proxies: ui.proxies.read(cx).names(),
-                extensions: extensions.names(cx),
-                sets: extensions.sets().to_vec(),
-            }
+            let (proxies, extensions) = (ui.proxies.read(cx), ui.extensions.read(cx));
+            Names::new(
+                &lists.groups,
+                &lists.stages,
+                proxies.cards(),
+                extensions.cards(),
+                extensions.sets().to_vec(),
+            )
         };
         self.order = view::settings(cx).order;
         let order = self.order;
@@ -531,6 +533,7 @@ impl ProfilesScreen {
             Work::Restore => {
                 let this = cx.weak_entity();
                 send(ProfileRestore { profile_ids: ids }, cx, move |_, _, cx| {
+                    undo::forget(cx);
                     let _ = this.update(cx, Self::choose_none);
                 });
             }
@@ -565,8 +568,10 @@ impl ProfilesScreen {
         send(request, cx, move |copy, window, cx| {
             let _ = this.update(cx, |this, cx| {
                 let id = copy.id;
-                this.store
-                    .update(cx, |store, cx| store.learn(vec![copy], cx));
+                this.store.update(cx, |store, cx| {
+                    store.keep_nothing();
+                    store.learn(vec![copy], cx);
+                });
                 this.awaited = Some(id);
                 this.show_details(id, Door::Name, window, cx);
             });

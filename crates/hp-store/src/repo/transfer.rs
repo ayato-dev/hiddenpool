@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use hp_domain::command::transfer::FilePart;
 use hp_domain::extension::{Chosen, ExtensionCard, ExtensionSet};
+use hp_domain::identity::IdentitySeed;
 use hp_domain::profile::{Group, Note, ProfileCard, RouteName, Stage};
 use hp_domain::route::{Password, Way};
 use hp_domain::{ExtensionId, ExtensionSetId, GroupId, ProfileId, RouteId, StageId};
@@ -226,8 +227,8 @@ impl Luggage {
 /// What of a luggage is here already.
 #[derive(Debug, Default)]
 pub struct Known {
-    /// By their ids or by their fingerprints.
-    pub profiles: HashSet<ProfileId>,
+    /// By their ids or by their fingerprints, and whether they are in the bin.
+    pub profiles: HashMap<ProfileId, bool>,
     pub routes: HashSet<RouteId>,
     pub extensions: HashSet<ExtensionId>,
 }
@@ -323,19 +324,17 @@ impl TransferRepo {
                 let mut known = Known::default();
                 let mut hidden = Vec::new();
                 for card in profiles::unlocked(conn, &keys)? {
-                    hidden.push(identities::read(conn, &keys, card.id)?.seed);
+                    let seed = identities::read(conn, &keys, card.id)?.seed;
+                    hidden.push((Some(seed), card.deleted_at.is_some()));
                 }
                 for (id, seed) in fingerprints {
-                    let is_here = profiles::exists(conn, "profile", id.to_string())?
-                        || match &seed {
-                            Some(seed) => {
-                                hidden.contains(seed) || identities::has_seed(conn, *seed)?
-                            }
-                            None => false,
-                        };
-                    if is_here {
-                        known.profiles.insert(id);
-                    }
+                    let same = hidden
+                        .iter()
+                        .filter(|(own, _)| seed.is_some() && *own == seed);
+                    let same = same.map(|(_, is_in_bin)| *is_in_bin);
+                    // Of several the person can use the one outside the bin.
+                    let is_in_bin = same.chain(place_of(conn, id, seed)?).min();
+                    known.profiles.extend(is_in_bin.map(|it| (id, it)));
                 }
                 for route in &packed {
                     if routes::find(conn, route, key.as_deref())?.is_some() {
@@ -507,6 +506,18 @@ pub(super) fn bring_way(
     Ok(way.unwrap_or(card.route_id))
 }
 
+/// Whether the profile with this id or with this fingerprint is in the bin. `None`: there is none.
+fn place_of(
+    conn: &Connection,
+    id: ProfileId,
+    seed: Option<IdentitySeed>,
+) -> Result<Option<bool>, StoreError> {
+    let sql = "SELECT MIN(deleted_at IS NOT NULL) FROM profile WHERE id = ?1 \
+               OR id IN (SELECT profile_id FROM identity WHERE seed = ?2)";
+    let of = (id.to_string(), seed.map(IdentitySeed::to_hex));
+    Ok(conn.prepare_cached(sql)?.query_row(of, |row| row.get(0))?)
+}
+
 /// The card with everything it names as it is called here.
 fn at_home(card: ProfileCard, here: &Settled) -> Result<ProfileCard, StoreError> {
     let route_id = if card.route_id == RouteId::DIRECT {
@@ -529,7 +540,7 @@ fn at_home(card: ProfileCard, here: &Settled) -> Result<ProfileCard, StoreError>
             added: all_of(added, &here.extensions),
             removed: all_of(removed, &here.extensions),
         },
-        tags: profiles::distinct(card.tags)?,
+        tags: profiles::distinct(Some(card.id), card.tags)?,
         launch: card.launch.within_limits(),
         // Whether sites may see the address of this computer is asked anew.
         skip_direct_prompt: false,

@@ -33,7 +33,7 @@ use hp_ui::components::toast::{self, ToastKind};
 use super::models::{self, Pick};
 use super::presets::Source;
 use super::store::Changed;
-use super::{device, entries, presets, send};
+use super::{device, entries, presets, send, undo};
 use crate::ui::confirm::{self, Question};
 use crate::ui::exchange::{self, Reads};
 use crate::ui::{Ui, card, format, i18n};
@@ -138,6 +138,7 @@ impl Fingerprint {
                     let moment = format::moment(old.replaced_at, cx);
                     MenuEntry::item(format!("{moment}, {device}"), move |_, cx| {
                         send(request.clone(), cx, |_, window, cx| {
+                            undo::forget(cx);
                             tell("profiles.fingerprint.restored", window, cx);
                         });
                     })
@@ -253,6 +254,7 @@ impl Fingerprint {
             let this = this.clone();
             let request = FingerprintUpdate { profile_id, edit };
             send(request, cx, move |shown, _, cx| {
+                undo::forget(cx);
                 let _ = this.update(cx, |this, cx| {
                     this.shown = Some(shown.into());
                     this.reads.learn();
@@ -330,6 +332,7 @@ where
     let count = ids.len();
     let run = move |_: &mut Window, cx: &mut App| {
         send(request.clone(), cx, |changed, window, cx| {
+            undo::forget(cx);
             let text = i18n::text_counted("profiles.fingerprint.changed", changed.count, cx);
             toast::show(ToastKind::Info, text, None, window, cx);
         });

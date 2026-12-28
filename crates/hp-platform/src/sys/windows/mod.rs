@@ -12,7 +12,7 @@ pub(crate) mod dpapi;
 pub mod fake_window;
 pub mod pipe;
 pub mod process;
-mod registry;
+pub(crate) mod registry;
 pub mod start;
 
 use std::ffi::OsStr;

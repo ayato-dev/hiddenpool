@@ -14,6 +14,7 @@ use hp_domain::command::profiles::{
 use hp_domain::command::routes::{LineResult, RouteDelete, RouteImport, RouteList};
 use hp_domain::command::upkeep::BackupList;
 use hp_domain::profile::{GroupName, LabelColor, Note, ProfileCard};
+use hp_domain::session::{Session, SessionState};
 use hp_domain::{ProfileId, RouteId};
 use serde_json::json;
 
@@ -21,7 +22,7 @@ use crate::ui::profiles::entries;
 use crate::ui::settings_screen::{Part, show_part};
 use crate::ui::settings_store::SettingsStore;
 use crate::ui::testing::Page;
-use crate::ui::{Ui, cookies};
+use crate::ui::{Ui, cookies, ends_with_the_program};
 
 /// The switches of what goes along.
 const BROWSER_DATA: &str = "file-part-0";
@@ -339,4 +340,52 @@ fn what_is_kept_is_chosen_in_the_settings(cx: &mut TestAppContext) {
     assert_eq!(page.ask(BackupList {}), []);
     page.click("restore-copy");
     assert!(!page.has_dialog(), "there is no copy to choose from");
+}
+
+/// Nothing of it would stay, and nobody would tell of that afterwards.
+#[gpui_kit::test]
+fn the_end_of_the_program_is_asked_about_while_a_file_is_at_work(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let ids: Vec<_> = page.create("Shop", 2).iter().map(|card| card.id).collect();
+    let mut asks = |is_at_work, states: &[SessionState]| {
+        let sessions = ids.iter().zip(states).map(|(id, state)| Session {
+            profile_id: *id,
+            state: state.clone(),
+            network: None,
+            cut: None,
+            new_address: None,
+            route_id: None,
+            hold: None,
+        });
+        page.window.update(|_, cx| {
+            let ui = Ui::global(cx);
+            let (profiles, transfer) = (ui.profiles.clone(), ui.transfer.clone());
+            transfer.update(cx, |transfer, cx| transfer.pretend(is_at_work, cx));
+            profiles.update(cx, |profiles, cx| {
+                profiles.learn_sessions(sessions.collect(), cx);
+            });
+            let question = ends_with_the_program(cx);
+            question.map(|question| (question.title.to_string(), question.text.to_string()))
+        })
+    };
+    let title = "Остановить экспорт и выйти?";
+    let states = [
+        SessionState::Moving { done: 0, whole: 9 },
+        SessionState::Running { since: 0 },
+    ];
+    assert_eq!(asks(false, &[]), None);
+    // By an agent, and by the person.
+    for is_at_work in [false, true] {
+        let file = asks(is_at_work, &states[..1]).unwrap();
+        assert_eq!(file, (title.to_owned(), "Файл не будет создан.".to_owned()));
+    }
+    let both = asks(true, &states).unwrap();
+    assert!(
+        both.0 == title
+            && both
+                .1
+                .starts_with("Файл не будет создан. Браузеры закроются")
+    );
+    let browser = asks(false, &states[1..]).unwrap();
+    assert_eq!(browser.0, "Закрыть 2\u{a0}открытых профиля и выйти?");
 }

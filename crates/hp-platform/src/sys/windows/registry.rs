@@ -3,13 +3,13 @@
 use std::ffi::c_void;
 
 use ::windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
-#[cfg(test)]
-use ::windows::Win32::System::Registry::REG_BINARY;
 use ::windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, REG_SZ, REG_VALUE_TYPE,
-    RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
-    RegSetKeyValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_MULTI_SZ, REG_ROUTINE_FLAGS, REG_SZ,
+    REG_VALUE_TYPE, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
 };
+#[cfg(test)]
+use ::windows::Win32::System::Registry::{REG_BINARY, RegDeleteTreeW};
 use ::windows::core::PCWSTR;
 
 use super::{os_error, wide};
@@ -94,11 +94,32 @@ pub(crate) fn read_string(
     name: &str,
 ) -> Result<Option<String>, PlatformError> {
     let bytes = read(hive, key, name, RRF_RT_REG_SZ)?;
-    Ok(bytes.map(|bytes| {
-        let units = bytes.as_chunks().0.iter().copied().map(u16::from_le_bytes);
-        let text: Vec<u16> = units.take_while(|unit| *unit != 0).collect();
-        String::from_utf16_lossy(&text)
-    }))
+    Ok(bytes.map(|bytes| texts(&bytes).next().unwrap_or_default()))
+}
+
+/// None of them is empty: an empty one is the end of the list.
+pub(crate) fn read_strings(
+    hive: Hive,
+    key: &str,
+    name: &str,
+) -> Result<Vec<String>, PlatformError> {
+    let bytes = read(hive, key, name, RRF_RT_REG_MULTI_SZ)?.unwrap_or_default();
+    Ok(texts(&bytes).take_while(|text| !text.is_empty()).collect())
+}
+
+/// Each of them ends with a zero.
+fn texts(bytes: &[u8]) -> impl Iterator<Item = String> {
+    let units = bytes.as_chunks().0.iter().copied().map(u16::from_le_bytes);
+    let units: Vec<u16> = units.collect();
+    let texts: Vec<String> = units
+        .split(|unit| *unit == 0)
+        .map(String::from_utf16_lossy)
+        .collect();
+    texts.into_iter()
+}
+
+fn bytes_of(text: &str) -> impl Iterator<Item = u8> {
+    wide(text).into_iter().flat_map(u16::to_le_bytes)
 }
 
 /// Creates the key if it does not exist.
@@ -131,8 +152,19 @@ pub(crate) fn write_string(
     name: &str,
     value: &str,
 ) -> Result<(), PlatformError> {
-    let value: Vec<u8> = wide(value).into_iter().flat_map(u16::to_le_bytes).collect();
+    let value: Vec<u8> = bytes_of(value).collect();
     write(hive, key, name, REG_SZ, &value)
+}
+
+pub(crate) fn write_strings(
+    hive: Hive,
+    key: &str,
+    name: &str,
+    values: &[String],
+) -> Result<(), PlatformError> {
+    let values = values.iter().map(String::as_str).chain([""]);
+    let values: Vec<u8> = values.flat_map(bytes_of).collect();
+    write(hive, key, name, REG_MULTI_SZ, &values)
 }
 
 #[cfg(test)]
@@ -143,6 +175,15 @@ pub(crate) fn write_bytes(
     value: &[u8],
 ) -> Result<(), PlatformError> {
     write(hive, key, name, REG_BINARY, value)
+}
+
+/// With everything in it.
+#[cfg(test)]
+pub(crate) fn delete_key(hive: Hive, key: &str) -> Result<(), PlatformError> {
+    let key = wide(key);
+    // SAFETY: the string is NUL-terminated and outlives the call.
+    let status = unsafe { RegDeleteTreeW(hive.handle(), PCWSTR(key.as_ptr())) };
+    found("RegDeleteTreeW", status).map(|_| ())
 }
 
 /// Deleting a value that is not there succeeds.

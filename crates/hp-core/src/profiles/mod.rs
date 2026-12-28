@@ -23,8 +23,8 @@ use hp_domain::profile::{
     EngineId, LaunchOptions, MAX_START_PAGES, ProfileCard, ProfileKind, RunState, Startup,
     VersionId,
 };
-use hp_domain::query::{Now, ProfileQuery, Subject};
-use hp_domain::{Clock, ProfileId, RouteId};
+use hp_domain::query::{Names, Now, ProfileQuery, Subject};
+use hp_domain::{Clock, ProfileId};
 use hp_engines::{Packages, PackagesError};
 use hp_store::Store;
 
@@ -107,39 +107,23 @@ impl ProfilesService {
         let revision = self.revision();
         let mut items = self.store.profiles().list(request.in_trash).await?;
         if !query.is_empty() {
-            let groups = names(self.store.groups().list().await?, |group| {
-                (group.id, group.name.to_string())
-            });
-            let stages = names(self.store.stages().list().await?, |stage| {
-                (stage.id, stage.name.to_string())
-            });
-            let routes = names(self.store.routes().list().await?, |route| {
-                (route.id, route.name.to_string())
-            });
-            let sets = self.store.extensions().sets().await?;
-            let extensions = names(self.store.extensions().list().await?, |known| {
-                (known.card.id, known.card.description.name.first)
-            });
-            let unix_ms = self.clock.now_ms();
+            let extensions = self.store.extensions();
+            let names = Names::new(
+                &self.store.groups().list().await?,
+                &self.store.stages().list().await?,
+                &self.store.routes().list().await?,
+                extensions.list().await?.iter().map(|known| &known.card),
+                extensions.sets().await?,
+            );
             let now = Now {
-                unix_ms,
-                utc_offset_ms: hp_platform::os::utc_offset_ms(unix_ms),
+                unix_ms: self.clock.now_ms(),
+                utc_offset_ms: hp_platform::os::utc_offset_ms,
             };
             items.retain(|card| {
-                let of_card = card.extensions.all(&sets);
-                let of_card: Vec<&str> = of_card
-                    .iter()
-                    .filter_map(|id| Some(extensions.get(id)?.as_str()))
-                    .collect();
                 let subject = Subject {
-                    extensions: &of_card,
                     card,
-                    group: card.group_id.and_then(|id| Some(groups.get(&id)?.as_str())),
-                    stage: card.stage_id.and_then(|id| Some(stages.get(&id)?.as_str())),
-                    route: Some(card.route_id)
-                        .filter(|id| *id != RouteId::DIRECT)
-                        .and_then(|id| Some(routes.get(&id)?.as_str())),
                     state: states.get(&card.id).copied().unwrap_or_default(),
+                    names: &names,
                 };
                 query.matches(&subject, now)
             });
@@ -381,13 +365,16 @@ impl ProfilesService {
         let gone: HashSet<ProfileId> = deleted.iter().flatten().copied().collect();
         let (gone, staying): (Vec<_>, Vec<_>) =
             set_aside.into_iter().partition(|id| gone.contains(id));
-        let folders = self.folders.clone();
-        // Somebody may have taken one out of the bin meanwhile.
-        tokio::task::spawn_blocking(move || folders.put_back(&staying)).await?;
-        deleted?;
         let (folders, count) = (self.folders.clone(), gone.len());
+        let give_up = move || {
+            // Somebody may have taken one out of the bin meanwhile.
+            folders.put_back(&staying);
+            folders.give_up(&gone)
+        };
+        let given_up = tokio::task::spawn_blocking(give_up).await?;
+        deleted?;
         // Gigabytes may take a while; whoever asked need not wait for them.
-        tokio::task::spawn_blocking(move || folders.delete_set_aside(&gone));
+        tokio::task::spawn_blocking(move || folders::delete_folders(given_up));
         Ok(Purged { count, kept })
     }
 
@@ -407,22 +394,21 @@ impl ProfilesService {
     /// Deletes what a crash has left in temporary folders. Call before anybody needs a new one.
     pub fn drop_leftovers(&self) {
         let leftovers = self.folders.all_temporary();
-        tokio::task::spawn_blocking(move || {
-            for folder in leftovers {
-                folders::delete_folder(&folder);
-            }
-        });
+        tokio::task::spawn_blocking(move || folders::delete_folders(leftovers));
     }
 
     /// Finishes what a crash has interrupted: folders set aside come back to the profiles that
     /// still exist, the others are deleted.
     pub async fn tidy_folders(&self) -> Result<(), CoreError> {
-        let _alone = self.folders.alone().await;
+        let alone = self.folders.alone().await;
         let mut known = self.store.profiles().list(true).await?;
         known.extend(self.store.profiles().list(false).await?);
         let known = known.into_iter().map(|card| card.id).collect();
         let folders = self.folders.clone();
-        Ok(tokio::task::spawn_blocking(move || folders.tidy(&known)).await?)
+        let given_up = tokio::task::spawn_blocking(move || folders.tidy(&known)).await?;
+        // Nobody else has to wait until the last of it is gone.
+        drop(alone);
+        Ok(tokio::task::spawn_blocking(move || folders::delete_folders(given_up)).await?)
     }
 }
 
@@ -443,13 +429,6 @@ fn keep_choices(new: &mut Identity, old: &Identity) {
             ..geo.clone()
         });
     }
-}
-
-fn names<T, K: std::hash::Hash + Eq>(
-    items: Vec<T>,
-    name: impl Fn(T) -> (K, String),
-) -> HashMap<K, String> {
-    items.into_iter().map(name).collect()
 }
 
 fn check_launch(launch: &LaunchOptions) -> Result<(), CoreError> {

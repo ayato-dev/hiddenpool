@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent, MouseUpEvent,
-    Pixels, Point, TestAppContext, VisualTestContext, Window, px,
+    App, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent,
+    MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, Window, px,
 };
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, ShutdownSignal};
-use hp_domain::SystemClock;
 use hp_domain::command::profiles::ProfileCreate;
+use hp_domain::command::routes::RouteCreate;
 use hp_domain::command::{
     BusFuture, Caller, Command, CommandBus, Envelope, OperationOutcome, Reply, Request,
 };
@@ -26,6 +26,7 @@ use hp_domain::identity::Computer;
 use hp_domain::profile::ProfileCard;
 use hp_domain::route::RouteCard;
 use hp_domain::settings::{FileSettings, Language, Settings, Theme};
+use hp_domain::{RouteId, SystemClock};
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::test_support::MemoryKeychain;
 use hp_store::Store;
@@ -254,6 +255,14 @@ impl Page {
         self.ask(request).profiles
     }
 
+    /// Nobody answers there.
+    pub fn proxy(&mut self, port: u16) -> RouteId {
+        let way =
+            json!({ "kind": "proxy", "protocol": "socks5", "host": "198.51.100.1", "port": port });
+        let request = serde_json::from_value::<RouteCreate>(way).unwrap();
+        self.ask(request).id
+    }
+
     pub fn lists(&mut self) -> Lists {
         self.window
             .update(|_, cx| Ui::global(cx).profiles.read(cx).lists().clone())
@@ -354,9 +363,15 @@ impl Page {
 
     /// The window is closed while the program goes on, and opened again.
     pub fn reopen(&mut self) {
+        self.reopen_after(|_| {});
+    }
+
+    /// The same, and this happens meanwhile.
+    pub fn reopen_after(&mut self, meanwhile: impl FnOnce(&mut App)) {
         self.window.update(|window, _| window.remove_window());
         self.settle();
         let cx: &TestAppContext = &self.window;
+        cx.update(meanwhile);
         cx.update(super::window::show);
         cx.run_until_parked();
         self.window = VisualTestContext::from_window(cx.windows()[0], cx);

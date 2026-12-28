@@ -21,6 +21,7 @@ use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 use super::parts::part;
 use super::words::{changes, text};
 use crate::ui::awaited::{self, Awaited, Awaits};
+use crate::ui::profiles::undo;
 use crate::ui::{Ui, card, i18n, window};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -236,6 +237,7 @@ impl Typed {
                 return;
             }
             let _ = cx.update(|window, cx| {
+                undo::forget(cx);
                 let _ = this.update(cx, |this, cx| this.awaited.close(window, cx));
                 toast::show(ToastKind::Info, text("saved", cx), None, window, cx);
             });

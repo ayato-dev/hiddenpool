@@ -57,11 +57,16 @@ impl Setup {
             Stage::Failed(code) => code.to_string(),
             _ => String::new(),
         };
-        let left = uninstall::told(self.left());
+        // What has stayed, or what goes.
+        let folders = match self.left() {
+            [] => self.data.present.as_slice(),
+            left => left,
+        };
+        let folders = uninstall::told(folders);
         let values = [
             ("version", env!("CARGO_PKG_VERSION")),
             ("code", &*code),
-            ("folder", &*left),
+            ("folder", &*folders),
         ];
         let part = part(&self.work, self.is_update);
         let fill = |key: &str| -> SharedString {

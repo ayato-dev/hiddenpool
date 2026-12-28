@@ -11,7 +11,7 @@ use hp_domain::command::profiles::{
     GroupCreate, GroupDelete, GroupUpdate, StageCreate, StageDelete, StageUpdate,
 };
 use hp_domain::error::CommandError;
-use hp_domain::profile::{GroupName, LabelColor, StageName};
+use hp_domain::profile::{GroupName, LabelColor, ProfileCard, StageName};
 use hp_domain::text::TextProblem;
 use hp_domain::{GroupId, StageId};
 use hp_ui::components::action::{Action, ActionLook};
@@ -22,8 +22,8 @@ use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::MenuButton;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::store::{Changed, Label, Lists, ProfilesStore};
-use super::{entries, explain_text, label_color, send};
+use super::store::{Cards, Changed, Label, Lists, ProfilesStore};
+use super::{entries, explain_text, label_color, send, undo};
 use crate::ui::confirm::{self, Question};
 use crate::ui::written::{SavesFields, Written};
 use crate::ui::{Ui, exchange, i18n, window};
@@ -115,30 +115,29 @@ pub fn open(list: List, window: &mut Window, cx: &mut App) {
     first_field.update(cx, |field, cx| field.focus(window, cx));
 }
 
+/// How many of the profiles are known to have the label.
+fn having(id: Id, profiles: &Cards) -> usize {
+    match id {
+        Id::Group(id) => profiles.count_in(Some(id)),
+        Id::Stage(id) => {
+            let at_it = profiles.iter().filter(|card| card.stage_id == Some(id));
+            at_it.count()
+        }
+    }
+}
+
 /// The rows of the list, each with how many profiles it has.
 fn read(list: List, lists: &Lists) -> Vec<(Label<Id>, usize)> {
-    fn with<I: Copy>(
-        labels: Vec<Label<I>>,
-        id: fn(I) -> Id,
-        used: impl Fn(I) -> usize,
-    ) -> Vec<(Label<Id>, usize)> {
+    fn rows<I>(labels: Vec<Label<I>>, id: fn(I) -> Id, lists: &Lists) -> Vec<(Label<Id>, usize)> {
         let labels = labels.into_iter().map(|label| {
-            let used = used(label.id);
-            let Label { name, color, .. } = label;
-            let id = id(label.id);
-            (Label { id, name, color }, used)
+            let (id, name, color) = (id(label.id), label.name, label.color);
+            (Label { id, name, color }, having(id, &lists.profiles))
         });
         labels.collect()
     }
-    let profiles = &lists.profiles;
     match list {
-        List::Groups => with(lists.group_labels(), Id::Group, |id| {
-            profiles.count_in(Some(id))
-        }),
-        List::Stages => with(lists.stage_labels(), Id::Stage, |id| {
-            let at_it = profiles.iter().filter(|card| card.stage_id == Some(id));
-            at_it.count()
-        }),
+        List::Groups => rows(lists.group_labels(), Id::Group, lists),
+        List::Stages => rows(lists.stage_labels(), Id::Stage, lists),
     }
 }
 
@@ -298,23 +297,19 @@ impl Labels {
         };
         self.is_adding = true;
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = sent.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.is_adding = false;
-                match answer {
-                    // The next name may have been begun meanwhile.
-                    Ok(()) if this.new.read(cx).value() == name => {
-                        this.new
-                            .update(cx, |field, cx| field.set_value("", window, cx));
-                    }
-                    Ok(()) => {}
-                    Err(error) => this.problem = Some(window::explain(&error, cx)),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        exchange::hear(sent, window, cx, move |this, answer, window, cx| {
+            this.is_adding = false;
+            if let Err(error) = answer {
+                this.problem = Some(window::explain(&error, cx));
+                return;
+            }
+            undo::forget(cx);
+            // The next name may have been begun meanwhile.
+            if this.new.read(cx).value() == name {
+                this.new
+                    .update(cx, |field, cx| field.set_value("", window, cx));
+            }
+        });
     }
 
     fn row_element(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -380,27 +375,24 @@ impl Labels {
                 key("delete"),
                 Icon::Bin,
                 i18n::text("form.delete", cx),
-                move |window, cx| delete(id, &name, used, window, cx),
+                move |window, cx| delete(id, &name, window, cx),
             ))
     }
 }
 
-/// Asks only when profiles would lose the label.
-fn delete(id: Id, name: &str, used: usize, window: &mut Window, cx: &mut App) {
+/// Asks only when profiles may lose the label, wherever they are.
+fn delete(id: Id, name: &str, window: &mut Window, cx: &mut App) {
     let run = move |_: &mut Window, cx: &mut App| match id {
-        Id::Group(group_id) => send(GroupDelete { group_id }, cx, |_, _, _| {}),
+        Id::Group(group_id) => send(GroupDelete { group_id }, cx, |_, _, cx| undo::forget(cx)),
         Id::Stage(stage_id) => send(
             StageDelete {
                 stage_id,
                 move_to_stage_id: None,
             },
             cx,
-            |_, _, _| {},
+            |_, _, cx| undo::forget(cx),
         ),
     };
-    if used == 0 {
-        return run(window, cx);
-    }
     let (title, text, yes) = match id {
         Id::Group(_) => (
             "groups.delete_title",
@@ -413,9 +405,27 @@ fn delete(id: Id, name: &str, used: usize, window: &mut Window, cx: &mut App) {
             "stages.delete_yes",
         ),
     };
+    let lists = entries::lists(cx);
+    let in_bin = having(id, &lists.bin);
+    let used = having(id, &lists.profiles) + in_bin;
+    // The group of a locked profile is known, and its stage is not.
+    let mut everywhere = lists.profiles.iter().chain(lists.bin.iter());
+    let may_be_hidden = matches!(id, Id::Stage(_)) && everywhere.any(ProfileCard::is_locked);
+    let told = [
+        (used > 0).then(|| i18n::text_counted(text, used, cx)),
+        (in_bin > 0).then(|| {
+            let in_bin = i18n::number(in_bin, cx);
+            i18n::text_with("form.used_in_bin", "count", &in_bin, cx)
+        }),
+        may_be_hidden.then(|| i18n::text("stages.delete_locked", cx)),
+    ];
+    let told: Vec<SharedString> = told.into_iter().flatten().collect();
+    if told.is_empty() {
+        return run(window, cx);
+    }
     let question = Question {
         title: i18n::text_with(title, "name", name, cx),
-        text: i18n::text_counted(text, used, cx),
+        text: told.join(" ").into(),
         yes: i18n::text(yes, cx),
     };
     confirm::ask(question, run, window, cx);

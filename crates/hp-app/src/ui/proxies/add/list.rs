@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, IntoElement,
+    AnyElement, App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div, px,
 };
 use hp_domain::RouteId;
@@ -26,7 +26,7 @@ use super::{Added, read_text};
 use crate::ui::files::{self, Wanted};
 use crate::ui::profiles::chosen;
 use crate::ui::proxies::{entries, words};
-use crate::ui::{Ui, card, i18n, window};
+use crate::ui::{Ui, card, exchange, i18n, window};
 use url::Url;
 
 /// The list is read this long after the last letter.
@@ -139,23 +139,24 @@ impl List {
                 let lines = core.call(request).await.map(|done| done.lines);
                 read.push((name, lines));
             }
-            let _ = this.update_in(cx, |this, window, cx| {
+            let lines = read.iter().filter_map(|(_, lines)| lines.as_ref().ok());
+            let added: Vec<_> = lines.flatten().filter_map(added).collect();
+            let has_come = !added.is_empty();
+            let problem = AsyncApp::update(cx, |cx| problem_of(&read, has_come, cx));
+            let heard = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                let lines = read.iter().filter_map(|(_, lines)| lines.as_ref().ok());
-                let added: Vec<_> = lines.flatten().filter_map(added).collect();
-                let problem = problem_of(&read, !added.is_empty(), cx);
-                if added.is_empty() {
-                    this.problem = problem;
-                } else {
+                if has_come {
                     cx.emit(Added::Proxies(added));
-                    // Its place in the window goes with the window.
-                    if let Some(problem) = problem {
-                        cx.defer(move |cx| window::tell_error(&problem, cx));
-                    }
+                } else {
+                    this.problem.clone_from(&problem);
                 }
                 this.add_files(window, cx);
                 cx.notify();
             });
+            // Its place in the window goes with the window.
+            if let Some(problem) = problem.filter(|_| has_come || heard.is_err()) {
+                AsyncApp::update(cx, |cx| window::tell_error(&problem, cx));
+            }
         })
         .detach();
     }
@@ -222,24 +223,19 @@ impl List {
             name: None,
         };
         let answer = Ui::global(cx).core.call(request);
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match answer {
-                    Ok(card) => {
-                        this.clear(&sent, window, cx);
-                        let proxies = Ui::global(cx).proxies.clone();
-                        proxies.update(cx, |proxies, cx| proxies.learn_subscription(card, cx));
-                        cx.emit(Added::Subscription);
-                    }
-                    Err(error) => this.problem = Some(window::explain(&error, cx)),
+        exchange::hear(answer, window, cx, move |this, answer, window, cx| {
+            this.busy = false;
+            match answer {
+                Ok(card) => {
+                    this.clear(&sent, window, cx);
+                    let proxies = Ui::global(cx).proxies.clone();
+                    proxies.update(cx, |proxies, cx| proxies.learn_subscription(card, cx));
+                    cx.emit(Added::Subscription);
                 }
-                this.add_files(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(error) => this.problem = Some(window::explain(&error, cx)),
+            }
+            this.add_files(window, cx);
+        });
         cx.notify();
     }
 
@@ -264,23 +260,18 @@ impl List {
         cx.notify();
         let sent = self.text.read(cx).value();
         let answer = Ui::global(cx).core.call(self.request(false, cx));
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match answer {
-                    Ok(done) => {
-                        this.clear(&sent, window, cx);
-                        let added = done.lines.iter().filter_map(added);
-                        cx.emit(Added::Proxies(added.collect()));
-                    }
-                    Err(error) => this.problem = Some(window::explain(&error, cx)),
+        exchange::hear(answer, window, cx, move |this, answer, window, cx| {
+            this.busy = false;
+            match answer {
+                Ok(done) => {
+                    this.clear(&sent, window, cx);
+                    let added = done.lines.iter().filter_map(added);
+                    cx.emit(Added::Proxies(added.collect()));
                 }
-                this.add_files(window, cx);
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(error) => this.problem = Some(window::explain(&error, cx)),
+            }
+            this.add_files(window, cx);
+        });
     }
 
     fn kinds(&self, cx: &mut Context<Self>) -> MenuButton {

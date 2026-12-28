@@ -29,7 +29,7 @@ use super::settings_store::SettingsStore;
 use super::updates::UpdatesStore;
 use super::{Ui, window};
 
-/// The core answers simple commands at once; silence for this long means it is stuck.
+/// The core reads at once; silence for this long means it is stuck.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// After every piece of news the next one is collected for this long, so that a burst does not
 /// redraw without end.
@@ -94,7 +94,9 @@ impl CoreLink {
         let answer = self.run(async move {
             let _change = change;
             let answer = bus.dispatch(envelope);
-            if R::META.slow {
+            // A change is waited for: it may be saved however long that takes, and whoever breaks it
+            // off stops what has to follow it.
+            if R::META.slow || !R::META.read_only {
                 return decode::<R>(answer.await?);
             }
             match tokio::time::timeout(ANSWER_TIMEOUT, answer).await {
@@ -553,12 +555,15 @@ mod tests {
         assert_eq!(started.elapsed().as_secs(), 10);
     }
 
+    /// A change that was told to have failed would be made once more.
     #[tokio::test(start_paused = true)]
-    async fn a_download_may_take_its_time() {
+    async fn a_download_and_a_change_may_take_their_time() {
         let core = link(FakeCore::NeverAnswers);
-        let answer = core.call(ExtensionCheckUpdates {});
         let hour = Duration::from_secs(3600);
-        assert!(tokio::time::timeout(hour, answer).await.is_err());
+        let download = core.call(ExtensionCheckUpdates {});
+        assert!(tokio::time::timeout(hour, download).await.is_err());
+        let change = core.call(ProfileRestore::default());
+        assert!(tokio::time::timeout(hour, change).await.is_err());
     }
 
     #[tokio::test(start_paused = true)]

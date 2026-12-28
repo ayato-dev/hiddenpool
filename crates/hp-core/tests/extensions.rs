@@ -141,6 +141,31 @@ fn unpacked(folder: &Path, version: &str) -> PathBuf {
     folder.to_path_buf()
 }
 
+/// The window shows its name in the language of the person, and an agent may know another one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extension_is_found_by_its_name_in_any_language() {
+    let core = test_core().await;
+    let folder = core.dir.path().join("clock");
+    let manifest = json!({ "manifest_version": 3, "name": "__MSG_name__", "version": "1.0",
+        "default_locale": "en" });
+    unpacked(&folder, "1.0");
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    for (language, name) in [("en", "Clock"), ("ru", "Часы")] {
+        let texts = folder.join("_locales").join(language);
+        std::fs::create_dir_all(&texts).unwrap();
+        let name = json!({ "name": { "message": name } }).to_string();
+        std::fs::write(texts.join("messages.json"), name).unwrap();
+    }
+    let card = ask(&core, "extension_add", json!({ "source": folder })).await;
+    let id = profile(&core, "aliasmode", json!({ "added": [card["id"]] })).await;
+    for (query, found) in [("ext:=Clock", 1), ("ext:=часы", 1), ("-ext:=Часы", 0)] {
+        let list = ask(&core, "profile_list", json!({ "query": query })).await;
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), found, "{query}");
+        assert!(items.iter().all(|card| card["id"] == id));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_addon_of_firefox_is_added_and_brought_up_to_date() {
     let shelf = Shelf::open().await;

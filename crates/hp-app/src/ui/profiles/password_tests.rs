@@ -3,11 +3,13 @@
 
 use gpui_kit::TestAppContext;
 use hp_domain::ProfileId;
+use hp_domain::command::profiles::StageCreate;
 use hp_domain::command::seals::{ProfileLock, ProfileSeal};
-use hp_domain::profile::ProfileCard;
+use hp_domain::profile::{LabelColor, ProfileCard, StageName};
 use hp_domain::route::Password;
 use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
 
+use super::labels;
 use super::opening::{Press, press};
 use super::password::{self, Work};
 use crate::ui::testing::Page;
@@ -134,6 +136,24 @@ fn a_password_is_taken_away_only_by_whoever_knows_it(cx: &mut TestAppContext) {
     page.press("enter");
     assert!(!page.has_dialog());
     page.until(id, |card| card.seal.is_none());
+}
+
+/// Nobody can see whether they are at it.
+#[gpui_kit::test]
+fn a_stage_is_not_taken_from_locked_profiles_without_a_question(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let stage = page.ask(StageCreate {
+        name: StageName::new("Warm up").unwrap(),
+        color: LabelColor::Blue,
+    });
+    page.sealed("Shop");
+    page.ask(ProfileLock::default());
+    page.window
+        .update(|window, cx| labels::open(labels::List::Stages, window, cx));
+    page.settle();
+    page.click(format!("stage-{}-delete", stage.id).leak());
+    assert_eq!(page.lists().stages.len(), 1);
+    assert!(page.window.debug_bounds("confirm-yes").is_some());
 }
 
 #[gpui_kit::test]

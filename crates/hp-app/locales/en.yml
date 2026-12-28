@@ -114,7 +114,7 @@ removal:
   asks:
     title: "Uninstall HiddenPool"
     text: "Your profiles, proxies and settings will stay on this computer."
-    text_with_data: "The program and all its data will be permanently deleted."
+    text_with_data: "The program and its data will be permanently deleted:\n%{folder}"
     "yes": "Uninstall"
   with_data: "Also delete profiles, proxies, settings and browsers"
   for_good: "They cannot be recovered"
@@ -126,7 +126,7 @@ removal:
   done:
     title: "HiddenPool has been uninstalled"
     text: "Your profiles, proxies and settings are still on this computer."
-    text_with_data: "Profiles, proxies, settings and browsers have been deleted too."
+    text_with_data: "Profiles, proxies, settings and browsers have been deleted too:\n%{folder}"
   partly:
     title: "Uninstalled, but some data is left"
     text: "A browser may still be open. Close it and delete manually:\n%{folder}"
@@ -239,6 +239,12 @@ closing:
   unsealed_one: "The data of %{count}\u00a0profile is not encrypted and may stay readable on the disk."
   unsealed_few: "The data of %{count}\u00a0profiles is not encrypted and may stay readable on the disk."
   unsealed_many: "The data of %{count}\u00a0profiles is not encrypted and may stay readable on the disk."
+  import:
+    title: "Stop the import and quit?"
+    text: "The imported data will be deleted, the file with the profiles stays."
+  export:
+    title: "Stop the export and quit?"
+    text: "The file will not be created."
   title: "Minimize to tray or quit?"
   about: "In the tray, HiddenPool keeps running: profiles stay open and agents stay connected. Your choice is saved and can be changed in Settings."
   keep: "Minimize to tray"
@@ -298,6 +304,7 @@ unit:
   milliseconds: "%{count}\u00a0ms"
 
 errors:
+  of_profile: "Nothing was changed. “%{name}”: %{problem}"
   AGENT_NOT_FOUND: "Agent not found."
   NOT_ALLOWED: "The agent is not allowed to do this."
   PROFILE_NOT_RUNNING: "The profile is not open."
@@ -340,6 +347,7 @@ form:
   too_long_one: "No more than %{count}\u00a0character."
   too_long_few: "No more than %{count}\u00a0characters."
   too_long_many: "No more than %{count}\u00a0characters."
+  used_in_bin: "Of these, in Trash: %{count}."
 
 view:
   title: "Sort and filter"
@@ -458,6 +466,7 @@ stages:
   delete_text_one: "%{count}\u00a0profile will be left without a stage."
   delete_text_few: "%{count}\u00a0profiles will be left without a stage."
   delete_text_many: "%{count}\u00a0profiles will be left without a stage."
+  delete_locked: "The stage of locked profiles is hidden: they may have it too."
   delete_yes: "Delete stage"
   default:
     new: "New"
@@ -1401,7 +1410,7 @@ refusals:
   transfer_busy: "The profile’s data is in use by another program. Try again."
   transfer_name: "The profile’s data contains a file with an invalid name."
   transfer_disk: "Disk error. Try again."
-  transfer_nothing: "All profiles from this file already exist here."
+  transfer_nothing: "All profiles from this file already exist here or are in Trash."
   transfer_stopped: "The operation was stopped."
   cookies_disposable: "A disposable profile does not keep cookies."
   cookies_not_opened: "The profile’s browser could not be started. The reason is shown in its row."
@@ -1730,6 +1739,7 @@ transfer:
     reading: "Reading the file…"
     unlock: "Open"
     is_here: "Already exists"
+    is_in_trash: "In Trash"
     sealed: "Has its own password"
     extensions: "New extensions: %{names}"
     from_file: "From the file"
@@ -1776,7 +1786,7 @@ cookies:
   saved_many: "%{count}\u00a0cookies exported. This file gives access to your accounts, keep it like a password."
 
 copies:
-  none: "No backups yet. The first one will be created today."
+  none: "No backups yet."
   which: "Choose a backup"
   title: "Restore from the backup?"
   text: "Profiles, proxies and settings will return to this state: %{copy}. HiddenPool will restart. The current state will be kept as a backup too. Browser data of profiles created later stays on the disk."

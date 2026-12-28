@@ -393,6 +393,12 @@ async fn works_for_an_agent(engine: &str, device: &str) {
     assert_eq!(refused.code, ErrorCode::PageProblem);
     let go = json!({ "profile_id": id, "url": "http://site.test/" });
     call("page_navigate", go).await.unwrap();
+    // Firefox gives the site another process than its start page has, and it is the same tab.
+    let tabs = call("tab_list", look.clone()).await.unwrap();
+    let numbers = tabs.as_array().unwrap().iter().map(|tab| &tab["tab_id"]);
+    let mut numbers: Vec<_> = numbers.collect();
+    numbers.dedup();
+    assert_eq!(numbers.len(), tabs.as_array().unwrap().len(), "{tabs}");
     let seen = call("page_snapshot", look.clone()).await.unwrap();
     let elements = seen["elements"].as_str().unwrap().to_owned();
     let of = |words: &str| {

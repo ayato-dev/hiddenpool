@@ -126,6 +126,8 @@ impl Tabs {
                 tab.note(|state| state.is_closed = true);
                 return;
             }
+            // Firefox tells of a tab again when a page gets another process.
+            list.retain(|other| other.id != tab.id);
             list.push(tab);
             list.sort_by_key(|tab| tab.id);
             list.retain(|tab| !tab.state.borrow().is_closed);

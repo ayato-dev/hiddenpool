@@ -659,6 +659,9 @@ async fn a_profile_of_0_2_2_has_the_scale_of_the_monitor() {
     old.seed = serde_json::from_value(json!("2d63d80ec872a160e1b02eb68edf0b21")).unwrap();
     let stored = identities.replace(profile, old, ReplaceReason::Edit).await;
     stored.unwrap();
+    // Sites know it. One they do not know shows this computer.
+    let opened = core.store.profiles().note_session(profile, true).await;
+    opened.unwrap();
     let shown = checked(&core, "aliasmode", &json!({ "profile_id": id })).await;
     let findings = shown["checked"]["findings"].as_array().unwrap();
     let scale = findings

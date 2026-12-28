@@ -2,6 +2,7 @@
 //! opens aside for a moment.
 
 use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
 
 use hp_automation::{DriveError, Driver, Jar};
 use hp_domain::ProfileId;
@@ -144,6 +145,18 @@ async fn read_file(path: &str) -> Result<String, CoreError> {
     }
 }
 
+/// A name without its folder would count from wherever this program was started, and whoever has
+/// sent it is somewhere else.
+fn with_its_folder(path: String) -> Result<String, CoreError> {
+    if Path::new(&path).is_absolute() {
+        return Ok(path);
+    }
+    Err(CoreError::Invalid {
+        field: "path",
+        reason: "path_not_absolute",
+    })
+}
+
 fn invalid(reason: &'static str) -> CoreError {
     CoreError::Invalid {
         field: "cookies",
@@ -273,7 +286,7 @@ impl SessionsService {
     ) -> Result<CookieImportOutput, CoreError> {
         let text = match (request.text, request.path) {
             (Some(text), _) => text,
-            (None, Some(path)) => read_file(&path).await?,
+            (None, Some(path)) => read_file(&with_its_folder(path)?).await?,
             (None, None) => String::new(),
         };
         let ReadCookies { cookies, skipped } = parse_cookies(&text);
@@ -304,6 +317,7 @@ impl SessionsService {
                 reason: "only_the_person",
             });
         }
+        let path = request.path.map(with_its_folder).transpose()?;
         let done = self.with_cookies(request.profile_id, caller, CookieWork::Read);
         let mut cookies = done.await?.cookies;
         let is_wanted =
@@ -311,7 +325,7 @@ impl SessionsService {
         cookies.retain(is_wanted);
         let count = cookies.len();
         let text = write_cookies(&cookies, request.format);
-        let Some(path) = request.path else {
+        let Some(path) = path else {
             return Ok(CookieExportOutput {
                 count,
                 text: Some(text),

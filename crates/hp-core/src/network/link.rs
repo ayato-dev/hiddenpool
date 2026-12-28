@@ -12,9 +12,9 @@ use hp_ipc::rpc::MAX_IN_FLIGHT;
 use hp_ipc::server::{HELLO, parse_params, to_value};
 use hp_ipc::worker::{
     AttachHolder, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN,
-    LISTENER_SHUT, ListenerClose, ListenerOpen, ListenerOpened, ListenerShut, ListenerState,
-    Listeners, MAJOR, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck, RouteStart, RouteStarted,
-    SHUTDOWN, STATE_DUMP, WorkerInit,
+    LISTENER_SHUT, LONGEST_FRAME, ListenerClose, ListenerOpen, ListenerOpened, ListenerShut,
+    ListenerState, Listeners, MAJOR, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck,
+    RouteStart, RouteStarted, SHUTDOWN, STATE_DUMP, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcRequest};
 use hp_platform::PlatformError;
@@ -158,7 +158,7 @@ impl Link {
             }
             sleep(LOOK_EVERY).await;
         };
-        let (client, told) = RpcClient::with_notices(pipe);
+        let (client, told) = RpcClient::with_notices(pipe, LONGEST_FRAME);
         let link = Self {
             process,
             client: Arc::new(client),

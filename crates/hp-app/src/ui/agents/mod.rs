@@ -16,4 +16,4 @@ pub use connect::lead_again;
 #[cfg(feature = "test-support")]
 pub use connect::pretend_new_key;
 pub use screen::{AgentsScreen, stop_all};
-pub use store::AgentsStore;
+pub use store::{AgentsStore, take_the_notice_back};

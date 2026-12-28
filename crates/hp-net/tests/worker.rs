@@ -9,9 +9,9 @@ use hp_domain::RouteId;
 use hp_domain::route::{CheckReport, DatagramCheck};
 use hp_ipc::server::HELLO;
 use hp_ipc::worker::{
-    HEALTH, Hello, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN, LISTENER_SHUT, Listeners,
-    MAJOR, NOT_READY, PORT_UNAVAILABLE, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, SHUTDOWN,
-    STATE_DUMP, STATS_TICK, UNAUTHORIZED, WorkerInit,
+    HEALTH, Hello, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN, LISTENER_SHUT,
+    LONGEST_FRAME, Listeners, MAJOR, NOT_READY, PORT_UNAVAILABLE, ROUTE_CHECK, ROUTE_FAILED,
+    ROUTE_START, SHUTDOWN, STATE_DUMP, STATS_TICK, UNAUTHORIZED, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcError, RpcRequest};
 use hp_net::System;
@@ -88,7 +88,7 @@ impl App {
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         };
-        let (client, told) = RpcClient::with_notices(io);
+        let (client, told) = RpcClient::with_notices(io, LONGEST_FRAME);
         Self { client, told }
     }
 

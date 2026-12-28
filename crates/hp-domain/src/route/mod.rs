@@ -125,6 +125,20 @@ pub enum WayProblem {
 }
 
 impl Way {
+    /// `host:port` of the server that sees the traffic first, if the settings name one.
+    #[must_use]
+    pub fn address(&self) -> Option<String> {
+        match self {
+            Self::Proxy(proxy) => Some(proxy.address()),
+            Self::Xray(server) => Some(server.address()),
+            Self::Tunnel(tunnel) => {
+                let peer = tunnel.peers.first()?;
+                Some(peer.host.with_port(peer.port.get()))
+            }
+            Self::Direct | Self::Chain { .. } | Self::Tor(_) => None,
+        }
+    }
+
     /// Whether the settings may be used. They come from links, files and agents, and Tor and Xray
     /// are told a part of them as it stands. Whether the proxies of a chain exist is a question to
     /// the database.

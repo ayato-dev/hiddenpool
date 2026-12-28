@@ -16,7 +16,7 @@ use hp_domain::profile::{LabelColor, StageName};
 use hp_domain::settings::Language;
 use hp_domain::{Clock, SystemClock};
 use hp_ipc::RpcClient;
-use hp_ipc::control::{AppActivate, Hello};
+use hp_ipc::control::{AppActivate, Hello, LONGEST_FRAME};
 use hp_platform::PlatformError;
 use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
@@ -422,7 +422,7 @@ async fn activate_first(data: &Path, argv: Vec<String>) -> anyhow::Result<()> {
             Err(e) => return Err(e.into()),
         }
     };
-    let client = RpcClient::new(pipe);
+    let client = RpcClient::new(pipe, LONGEST_FRAME);
     let hello = json!(Hello::current(VERSION));
     client
         .call(hp_ipc::server::HELLO, hello, SECOND_LAUNCH_TIMEOUT)

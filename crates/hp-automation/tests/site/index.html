@@ -71,6 +71,10 @@
   let moves = 0;
   onmousemove = (e) => { moves += 1; if (!e.isTrusted) log('false move'); };
   at('card').onmouseenter = () => log('moves', moves > 5);
+  onpointerdown = onpointermove = onpointerup = (e) => {
+    const pressure = `pressure ${e.buttons} ${e.pressure}\n`;
+    if (!at('log').textContent.includes(pressure)) at('log').textContent += pressure;
+  };
   const under = at('under').getBoundingClientRect();
   const cover = Object.assign(document.createElement('div'), { id: 'cover', role: 'dialog' });
   cover.setAttribute('aria-label', 'Cookies');

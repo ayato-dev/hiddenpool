@@ -339,6 +339,7 @@ fn quit_with_the_core(cx: &mut App) {
         ends.await;
         cx.update(save_the_rest);
         stopped.await;
+        cx.update(|cx| agents::take_the_notice_back(cx)).await;
         cx.update(|cx| {
             tray::remove(cx);
             end(cx);

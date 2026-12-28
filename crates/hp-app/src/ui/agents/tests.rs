@@ -2,15 +2,17 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use gpui_kit::{Modifiers, TestAppContext};
+use hp_domain::ProfileId;
 use hp_domain::agent::{Area, Door, Rights, Rule};
 use hp_domain::command::agents::{AgentCreate, AgentJournal, AgentList, NewKey};
+use hp_domain::command::profiles::ProfileCreate;
 use hp_domain::command::settings::SettingsGeneralSet;
 use hp_domain::profile::AgentName;
 use rmcp::ServiceExt as _;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use crate::ui::Ui;
@@ -30,15 +32,20 @@ fn take_a_free_port(page: &mut Page) {
 
 /// An agent asks to empty the bin. Tells whether it was allowed to.
 fn wants_to_empty_the_bin(page: &mut Page, key: String) -> JoinHandle<bool> {
+    calls(page, key, "trash_empty", &json!({}))
+}
+
+/// Tells whether the agent was allowed to.
+fn calls(page: &mut Page, key: String, tool: &'static str, params: &Value) -> JoinHandle<bool> {
+    let params = params.as_object().unwrap().clone();
     let port = page.ask(AgentList {}).port;
     let asks = async move {
         let address = format!("http://127.0.0.1:{port}/mcp");
         let config = StreamableHttpClientTransportConfig::with_uri(address).auth_header(key);
         let transport = StreamableHttpClientTransport::from_config(config);
         let client = ().serve(transport).await.unwrap();
-        let told = client
-            .call_tool(CallToolRequestParams::new("trash_empty"))
-            .await;
+        let request = CallToolRequestParams::new(tool).with_arguments(params);
+        let told = client.call_tool(request).await;
         told.is_ok_and(|told| told.is_error != Some(true))
     };
     let asked = page.spawn(asks);
@@ -256,11 +263,55 @@ fn a_person_decides_what_an_agent_may_do(cx: &mut TestAppContext) {
     // Back to what is advised, and one of them otherwise.
     page.click("agent-mode-3");
     assert_eq!(rights(&mut page), Rights::default());
-    page.click("scripts");
+    page.click("edit");
     page.press("end");
     page.press("enter");
-    let own = Rights::default().with(Area::Scripts, Rule::Deny);
+    let own = Rights::default().with(Area::Edit, Rule::Deny);
     assert_eq!(rights(&mut page), own);
+}
+
+/// Windows keeps the words of a notice for days in a file anybody can read.
+#[gpui_kit::test]
+fn a_notice_of_the_system_names_only_what_the_journal_keeps(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    take_a_free_port(&mut page);
+    let key = let_in(&mut page, "Claude Code").key;
+    let (open, sealed) = (page.create("Shop", 1).remove(0).id, page.sealed("Source"));
+    let guest = json!({ "name": "Guest", "engine": "aliasmode", "kind": "disposable" });
+    let guest: ProfileCreate = serde_json::from_value(guest).unwrap();
+    let guest = page.ask(guest).profiles.remove(0).id;
+    page.window.update(|_, cx| {
+        cx.set_app_identity("hiddenpool", "HiddenPool");
+        cx.global_mut::<Ui>().headless = false;
+    });
+    page.window.deactivate_window();
+    let mut notice = |ids: &[ProfileId]| {
+        let params = json!({ "profile_ids": ids });
+        let asked = calls(&mut page, key.clone(), "profile_trash", &params);
+        let told = page.window.delivered_system_notifications().remove(0).body;
+        page.click("ask-no");
+        assert!(!page.wait(asked));
+        // Nobody waits for an answer any more.
+        assert_eq!(page.window.delivered_system_notifications().len(), 0);
+        told.to_string()
+    };
+    let names = ["Shop", "Source", "Guest"];
+    assert!(notice(&[open]).contains("Shop"));
+    for ids in [
+        vec![sealed],
+        vec![guest],
+        vec![open, sealed],
+        vec![ProfileId::new()],
+    ] {
+        let told = notice(&ids);
+        assert!(!names.iter().any(|name| told.contains(name)), "{told}");
+    }
+    // Whoever repeats what was refused is in the bar, and nobody is called for it.
+    let params = json!({ "profile_ids": [open] });
+    let asked = calls(&mut page, key, "profile_trash", &params);
+    assert_eq!(page.window.delivered_system_notifications().len(), 0);
+    page.click("ask-no");
+    assert!(!page.wait(asked));
 }
 
 #[gpui_kit::test]

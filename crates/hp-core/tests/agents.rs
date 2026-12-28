@@ -14,7 +14,7 @@ use common::{TestCore, build_core, come_in, free_port, ui_env};
 use hp_core::TestHooks;
 use hp_domain::RouteId;
 use hp_domain::agent::{Area, Rights, Rule};
-use hp_domain::command::{CommandBus as _, CommandName, Reply};
+use hp_domain::command::{CommandBus as _, CommandName, OperationOutcome, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use rmcp::RoleClient;
@@ -255,6 +255,36 @@ async fn the_dangerous_waits_for_the_word_of_the_person() {
     );
 }
 
+/// Whatever is put into the bin after the question is not among what the person has said yes to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_to_emptying_the_bin_is_for_what_lies_there_now() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let trash = async |id: &Value| {
+        ask(&core, "profile_trash", json!({ "profile_ids": [id] })).await;
+    };
+    let (old, later) = (profile(&core).await, profile(&core).await);
+    trash(&old).await;
+    let says_yes = async {
+        let asks = |list: &Value| !list["asks"].as_array().unwrap().is_empty();
+        until(&core, "agent_list", json!({}), asks).await;
+        trash(&later).await;
+        answers(&core, true, "no").await
+    };
+    let (told, asked) = tokio::join!(claude.call("trash_empty", json!({})), says_yes);
+    assert_eq!(told.unwrap(), "{\"count\":1,\"kept\":0}");
+    assert_eq!(asked["profile_ids"], json!([old]));
+    let left = ask(&core, "profile_list", json!({ "in_trash": true })).await;
+    assert_eq!(left["items"].as_array().unwrap().len(), 1, "{left}");
+    // The same call is another question now.
+    let (told, asked) = tokio::join!(
+        claude.call("trash_empty", json!({})),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(asked["profile_ids"], json!([later]));
+}
+
 /// Whatever the person has not saved in a browser of theirs is not for an agent to lose.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_browser_of_the_person_is_closed_only_with_their_word() {
@@ -285,6 +315,85 @@ async fn the_browser_of_the_person_is_closed_only_with_their_word() {
     assert_eq!(sessions[0]["state"], "running");
 }
 
+/// It waits for their answer to a question of a page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_of_the_person_that_does_not_close_yet_is_still_theirs() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let new = json!({ "name": "Stubborn", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
+    let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
+    ask(&core, "profile_launch", launch).await;
+    ask(&core, "profile_stop", json!({ "profile_ids": [id] })).await;
+    until(&core, "session_list", json!({}), |list| {
+        list[0]["state"] == "closing"
+    })
+    .await;
+    let force = json!({ "profile_ids": [id], "force": true });
+    let (told, asked) = tokio::join!(
+        claude.call("profile_stop", force.clone()),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(asked["command"], "profile_stop_delete");
+    assert_eq!(state(&core).await["state"], "closing");
+    ask(&core, "profile_stop", force).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_person_makes_of_a_profile_is_broken_off_only_with_their_word() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let id = profile(&core).await;
+    let folder = core.dir.path().join("profiles").join(id.as_str().unwrap());
+    std::fs::create_dir_all(folder.join("browser/Default")).unwrap();
+    std::fs::write(folder.join("browser/Default/large"), vec![7; 48 << 20]).unwrap();
+    let file = core.dir.path().join("mine.hiddenpool");
+    let export = json!({ "profile_ids": [id], "path": file, "password": "seven quiet lamps" });
+    let export = core.dispatch(ui_env("profile_export", export)).await;
+    let Ok(Reply::Started(export)) = export else {
+        panic!("{export:?}")
+    };
+    let is_moving = |list: &Value| list[0]["state"] == "moving";
+    until(&core, "session_list", json!({}), is_moving).await;
+    let (told, asked) = tokio::join!(
+        claude.call("profile_stop", json!({ "profile_ids": [id] })),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(asked["command"], "profile_stop_delete");
+    let ended = core.wait(export.op_id, Duration::from_secs(60)).await;
+    assert!(
+        matches!(ended, Ok(OperationOutcome::Succeeded(_))),
+        "{ended:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extension_of_the_person_leaves_their_browser_only_with_their_word() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let id = profile(&core).await;
+    for (more, wanted) in [
+        (json!({}), "profile_launch_delete"),
+        (
+            json!({ "allow_direct": true }),
+            "profile_launch_direct_delete",
+        ),
+    ] {
+        let mut launch = json!({ "profile_ids": [id], "remove_foreign": true });
+        let all = launch.as_object_mut().unwrap();
+        all.extend(more.as_object().unwrap().clone());
+        let (told, asked) = tokio::join!(
+            claude.call("profile_launch", launch),
+            answers(&core, false, "no")
+        );
+        assert_eq!(code(&told), "CONSENT_REFUSED");
+        assert_eq!(asked["command"], wanted);
+    }
+    assert_eq!(ask(&core, "session_list", json!({})).await, json!([]));
+}
+
 /// A profile that goes without a proxy.
 async fn profile(core: &TestCore) -> Value {
     let new = json!({ "name": "Mine", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
@@ -310,8 +419,8 @@ async fn a_browser_of_the_person_stays_theirs_when_agents_may_use_it() {
     ask(&core, "profile_update", managed).await;
     let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
     ask(&core, "profile_launch", launch).await;
-    let page = json!({ "profile_id": id });
-    claude.call("page_snapshot", page).await.unwrap();
+    let page = json!({ "profile_id": id, "url": "https://shop.example" });
+    claude.call("page_navigate", page).await.unwrap();
     let stop = json!({ "profile_ids": [id] });
     let (told, asked) = tokio::join!(
         claude.call("profile_stop", stop.clone()),
@@ -381,10 +490,11 @@ async fn what_the_person_has_taken_stays_theirs_with_another_proxy() {
     let list = until(&core, "session_list", json!({}), is_open_again).await;
     assert_eq!(list[0]["hold"], json!({ "who": "person" }));
     let press = json!({ "profile_id": id, "keys": "Enter" });
-    let refused = claude.call("page_press_key", press.clone()).await;
+    let refused = claude.call("page_press_key", press).await;
     assert_eq!(code(&refused), "PROFILE_WITH_PERSON");
     ask(&core, "profile_take", take(false)).await;
-    claude.call("page_press_key", press).await.unwrap();
+    let page = json!({ "profile_id": id, "url": "https://shop.example" });
+    claude.call("page_navigate", page).await.unwrap();
 }
 
 /// What a yes is for is written into the question, even when it is nothing yet.
@@ -530,6 +640,59 @@ async fn an_agent_without_the_right_opens_nothing_that_goes_without_a_proxy() {
     assert_eq!(opened[0]["state"], "running", "{opened}");
 }
 
+/// The texts themselves are too secret to be shown.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_hears_whose_servers_and_cookies_an_agent_brings() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let id = profile(&core).await;
+    // Which half is the address depends on what the agent says about it.
+    let list = "1.1.1.1:80:ada:hunter2\n2.2.2.2:90:3.3.3.3:91\nnot a proxy";
+    let list = json!({ "text": list, "unclear": "login_first" });
+    let (told, asked) = tokio::join!(
+        claude.call("route_import", list),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    let servers = &asked["params"]["servers"];
+    assert_eq!(servers, &json!(["1.1.1.1:80", "3.3.3.3:91"]));
+    let cookie = |site: &str, name: &str| json!({ "name": name, "value": "hunter2", "domain": site, "path": "/" });
+    let cookies = json!([
+        cookie(".shop.example", "a"),
+        cookie(".shop.example", "b"),
+        cookie("bank.example", "c")
+    ]);
+    let cookies = json!({ "profile_id": id, "text": cookies.to_string() });
+    let (_, asked) = tokio::join!(
+        claude.call("cookie_import", cookies),
+        answers(&core, false, "no")
+    );
+    let sites = &asked["params"]["sites"];
+    assert_eq!(sites, &json!(["bank.example", "shop.example"]));
+    assert!(!asked.to_string().contains("hunter2"), "{asked}");
+}
+
+/// An agent may say it all the time, and the person must not learn to press "Allow".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_without_a_proxy_is_asked_about_only_where_there_is_none() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let nobody = json!({ "kind": "proxy", "protocol": "socks5", "host": "127.0.0.1", "port": 9 });
+    let route = ask(&core, "route_create", nobody).await["id"].take();
+    let new = json!({ "name": "Shop", "engine": "aliasmode", "route_ids": [route] });
+    let shop = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+    let launch = |ids: Value| json!({ "profile_ids": ids, "allow_direct": true, "wait_s": 30 });
+    let opened = claude.json("profile_launch", launch(json!([shop]))).await;
+    assert_eq!(opened[0]["state"], "failed", "{opened}");
+    let mine = profile(&core).await;
+    let (told, asked) = tokio::join!(
+        claude.call("profile_launch", launch(json!([shop, mine]))),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(asked["command"], "profile_launch_direct");
+}
+
 /// The question shows neither of the passwords, but a yes to one is no yes to the other.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_with_another_password_is_another_question() {
@@ -586,6 +749,21 @@ async fn the_person_is_asked_about_the_tab_in_front() {
     );
     told.unwrap();
     assert_eq!(asked["site"], "https://two.example");
+
+    // Or the one it goes to.
+    let asks = Rights::default().with(Area::UsePages, Rule::Ask);
+    give(&core, &claude, asks).await;
+    let to = json!({ "profile_id": id, "url": " three.example/c?user=ada" });
+    for command in ["page_navigate", "tab_open"] {
+        let (told, asked) =
+            tokio::join!(claude.call(command, to.clone()), answers(&core, true, "no"));
+        told.unwrap();
+        assert_eq!(asked["site"], "https://three.example", "{command}");
+    }
+    let is_kept = |journal: &Value| journal[1]["command"] == "page_navigate";
+    let journal = until(&core, "agent_journal", json!({ "limit": 50 }), is_kept).await;
+    let sites = [0, 1].map(|ix| &journal[ix]["site"]);
+    assert_eq!(sites, ["https://three.example"; 2]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

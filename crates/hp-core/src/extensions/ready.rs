@@ -2,6 +2,7 @@
 //! from a store.
 
 use hp_domain::catalogue::ReadyExtension;
+use hp_domain::command::Caller;
 use hp_domain::command::extensions::{
     ExtensionCatalogueAdd, ExtensionCatalogueAdded, RefusedBuild,
 };
@@ -47,6 +48,7 @@ impl ExtensionsService {
     pub async fn add_ready(
         &self,
         wish: ExtensionCatalogueAdd,
+        caller: &Caller,
     ) -> Result<ExtensionCatalogueAdded, CoreError> {
         let entry = self.inner.sources.catalogue.find(&wish.entry);
         let entry = entry.ok_or(PackageProblem::NotFound)?;
@@ -54,7 +56,7 @@ impl ExtensionsService {
         let (mut added, mut refused) = (Vec::new(), Vec::new());
         for (family, source) in entry.sources().filter(|(family, _)| is_wanted(*family)) {
             // Downloads and packages make it too large for the future of every command.
-            match Box::pin(self.add_build(entry, family, source)).await {
+            match Box::pin(self.add_build(entry, family, source, caller)).await {
                 Ok(card) => added.push(card),
                 Err(error) => refused.push((family, error)),
             }
@@ -78,6 +80,7 @@ impl ExtensionsService {
         entry: &Entry,
         family: Family,
         source: &Source,
+        caller: &Caller,
     ) -> Result<ExtensionCard, CoreError> {
         let library = self.inner.store.extensions().list().await?;
         if let Some(known) = known(&library, family, source) {
@@ -86,7 +89,7 @@ impl ExtensionsService {
         match source {
             Source::Store(name) => {
                 let wanted = Source::in_store(name, family).ok_or(PackageProblem::Unclear)?;
-                self.add_wanted(wanted).await
+                self.add_wanted(wanted, caller).await
             }
             Source::Package(package) => {
                 let asked = Asked {
@@ -99,7 +102,8 @@ impl ExtensionsService {
                 let files = Files::Package(self.released(package).await?);
                 let prepared = self.prepare(files, asked).await?;
                 let entry = entry.id.clone();
-                self.keep(prepared, Origin::Catalogue { entry }).await
+                self.keep(prepared, Origin::Catalogue { entry }, caller)
+                    .await
             }
         }
     }

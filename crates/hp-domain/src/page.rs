@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use url::Url;
+use url::{Origin, Url};
 
 /// Not a name like `t3` or `e12`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -218,17 +218,30 @@ pub struct Snapshot {
 
 /// `example.com/a` too, as people write it.
 pub fn parsed(address: &str) -> Result<Url, url::ParseError> {
+    let address = address.trim();
     if address.contains("://") {
         Url::parse(address)
     } else {
-        Url::parse(&format!("https://{address}"))
+        Url::parse(&format!("https://{address}")).or_else(|_| Url::parse(address))
     }
+}
+
+/// Whether a page belongs to a site or is still empty. Neither the files of this computer do, nor
+/// the pages of the browser itself and of extensions.
+#[must_use]
+pub fn is_of_site(address: &str) -> bool {
+    let is_of_site = |url: Url| match url.origin() {
+        // `blob:` is what a site has made by itself, and has the origin of that site.
+        Origin::Tuple(scheme, ..) => matches!(scheme.as_str(), "http" | "https"),
+        Origin::Opaque(_) => (url.scheme(), url.path()) == ("about", "blank"),
+    };
+    address.is_empty() || Url::parse(address).is_ok_and(is_of_site)
 }
 
 /// `https://shop.example`: who, but neither what nor with which password.
 #[must_use]
 pub fn site(address: &str) -> String {
-    let Ok(url) = parsed(address).or_else(|_| Url::parse(address)) else {
+    let Ok(url) = parsed(address) else {
         return String::new();
     };
     let origin = url.origin();
@@ -266,6 +279,7 @@ mod tests {
                 "https://shop.example:8443",
             ),
             ("http://127.0.0.1:80/x", "http://127.0.0.1"),
+            ("\u{a0} shop.example/cart\n", "https://shop.example"),
             ("blob:https://shop.example/0194", "https://shop.example"),
             ("chrome://settings/passwords", "chrome://settings"),
             ("about:blank", "about:blank"),
@@ -274,6 +288,35 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(site(address), wanted, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_page_belongs_to_a_site_or_to_the_computer() {
+        for address in [
+            "https://shop.example/cart",
+            "http://127.0.0.1:80/x",
+            "blob:https://shop.example/0194",
+            "about:blank",
+            "about:blank#blocked",
+            "",
+        ] {
+            assert!(is_of_site(address), "{address}");
+        }
+        for address in [
+            "chrome://newtab/",
+            "chrome-error://chromewebdata/",
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/home.html",
+            "blob:chrome-extension://abcdefghijklmnopabcdefghijklmnop/0194",
+            "moz-extension://01945/home.html",
+            "about:home",
+            "view-source:https://shop.example/",
+            "file:///C:/Users/ada/x",
+            "file://server.example/share/x",
+            "data:text/html,x",
+            "ftp://shop.example/",
+        ] {
+            assert!(!is_of_site(address), "{address}");
         }
     }
 }

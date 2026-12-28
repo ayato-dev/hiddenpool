@@ -13,10 +13,10 @@ use std::time::Duration;
 use common::{TestCore, test_core};
 use hp_core::ControlServer;
 use hp_domain::id::RequestId;
-use hp_ipc::control::Hello;
+use hp_ipc::control::{Hello, LONGEST_FRAME};
 use hp_ipc::{IpcError, RpcClient, RpcError};
 use hp_platform::pipe::{ClientEnd, PipeClient, pipe_name};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const CALL: Duration = Duration::from_secs(5);
 
@@ -50,7 +50,10 @@ async fn core_with_control_server() -> Fixture {
 }
 
 async fn raw_client(name: &str) -> RpcClient<ClientEnd> {
-    RpcClient::new(PipeClient::connect(name, CALL).await.unwrap())
+    RpcClient::new(
+        PipeClient::connect(name, CALL).await.unwrap(),
+        LONGEST_FRAME,
+    )
 }
 
 async fn control_client(name: &str) -> RpcClient<ClientEnd> {
@@ -83,6 +86,31 @@ async fn cli_dispatch_over_pipe_returns_reply() {
         .await
         .unwrap();
     assert!(v["Done"]["db"].is_object());
+}
+
+/// The frames of the network processes are shorter, and lists of profiles do not fit into them.
+#[tokio::test]
+async fn long_lists_and_long_texts_go_through() {
+    let f = core_with_control_server().await;
+    let c = control_client(&f.name).await;
+    let call = async |name: &str, params: Value| {
+        let dispatch = json!({ "name": name, "params": params, "request_id": RequestId::new(),
+            "yes": false });
+        c.call("bus.dispatch", dispatch, CALL).await
+    };
+    let note = "\u{1f98a}".repeat(4000);
+    let new = json!({ "name": "Shop", "engine": "aliasmode", "count": 80, "note": note });
+    let made = call("profile_create", new).await.unwrap();
+    assert_eq!(made["Done"]["profiles"].as_array().unwrap().len(), 80);
+    let list = call("profile_list", json!({})).await.unwrap();
+    assert!(list.to_string().len() > 1 << 20);
+    let long = json!({ "query": "a ".repeat(1 << 20) });
+    let found = call("profile_list", long).await;
+    assert!(
+        !matches!(found, Err(IpcError::Closed | IpcError::Protocol(_))),
+        "{found:?}"
+    );
+    call("group_list", json!({})).await.unwrap();
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@ use crate::ui::{self, Ui};
 const PASSWORD: &str = "seven quiet lamps under water";
 
 impl Page {
-    fn sealed(&mut self, name: &str) -> ProfileId {
+    pub fn sealed(&mut self, name: &str) -> ProfileId {
         let card = self.create(name, 1).remove(0);
         self.ask(ProfileSeal {
             profile_ids: vec![card.id],

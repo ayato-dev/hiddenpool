@@ -50,7 +50,7 @@ pub struct CookieImport {
     pub profile_id: ProfileId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// A file of this computer.
+    /// A file of this computer, with its whole path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     /// First remove what the same sites have there now.
@@ -88,7 +88,8 @@ pub struct CookieExport {
     pub sites: Vec<String>,
     #[serde(default)]
     pub format: CookieFormat,
-    /// The file to write; only the person can name one. Missing: the answer has them.
+    /// The file to write, with its whole path; only the person can name one. Missing: the answer
+    /// has them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
 }

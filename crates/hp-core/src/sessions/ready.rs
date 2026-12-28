@@ -418,7 +418,8 @@ impl Parts {
             Verdict::Fit(geo) if !wishes.purpose.is_seen() || ready.is_astray => {
                 ready.identity.geo = Some(geo);
             }
-            Verdict::Accept(_) if !wishes.purpose.is_seen() => {}
+            // An agent answers for this start only: the person has not seen the question.
+            Verdict::Accept(_) if !wishes.purpose.is_seen() || !wishes.is_of_person => {}
             Verdict::Fit(geo) => {
                 let fitted = self.store.identities().fit(id, geo).await;
                 ready.identity = fitted.map_err(internal(id))?;

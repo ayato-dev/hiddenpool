@@ -18,7 +18,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hp_automation::{Click, DriveError, Driver, Language, Tab};
 use hp_domain::identity::{PhoneView, ScreenSize};
-use hp_domain::page::{Condition, DialogKind, MouseButton, Outcome, Scroll, Stage, Target, Travel};
+use hp_domain::page::{
+    Condition, DialogKind, MouseButton, Outcome, Point, Scroll, Stage, Target, Travel,
+};
 use hp_platform::process::{Child, SpawnSpec, environment_without, spawn_with_channel};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -311,6 +313,12 @@ async fn works_like_a_person(driver: &Driver) {
     tab.drag(&place(0), &place(1)).await.unwrap();
     let volume = tab.evaluate("+document.querySelector('#slider').value", PATIENCE);
     assert!(volume.await.unwrap().as_f64().unwrap() > 90.);
+    let log_now = log(&tab).await;
+    let pressures = log_now.lines().filter(|line| line.starts_with("pressure"));
+    assert_eq!(
+        pressures.collect::<Vec<_>>(),
+        ["pressure 0 0", "pressure 1 0.5"]
+    );
     for frame in ["A frame", "A stranger"] {
         let snapshot = tab.snapshot(false, 400).await.unwrap().elements;
         let inside = snapshot.split(&format!("frame {frame:?}")).nth(1);
@@ -385,7 +393,11 @@ async fn works_like_a_person(driver: &Driver) {
     let opened = driver.tab(went.opened_tab.expect("a new tab")).unwrap();
     let second = Condition::Text("Two".to_owned());
     opened.wait(&second, patience).await.unwrap();
-    assert!(opened.about().await.is_active);
+    let about = opened.about().await;
+    assert!(
+        about.is_active && about.url.ends_with("/second"),
+        "{about:?}"
+    );
     let count = driver.tabs().len();
     opened.close().await.unwrap();
     assert_eq!(driver.tabs().len(), count - 1);
@@ -600,6 +612,14 @@ async fn an_iphone_is_one_in_every_corner() {
     for corner in ["page", "frame"] {
         assert_eq!(told[corner]["vendor"], "Apple Computer, Inc.", "{corner}");
     }
+    // A finger of ours is as wide as the one the browser makes of the mouse of a person.
+    let hears = "void addEventListener('pointerdown', (e) => { document.title = \
+                 `${e.pointerType} ${e.width} ${e.pressure}`; })";
+    page.evaluate(hears, PATIENCE).await.unwrap();
+    // Below the frame.
+    let at = Target::Point(Point { x: 200., y: 600. });
+    page.click(&at, &Click::default()).await.unwrap();
+    assert_eq!(page.about().await.title, "touch 23 1");
     // The browser needs for its own pages and for extensions what sites must not see.
     page.go("chrome://version", Stage::Loaded, PATIENCE)
         .await

@@ -192,12 +192,14 @@ Click an agent to choose its mode:
 |---|---|
 | Full access | Does everything without asking, including permanent deletion and cookie export |
 | Always ask | Asks before every action. Answering **Always** stops the question for that action |
-| No access | Is connected but can't do anything |
+| No access | Is connected, but every request to HiddenPool is refused |
 | Custom | Works on its own and asks before anything dangerous. Every new agent starts in this mode |
 
 In **Custom** mode, dangerous actions are deleting, scripts, cookies, installing extensions, changing proxies and going online without a proxy. You can set a rule for each of the eleven kinds of action: **Allowed**, **Ask** or **Blocked**.
 
-An agent can't see profile or proxy passwords in any mode. **Take control** in the profile window pauses agents in that profile; **Turn off agent access** stops all of them. **Disconnect** in the agent's window deletes its key and removes HiddenPool from the settings of its program.
+These permissions cover what an agent asks HiddenPool to do. An agent that can run commands on your computer, as coding agents do, can also use the [command line](#command-line) and read your files, whatever mode you choose: HiddenPool doesn't ask you about that and doesn't write it to the activity log. Limit the commands of such an agent in its own settings.
+
+Through HiddenPool an agent can't see profile or proxy passwords in any mode. **Take control** in the profile window pauses agents in that profile; **Turn off agent access** stops all of them. **Disconnect** in the agent's window deletes its key and removes HiddenPool from the settings of its program.
 
 ## Command line
 
@@ -208,6 +210,8 @@ hiddenpool-console cli --list
 hiddenpool-console cli profile_list
 hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
 ```
+
+Any program that runs under your account can use the command line, including agents with a terminal. Their [permissions](#permissions) don't apply here, and HiddenPool shows no questions.
 
 Dangerous commands need the `--yes` flag. With `--wait`, `engine_install` answers when the browser is installed. In PowerShell 5, escape quotes inside JSON as `\"`.
 

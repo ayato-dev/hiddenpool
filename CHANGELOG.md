@@ -45,6 +45,14 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - The services that see the address of this computer are never asked about a proxy, so none of them can tell who is behind a profile.
 - A proxy in a Tailscale network is watched like one at home.
 - An agent needs the permission to go online without a proxy to open a profile behind a proxy that is switched off.
+- Agents work only on pages of sites. The start page, the settings of the browser, pages of extensions and files of your computer are closed to them.
+- A file cannot replace an extension that came from a store or from the ready-made list. Adding an extension again asks about its new permissions, as an update does.
+- Questions of agents say what they are about: the site that will be opened, the extension, the proxy, the browser version or the tag, and whose servers or cookies are in a list.
+- An agent asks before it removes extensions you installed in a profile yourself and before it stops an export of yours, and needs the permission to edit profiles to adjust a fingerprint when it opens one. About going without a proxy you are asked only for profiles that have none.
+- A question you have denied comes back without a sound or a notification for ten minutes.
+- One agent can no longer close a profile another agent is working in, or change its proxy.
+- The window of an agent and the guide say what its permissions do not cover: an agent that runs commands on your computer can use the command line.
+- In the command line, the file for `cookie_export` and `cookie_import` needs its full path.
 
 ### Fixed
 
@@ -187,6 +195,14 @@ Agents:
 - "Disconnect" said nothing when HiddenPool stayed in the settings of the program, for example in a file with comments. It names the file now.
 - "New key" and "Copy settings" named only one of the two settings files of Claude Desktop when both the usual version and the one from the Microsoft Store were there.
 - Uninstalling with all data left HiddenPool in the settings of the programs with agents.
+- From the start page of Chrome an agent could open files of your computer, the settings of the browser and servers past the proxy.
+- A site in Chrome could tell the clicks of an agent from those of a mouse. In a phone profile it could tell the taps of an agent from yours, and after them your own clicks were those of a mouse.
+- Notifications of the system named protected and disposable profiles and their sites, and Windows kept them for days.
+- Allowing an agent to empty the Trash also deleted what you had put there after the question.
+- An agent could end your browser while a page was still asking whether to leave.
+- When an agent opened a profile in spite of another country, you were not asked about that country any more.
+- In Firefox an agent could close the last tab, and the browser with it.
+- In the command line, `profile_list` failed with about 2,000 profiles or more.
 
 Window and installer:
 

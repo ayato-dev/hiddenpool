@@ -13,14 +13,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{
-    TestCore, core_after, core_with_system_proxy, next_event, put_base, test_core, ui_env,
+    TestCore, core_after, core_with_system_proxy, env_for, next_event, put_base, test_core, ui_env,
 };
-use hp_domain::command::{CommandBus as _, Reply};
+use hp_domain::command::{Caller, CommandBus as _, Reply};
 use hp_domain::event::CoreEvent;
 use hp_domain::profile::EngineId;
 use hp_domain::route::NetProblem;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
-use hp_domain::{Clock as _, RouteId, SystemClock};
+use hp_domain::{AgentId, Clock as _, RouteId, SystemClock};
 use hp_engines::{EngineIndex, Packages, TOOLS};
 use hp_fingerprint::sample::Entry;
 use hp_net::world::{Kind, Outside, page_with, proxy, vpn};
@@ -339,6 +339,21 @@ async fn a_proxy_that_moved_is_a_question() {
         (Some("America/Chicago"), "Asia/Tokyo")
     );
     assert_eq!(question.language.unwrap().wanted, "ja-JP");
+
+    // An agent answers for one start, and not for the person.
+    let agent = Caller::Mcp {
+        agent_id: AgentId::new(),
+        name: "Claude".to_owned(),
+    };
+    let launch = json!({ "profile_ids": [shop.profile], "on_geo_mismatch": "as_is", "wait_s": 30 });
+    let launch = env_for(agent, "profile_launch", launch);
+    let Reply::Done(opened) = shop.core.dispatch(launch).await.unwrap() else {
+        panic!("no answer")
+    };
+    assert_eq!(opened[0]["state"], "running", "{opened}");
+    shop.close().await;
+    let asks = shop.fails("fail").await;
+    assert!(matches!(asks, LaunchProblem::Geo(_)), "{asks:?}");
 
     // "As it is" once is "as it is" for this place, but not for another.
     shop.runs("as_is").await;

@@ -6,6 +6,11 @@ use std::path::{Path, PathBuf};
 use hp_platform::test_support::own_channel;
 use serde_json::{Value, json};
 
+/// What the first tab of a real one shows.
+const NEW_TAB: &str = "chrome://newtab/";
+/// A site that goes back to that as soon as a mouse comes near.
+const BACK: &str = "https://back.example/";
+
 /// Every page has one button and one field; whatever is typed stays in the title.
 struct Page {
     address: String,
@@ -119,10 +124,10 @@ impl<W: Write> Browser<'_, W> {
         json!({ "targetId": format!("page-{page}"), "type": "page", "url": address })
     }
 
-    fn open(&mut self) -> Option<usize> {
+    fn open(&mut self, address: &str) -> Option<usize> {
         let page = self.pages.len();
         self.pages.push(Page {
-            address: "about:blank".to_owned(),
+            address: address.to_owned(),
             typed: String::new(),
         });
         self.front = page;
@@ -148,11 +153,11 @@ impl<W: Write> Browser<'_, W> {
         let target = number("page-", &params["targetId"]);
         Some(match method {
             "Target.setDiscoverTargets" => {
-                self.open()?;
+                self.open(NEW_TAB)?;
                 json!({})
             }
             "Target.createTarget" => {
-                let page = self.open()?;
+                let page = self.open(params["url"].as_str()?)?;
                 json!({ "targetId": format!("page-{page}") })
             }
             "Target.attachToTarget" => {
@@ -189,6 +194,14 @@ impl<W: Write> Browser<'_, W> {
             }
             "Fetch.fulfillRequest" => {
                 self.arrive(page?)?;
+                json!({})
+            }
+            "Input.dispatchMouseEvent" => {
+                let page = page?;
+                if self.pages[page].address == BACK {
+                    NEW_TAB.clone_into(&mut self.pages[page].address);
+                    self.arrive(page)?;
+                }
                 json!({})
             }
             "Input.dispatchKeyEvent" => {

@@ -413,22 +413,47 @@ impl SessionsService {
         })
     }
 
-    /// The person has opened one of these for themselves, or has taken it from an agent.
+    /// The person has opened one of these for themselves, has taken it from an agent or writes it
+    /// into a file.
     pub fn with_person(&self, ids: &[ProfileId]) -> bool {
         let entries = self.entries();
         ids.iter().filter_map(|id| entries.get(id)).any(|entry| {
-            let is_open = matches!(entry.state, SessionState::Running { .. });
             let hold = entry.pages.as_deref().map(Pages::hold);
             let is_held = matches!(hold, None | Some(Hold::Person { .. }));
-            is_open && (is_held || entry.wishes.is_of_person)
+            // One that an agent opens has no pages yet.
+            let is_theirs = entry.wishes.is_of_person || is_held && !entry.state.is_opening();
+            entry.state.is_active() && is_theirs
         })
     }
 
+    /// Refuses an agent when another one works with a profile it wants to close. The person may
+    /// close all of them.
+    pub fn make_sure_no_other_agent(
+        &self,
+        ids: &[ProfileId],
+        caller: &Caller,
+    ) -> Result<(), PagesError> {
+        if !matches!(caller, Caller::Mcp { .. }) {
+            return Ok(());
+        }
+        let worker = Worker::of(caller);
+        let entries = self.entries();
+        let entries = ids.iter().filter_map(|id| entries.get(id));
+        let mut pages = entries.filter_map(|entry| entry.pages.as_ref());
+        pages.try_for_each(|pages| pages.make_sure_no_other(&worker))
+    }
+
     /// Whether one of these would open now and go straight to the network, with nobody asked
-    /// about it.
-    pub async fn goes_direct(&self, ids: &[ProfileId], purpose: Purpose) -> bool {
+    /// about it. `allow_direct`: as whoever opens them says.
+    pub async fn goes_direct(
+        &self,
+        ids: &[ProfileId],
+        purpose: Purpose,
+        allow_direct: bool,
+    ) -> bool {
         let parts = &self.inner.parts;
         let wishes = Wishes {
+            allow_direct,
             purpose,
             ..Wishes::default()
         };

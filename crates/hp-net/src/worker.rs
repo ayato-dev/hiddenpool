@@ -190,6 +190,8 @@ impl Door {
 }
 
 impl Service for Worker {
+    const LONGEST_FRAME: usize = hp_ipc::worker::LONGEST_FRAME;
+
     fn hello(&self, params: Value) -> Result<Value, RpcError> {
         let theirs: Hello = parse_params(params)?;
         if !theirs.is_compatible() {

@@ -126,6 +126,8 @@ impl Tabs {
                 tab.note(|state| state.is_closed = true);
                 return;
             }
+            // Firefox tells of a tab again when a page gets another process.
+            list.retain(|other| other.id != tab.id);
             list.push(tab);
             list.sort_by_key(|tab| tab.id);
             list.retain(|tab| !tab.state.borrow().is_closed);
@@ -223,6 +225,13 @@ impl Tab {
     #[must_use]
     pub fn address(&self) -> String {
         self.state.borrow().address.clone()
+    }
+
+    /// Waits until the page is at an address like that.
+    pub async fn until_at(&self, is_wanted: impl Fn(&str) -> bool) {
+        let mut state = self.state.subscribe();
+        // The other end lives as long as this tab.
+        let _ = state.wait_for(|state| is_wanted(&state.address)).await;
     }
 
     pub(crate) fn note(&self, change: impl FnOnce(&mut State)) {

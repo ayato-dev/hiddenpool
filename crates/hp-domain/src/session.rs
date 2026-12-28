@@ -189,7 +189,7 @@ pub enum OnMismatch {
     /// Change the languages and the time zone of the fingerprint, then open.
     #[serde(rename = "align")]
     Fit,
-    /// Open, and do not ask about this place again.
+    /// Open all the same. The person is not asked about this place again, an agent every time.
     AsIs,
 }
 

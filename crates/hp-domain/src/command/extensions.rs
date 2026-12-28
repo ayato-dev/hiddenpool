@@ -33,7 +33,8 @@ pub struct ExtensionListOutput {
 request!(ExtensionList, "extension_list", READ, ExtensionListOutput);
 
 /// Puts an extension into the library, or a newer version in the place of the one that is
-/// there. No profile gets it by that.
+/// there; one that wants more rights waits for the person. A file or a folder does not take the
+/// place of an extension: delete that one first. No profile gets it by that.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtensionAdd {
     /// The address of its page in a store, its identifier, or a file or a folder.

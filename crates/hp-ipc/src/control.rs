@@ -12,6 +12,8 @@ use crate::rpc::RpcError;
 pub const PROTO: &str = "hp.control";
 pub const MAJOR: u32 = 1;
 pub const MINOR: u32 = 0;
+/// Lists of thousands of profiles and proxies go through, and files of cookies.
+pub const LONGEST_FRAME: usize = 64 << 20;
 
 pub const APP_ACTIVATE: &str = "app.activate";
 pub const BUS_LIST: &str = "bus.list";

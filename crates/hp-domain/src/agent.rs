@@ -11,6 +11,7 @@ use crate::command::{Command, CommandName};
 use crate::error::ErrorCode;
 use crate::id::{AgentId, AskId, ProfileId, RouteId};
 use crate::profile::{AgentName, LaunchMode, Startup};
+use crate::session::OnMismatch;
 
 /// What the person has decided about one kind of things an agent does. The later is the stricter.
 #[derive(
@@ -220,6 +221,7 @@ impl Command {
         }
         let name = self.name();
         let besides = [
+            (self.changes_fingerprints(), Area::Edit),
             (self.is_direct(), Area::Direct),
             (self.gives_proxies(), Area::Proxies),
             (self.names_pages(), Area::UsePages),
@@ -242,11 +244,18 @@ impl Command {
         mode == Some(LaunchMode::Managed)
     }
 
+    /// To another place or another computer, for every start after this one too.
+    fn changes_fingerprints(&self) -> bool {
+        matches!(self, Self::ProfileLaunch(request)
+            if [request.on_geo_mismatch, request.on_computer_change].contains(&OnMismatch::Fit))
+    }
+
     /// Sites will see the address of this computer, now or whenever the profile opens. A new
     /// profile has nothing to give away yet.
     fn is_direct(&self) -> bool {
         match self {
-            Self::ProfileLaunch(request) => request.allow_direct || request.allow_bare,
+            // Of a start without a proxy only the cards of its profiles tell.
+            Self::ProfileLaunch(request) => request.allow_bare,
             Self::ProfileReroute(request) => {
                 request.route_id == RouteId::DIRECT || request.allow_bare
             }
@@ -431,6 +440,9 @@ pub struct Ask {
     pub until: i64,
     /// Whether the person may say yes for always.
     pub can_remember: bool,
+    /// The person has said no to the same a little while ago. Nobody calls them for it.
+    #[serde(default)]
+    pub is_again: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -523,13 +535,9 @@ mod tests {
     #[test]
     fn whoever_goes_past_the_proxy_needs_two_rights() {
         let id = ProfileId::new();
-        let launch = |direct: bool| json!({ "profile_ids": [id], "allow_direct": direct });
-        assert_eq!(areas("profile_launch", launch(false)), [Area::Open]);
-        let both = [Area::Open, Area::Direct];
-        assert_eq!(areas("profile_launch", launch(true)), both);
         // A proxy that is switched off hides nothing either.
         let bare = json!({ "profile_ids": [id], "allow_bare": true });
-        assert_eq!(areas("profile_launch", bare), both);
+        assert_eq!(areas("profile_launch", bare), [Area::Open, Area::Direct]);
         let bare = json!({ "profile_ids": [id], "route_id": RouteId::new(), "allow_bare": true });
         assert_eq!(
             areas("profile_reroute", bare),
@@ -550,6 +558,18 @@ mod tests {
             areas("cookie_list", json!({ "profile_id": id })),
             [Area::See]
         );
+    }
+
+    #[test]
+    fn whoever_changes_a_fingerprint_with_a_start_needs_the_right_to_edit() {
+        let launch = |field: &str, answer: &str| {
+            let params = json!({ "profile_ids": [ProfileId::new()], field: answer });
+            areas("profile_launch", params)
+        };
+        for field in ["on_geo_mismatch", "on_computer_change"] {
+            assert_eq!(launch(field, "align"), [Area::Open, Area::Edit]);
+            assert_eq!(launch(field, "as_is"), [Area::Open]);
+        }
     }
 
     #[test]

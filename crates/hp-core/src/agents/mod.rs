@@ -333,6 +333,9 @@ impl AgentsService {
             if is_allowed(&call, &wanted) {
                 call.consent = Some(Consent::Remembered);
             } else {
+                if let Some((what, names)) = core.names_in(&command).await {
+                    call.params[what] = json!(names);
+                }
                 self.ask(wanted, &mut call).await?;
                 // The word was for what the person has seen.
                 let wanted_now = core.wish(&command).await;
@@ -409,6 +412,7 @@ impl AgentsService {
             asked_at: now,
             until: now + lives,
             can_remember: call.name.can_be_remembered(),
+            is_again: false,
         };
         // Without the service itself: a question may outlive everything else.
         let events = self.inner.events.clone();
@@ -606,9 +610,12 @@ impl Host for AgentsService {
             error: Some(ErrorCode::Cancelled),
         };
         lock(&self.inner.calls).at_work += 1;
-        match Command::from_json(name.as_str(), params, &Caller::System) {
-            Ok(mut command) => {
-                core.settle(&mut command).await;
+        let command = async {
+            let command = Command::from_json(name.as_str(), params, &Caller::System)?;
+            core.settle(command).await
+        };
+        match command.await {
+            Ok(command) => {
                 call.profile_ids = words::profiles(&command);
                 call.params = words::shown(&command);
                 self.decide(core, command, call).await

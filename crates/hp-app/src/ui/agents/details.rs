@@ -126,6 +126,10 @@ impl Details {
                     .child(Choices::new("agent-mode", name, modes.map(choice)).wide()),
             )
             .child(card::words(words::mode_about(&card.rights, cx), cx).pt(px(14.)))
+            .children((own != Some(Rule::Allow)).then(|| {
+                let not_covered = i18n::text("agents.not_covered", cx);
+                card::hint(not_covered, cx).mt(px(14.))
+            }))
     }
 
     /// Each kind of things with its rule.

@@ -10,7 +10,7 @@ use hp_domain::engine::{EngineState, EngineVersion};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::id::RequestId;
 use hp_domain::settings::Language;
-use hp_ipc::control::{BusDispatch, BusWait, Hello};
+use hp_ipc::control::{BusDispatch, BusWait, Hello, LONGEST_FRAME};
 use hp_ipc::{IpcError, RpcClient};
 use hp_platform::PlatformError;
 use hp_platform::pipe::PipeClient;
@@ -146,7 +146,7 @@ async fn execute(data_root: &Path, args: &CliArgs) -> Result<(), Failure> {
     let params = parse_params(args.json.as_deref())?;
     let name = control_pipe_name(data_root)?;
     let pipe = PipeClient::connect(&name, CONNECT_TIMEOUT).await?;
-    let client = RpcClient::new(pipe);
+    let client = RpcClient::new(pipe, LONGEST_FRAME);
     client
         .call(
             hp_ipc::server::HELLO,
@@ -293,6 +293,8 @@ mod tests {
     struct Brings(Vec<Value>, AtomicUsize);
 
     impl Service for Brings {
+        const LONGEST_FRAME: usize = LONGEST_FRAME;
+
         fn hello(&self, _: Value) -> Result<Value, RpcError> {
             Ok(json!({}))
         }
@@ -321,7 +323,7 @@ mod tests {
         let (ours, theirs) = tokio::io::duplex(1 << 16);
         let program = Arc::new(Brings(states.to_vec(), AtomicUsize::new(0)));
         tokio::spawn(serve(theirs, Arc::clone(&program), TaskTracker::new()));
-        let client = RpcClient::new(ours);
+        let client = RpcClient::new(ours, LONGEST_FRAME);
         client.call(HELLO, json!({}), CALL_TIMEOUT).await.unwrap();
         let about = json!({ "engine": "aliasmode", "version": "159.0" });
         let ended = until_installed(&client, about).await;

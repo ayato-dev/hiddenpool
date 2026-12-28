@@ -9,19 +9,25 @@ mod start;
 mod testing;
 mod upkeep;
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use hp_domain::agent::{Area, Wish};
 use hp_domain::command::cookies::{CookieClear, CookieExport, CookieImport, CookieList};
+use hp_domain::command::pages::{PageNavigate, Place, TabOpen};
+use hp_domain::command::profiles::ProfilePurge;
 use hp_domain::command::registry::CommandName;
+use hp_domain::command::routes::{LineResult, RouteImport};
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute, ProfileStop};
 use hp_domain::command::{
     BusFuture, Caller, Command, CommandBus, CommandMeta, Envelope, OperationOutcome, Reply,
 };
+use hp_domain::cookie::{Cookie, parse_cookies};
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::{OperationId, RequestId};
+use hp_domain::page;
 use hp_domain::{AgentId, Clock};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 
@@ -29,6 +35,7 @@ use crate::agents::AgentsService;
 use crate::app_env::AppEnv;
 use crate::checks::ChecksService;
 use crate::engines::EnginesService;
+use crate::error::command_error;
 use crate::extensions::ExtensionsService;
 use crate::network::NetworkService;
 use crate::operations::{OperationRegistry, WaitError};
@@ -205,20 +212,21 @@ impl Core {
         self.dispatch(envelope).await
     }
 
-    /// The site of the page a command is for.
+    /// The site a command is for: the one it goes to, or that of its page.
     pub(crate) async fn site_of(&self, command: &Command, caller: &Caller) -> Option<String> {
-        let name = command.name().as_str();
-        if !["page_", "dialog_"]
-            .iter()
-            .any(|part| name.starts_with(part))
-        {
-            return None;
-        }
-        let params = command.params();
-        let id = params["profile_id"].as_str()?.parse().ok()?;
-        let tab = params["tab_id"].as_str().and_then(|tab| tab.parse().ok());
-        let task = self.inner.sessions.pages(id, caller).ok()?;
-        task.pages.site(&task.worker, tab).await
+        let here = self.site_at(command.place(), caller).await;
+        let site = match command {
+            Command::PageNavigate(PageNavigate { url, .. }) => Some(page::site(url)),
+            Command::TabOpen(TabOpen { url, .. }) => url.as_deref().map(page::site),
+            _ => here,
+        };
+        site.filter(|site| !site.is_empty())
+    }
+
+    async fn site_at(&self, place: Option<Place>, caller: &Caller) -> Option<String> {
+        let place = place?;
+        let task = self.inner.sessions.pages(place.profile_id, caller).ok()?;
+        task.pages.site(&task.worker, place.tab_id).await
     }
 
     /// What an agent wants with a command as things stand now. `None`: it is not for agents.
@@ -226,9 +234,19 @@ impl Core {
         let mut wish = command.wish()?;
         let sessions = &self.inner.sessions;
         match command {
-            Command::ProfileLaunch(ProfileLaunch { profile_ids, .. }) => {
-                if sessions.goes_direct(profile_ids, Purpose::Work).await {
+            Command::ProfileLaunch(ProfileLaunch {
+                profile_ids,
+                remove_foreign,
+                allow_direct,
+                ..
+            }) => {
+                let work = Purpose::Work;
+                if sessions.goes_direct(profile_ids, work, *allow_direct).await {
                     wish.add(Area::Direct);
+                }
+                // The person has put those extensions there, with whatever they keep.
+                if *remove_foreign {
+                    wish.add(Area::Delete);
                 }
             }
             Command::ProfileStop(ProfileStop { profile_ids, .. })
@@ -247,7 +265,7 @@ impl Core {
                 if sessions.make_sure_closed(&ids).is_ok() {
                     wish.add(Area::Open);
                 }
-                if sessions.goes_direct(&ids, Purpose::Cookies).await {
+                if sessions.goes_direct(&ids, Purpose::Cookies, false).await {
                     wish.add(Area::Direct);
                 }
             }
@@ -257,12 +275,53 @@ impl Core {
     }
 
     /// Writes into the command what it means now, so that a yes is not for what comes later.
-    pub(crate) async fn settle(&self, command: &mut Command) {
-        if let Command::ExtensionAcceptUpdate(request) = command
-            && request.version.is_none()
-        {
-            let id = request.extension_id;
-            request.version = self.inner.extensions.newest_version(id).await;
+    pub(crate) async fn settle(&self, command: Command) -> Result<Command, CommandError> {
+        Ok(match command {
+            Command::ExtensionAcceptUpdate(mut request) if request.version.is_none() => {
+                let id = request.extension_id;
+                request.version = self.inner.extensions.newest_version(id).await;
+                request.into()
+            }
+            // About those that have a proxy nobody is asked, and it may be gone when they open.
+            Command::ProfileLaunch(mut request) if request.allow_direct => {
+                let (sessions, ids) = (&self.inner.sessions, &request.profile_ids);
+                request.allow_direct = sessions.goes_direct(ids, Purpose::Work, true).await;
+                request.into()
+            }
+            Command::TrashEmpty(_) => {
+                let trashed = self.inner.profiles.trashed().await;
+                let profile_ids = trashed.map_err(|error| command_error(&error))?;
+                ProfilePurge { profile_ids }.into()
+            }
+            other => other,
+        })
+    }
+
+    /// Whose servers or cookies are in the text of a command, which is too secret to be shown.
+    pub(crate) async fn names_in(&self, command: &Command) -> Option<(&'static str, Vec<String>)> {
+        match command {
+            Command::RouteImport(request) => {
+                let look = RouteImport {
+                    dry_run: true,
+                    ..request.clone()
+                };
+                let found = self.inner.routes.import(look).await.ok()?;
+                let lines = found.lines.into_iter();
+                let servers = lines.filter_map(|line| match line.result {
+                    LineResult::New { way, .. } => way.address(),
+                    LineResult::Known { name, .. } => Some(name.into()),
+                    _ => None,
+                });
+                Some(("servers", servers.collect()))
+            }
+            Command::CookieImport(CookieImport {
+                text: Some(text), ..
+            }) => {
+                let cookies = parse_cookies(text).cookies;
+                let sites: BTreeSet<_> = cookies.iter().map(Cookie::site).collect();
+                Some(("sites", sites.into_iter().map(str::to_owned).collect()))
+            }
+            _ => None,
         }
     }
 

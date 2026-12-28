@@ -14,7 +14,6 @@ use tokio_util::codec::{FramedRead, FramedWrite};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::frame::MAX_FRAME_LEN;
 use crate::rpc::MAX_IN_FLIGHT;
 use crate::{FrameCodec, RpcError, RpcRequest, RpcResponse};
 
@@ -26,6 +25,9 @@ const OUTGOING_QUEUE: usize = 64;
 
 /// What a server does with requests.
 pub trait Service: Send + Sync + 'static {
+    /// See [`FrameCodec::new`].
+    const LONGEST_FRAME: usize;
+
     /// Answers `hello`. An error keeps the client out.
     fn hello(&self, params: Value) -> Result<Value, RpcError>;
 
@@ -39,6 +41,7 @@ pub trait Service: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub struct Notices {
     frames: mpsc::Sender<Bytes>,
+    longest_frame: usize,
     /// Cancelled when the client hangs up, even if a long request of it is still at work.
     gone: CancellationToken,
 }
@@ -47,7 +50,8 @@ impl Notices {
     /// `false` when the client is gone or does not keep up with what it is told, or when there
     /// is too much to tell at once.
     pub fn tell(&self, method: &str, params: Value) -> bool {
-        let notice = frame(&RpcRequest::notification(method, params));
+        let notice = RpcRequest::notification(method, params);
+        let notice = frame(&notice, self.longest_frame);
         notice.is_some_and(|notice| self.frames.try_send(notice).is_ok())
     }
 
@@ -67,17 +71,18 @@ pub fn to_value<T: Serialize>(value: &T) -> Result<Value, RpcError> {
 }
 
 /// `None`: it is longer than a frame may be.
-fn frame(message: &impl Serialize) -> Option<Bytes> {
+fn frame(message: &impl Serialize, longest: usize) -> Option<Bytes> {
     let bytes = serde_json::to_vec(message).ok()?;
-    (bytes.len() <= MAX_FRAME_LEN).then(|| bytes.into())
+    (bytes.len() <= longest).then(|| bytes.into())
 }
 
 /// Whoever has asked hears why there is no answer instead of waiting for it.
-fn encode(response: &RpcResponse) -> Option<Bytes> {
-    frame(response).or_else(|| {
+fn encode<S: Service>(response: &RpcResponse) -> Option<Bytes> {
+    let longest = S::LONGEST_FRAME;
+    frame(response, longest).or_else(|| {
         tracing::error!("an answer is longer than a frame");
         let error = RpcError::new(RpcError::INTERNAL_ERROR, "the answer is too long");
-        frame(&RpcResponse::err(response.id, error))
+        frame(&RpcResponse::err(response.id, error), longest)
     })
 }
 
@@ -88,12 +93,13 @@ where
     S: Service,
 {
     let (read, write) = tokio::io::split(io);
-    let mut frames = FramedRead::new(read, FrameCodec::new());
+    let codec = FrameCodec::new(S::LONGEST_FRAME);
+    let mut frames = FramedRead::new(read, codec.clone());
     let (out, mut outbox) = mpsc::channel::<Bytes>(OUTGOING_QUEUE);
     // Apart from the answers: whoever keeps `Notices` must not keep the connection.
     let (tell, mut told) = mpsc::channel::<Bytes>(OUTGOING_QUEUE);
     let writer = tokio::spawn(async move {
-        let mut sink = FramedWrite::new(write, FrameCodec::new());
+        let mut sink = FramedWrite::new(write, codec);
         loop {
             let frame = tokio::select! {
                 answer = outbox.recv() => match answer {
@@ -150,7 +156,7 @@ where
                 ))
             };
             greeted = result.is_ok();
-            if let Some(bytes) = encode(&RpcResponse { id, result })
+            if let Some(bytes) = encode::<S>(&RpcResponse { id, result })
                 && out.send(bytes).await.is_err()
             {
                 break;
@@ -158,6 +164,7 @@ where
             if greeted {
                 service.greeted(&Notices {
                     frames: tell.clone(),
+                    longest_frame: S::LONGEST_FRAME,
                     gone: gone.clone(),
                 });
             }
@@ -165,7 +172,7 @@ where
         }
 
         let Ok(permit) = Arc::clone(&in_flight).try_acquire_owned() else {
-            if let Some(bytes) = encode(&RpcResponse::err(id, RpcError::busy())) {
+            if let Some(bytes) = encode::<S>(&RpcResponse::err(id, RpcError::busy())) {
                 let _ = out.send(bytes).await;
             }
             continue;
@@ -178,7 +185,7 @@ where
             } else {
                 service.handle(request).await
             };
-            if let Some(bytes) = encode(&RpcResponse { id, result }) {
+            if let Some(bytes) = encode::<S>(&RpcResponse { id, result }) {
                 let _ = out.send(bytes).await;
             }
             drop(permit);

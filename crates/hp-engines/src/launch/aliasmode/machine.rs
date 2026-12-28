@@ -1206,7 +1206,10 @@ mod tests {
     fn a_phone_can_do_the_same_in_both_versions_of_webgl() {
         for (first, second) in [
             ("WEBGL_color_buffer_float", "EXT_color_buffer_float"),
-            ("EXT_disjoint_timer_query", "EXT_disjoint_timer_query_webgl2"),
+            (
+                "EXT_disjoint_timer_query",
+                "EXT_disjoint_timer_query_webgl2",
+            ),
         ] {
             let has = |name| PHONE_EXTENSIONS.contains(&name);
             assert_eq!((has(first), has(second)), (true, true), "{first}");

@@ -42,7 +42,7 @@ const PHONE: [&str; 4] = [
     "--touch-events=enabled",
     "--blink-settings=maxTouchPoints=5",
     "--enable-features=OrientationEvent,ContactsManager",
-    "--disable-features=EyeDropperAPI,WebHID",
+    "--disable-features=EyeDropper,WebHID",
 ];
 
 /// For a browser nobody may see. On Windows its window is beside every screen from the

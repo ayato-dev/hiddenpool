@@ -51,6 +51,8 @@
     touch: {
       points: navigator.maxTouchPoints,
       events: 'ontouchstart' in window,
+      // No Chrome on a phone knows them.
+      desk: 'EyeDropper' in window || 'hid' in navigator,
       // The page itself is wider on a phone unless it says that it is made for one.
       width: outerWidth,
       upright: matchMedia('(orientation: portrait)').matches,

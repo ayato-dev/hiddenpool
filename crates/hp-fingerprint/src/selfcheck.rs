@@ -63,13 +63,13 @@ pub fn compare(
     }
     if identity.kind().is_phone() {
         let touch = &seen["touch"];
-        // Fingers, and an upright window no wider than the screen.
+        // Fingers, an upright window no wider than the screen, and nothing only a computer has.
         let width = identity.screen.map_or(0, |screen| screen.width);
         let fits = touch["width"]
             .as_u64()
             .is_some_and(|wide| wide <= width.into());
         let has_fingers = touch["points"] == 5 && touch["events"] == true;
-        let is_phone = has_fingers && touch["upright"] == true && fits;
+        let is_phone = has_fingers && touch["upright"] == true && touch["desk"] == false && fits;
         let wanted = format!("5, {width}");
         note(Aspect::Touch, told(is_phone, &wanted, &touch.to_string()));
     } else if identity.device.is_some() {
@@ -303,9 +303,12 @@ mod tests {
         });
         seen["touch"] = json!({ "points": 0, "events": false, "width": 500 });
         assert_eq!(wrong(&identity, &seen), [Aspect::Touch]);
-        seen["touch"] =
-            json!({ "points": 5, "events": true, "width": screen.width, "upright": true });
+        seen["touch"] = json!({ "points": 5, "events": true, "width": screen.width,
+            "upright": true, "desk": false });
         assert_eq!(wrong(&identity, &seen), []);
+        seen["touch"]["desk"] = json!(true);
+        assert_eq!(wrong(&identity, &seen), [Aspect::Touch]);
+        seen["touch"]["desk"] = json!(false);
         // The words of the person are of another phone than the headers beside them.
         let (named, usual) = (identity.clone(), seen.clone());
         let words = "Mozilla/5.0 (Linux; Android 9; SM-G960F) Gecko/20100101 Firefox/159.0";

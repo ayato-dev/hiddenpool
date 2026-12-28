@@ -37,12 +37,24 @@ pub enum UpdateState {
     /// It takes its place as soon as nobody needs this one.
     Waiting {
         release: Release,
+        /// `None`: its turn has come.
+        needed_by: Option<NeededBy>,
     },
     Failed {
         problem: UpdateProblem,
         /// What was being brought. `None`: the question itself has failed.
         release: Option<Release>,
     },
+}
+
+/// Whom a newer version waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NeededBy {
+    /// The person: browsers are open.
+    Browsers,
+    /// Something long that the program does with the data.
+    Work,
 }
 
 #[derive(

@@ -9,6 +9,7 @@ use hp_domain::command::{Caller, CommandBus, Envelope, OperationOutcome, Operati
 use hp_domain::error::CommandError;
 use hp_domain::event::{OperationProgress, ProgressDetail, StepKind};
 use hp_domain::id::{OperationId, RequestId};
+use hp_domain::update::NeededBy;
 use hp_platform::sync::lock;
 use serde_json::json;
 use tokio::time::timeout;
@@ -74,7 +75,7 @@ impl ShutdownSignal {
         lock(&self.after).clone()
     }
 
-    /// Call before the end begins.
+    /// Call before [`Self::trigger`].
     pub fn follow_with(&self, after: AfterQuit) {
         *lock(&self.after) = Some(after);
     }
@@ -112,8 +113,8 @@ impl Core {
             .await
             .map_err(|e| command_error(&e))?;
         *running = Some(op_id);
-        let core = self.clone();
-        tokio::spawn(async move { core.shut_down(op_id).await });
+        let (core, is_by_system) = (self.clone(), *caller == Caller::System);
+        tokio::spawn(async move { core.shut_down(op_id, is_by_system).await });
         Ok(Reply::Started(OperationRef {
             op_id,
             already_running: false,
@@ -122,14 +123,25 @@ impl Core {
 
     /// Refuses while a browser is open or something is done with the data of a profile.
     pub(super) async fn make_sure_idle(&self) -> Result<(), CoreError> {
+        match self.needed_by().await {
+            Some(NeededBy::Browsers) => Err(CoreError::ProfileRunning),
+            Some(NeededBy::Work) => Err(CoreError::AtWork),
+            None => Ok(()),
+        }
+    }
+
+    /// Who would lose something if the program ended now.
+    pub(super) async fn needed_by(&self) -> Option<NeededBy> {
+        if self.has_open_browser() {
+            return Some(NeededBy::Browsers);
+        }
+        let is_busy = self.inner.registry.is_busy().await;
+        is_busy.then_some(NeededBy::Work)
+    }
+
+    fn has_open_browser(&self) -> bool {
         let sessions = self.inner.sessions.list();
-        if sessions.iter().any(|session| session.state.is_active()) {
-            return Err(CoreError::ProfileRunning);
-        }
-        if self.inner.registry.is_busy().await {
-            return Err(CoreError::AtWork);
-        }
-        Ok(())
+        sessions.iter().any(|session| session.state.is_active())
     }
 
     /// Ends the program for something that has to come after it.
@@ -139,7 +151,8 @@ impl Core {
         tokio::spawn(async move { quit(&core, core.shutdown_signal(), Caller::System).await });
     }
 
-    async fn shut_down(&self, op_id: OperationId) {
+    /// `is_by_system`: nobody has closed the program, perhaps the whole computer goes.
+    async fn shut_down(&self, op_id: OperationId, is_by_system: bool) {
         let report = |fraction: f32| OperationProgress {
             op_id,
             step: StepKind::Shutdown,
@@ -153,6 +166,19 @@ impl Core {
         self.inner.agents.wind_up().await;
         self.inner.registry.wind_up(op_id).await;
         self.inner.sessions.wind_up().await;
+        let updates = &self.inner.updates;
+        // Something else may follow already.
+        if !is_by_system
+            && self.inner.shutdown.after().is_none()
+            && !self.has_open_browser()
+            && let Some(version) = updates.take_ready().await
+        {
+            let after = AfterQuit::Update {
+                version,
+                starts: false,
+            };
+            self.inner.shutdown.follow_with(after);
+        }
         self.inner.network.wind_up().await;
         let outcome = match self.inner.store.clone().close().await {
             Ok(()) => OperationOutcome::Succeeded(json!({})),

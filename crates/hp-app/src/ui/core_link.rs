@@ -142,10 +142,10 @@ impl CoreLink {
 
     /// Asks the core to shut down; [`Self::ends`] and [`Self::stopped`] tell when it does and when
     /// it has.
-    pub fn quit(&self) {
+    pub fn quit(&self, caller: Caller) {
         let link = self.clone();
         self.runtime
-            .spawn(async move { hp_core::quit(&*link.bus, &link.shutdown, Caller::Ui).await });
+            .spawn(async move { hp_core::quit(&*link.bus, &link.shutdown, caller).await });
     }
 
     /// The same for when the program is gone as soon as this returns.
@@ -175,7 +175,7 @@ impl CoreLink {
     pub fn remove(&self, with_data: bool) {
         let after = hp_core::AfterQuit::Remove { with_data };
         self.shutdown.follow_with(after);
-        self.quit();
+        self.quit(Caller::Ui);
     }
 
     /// Waits until the core has shut down.
@@ -513,7 +513,7 @@ mod tests {
         let core = CoreLink::new(Handle::current(), bus, slow.shutdown.clone());
         // Nobody waits for the answer: the window is gone.
         drop(core.call(ProfileRestore::default()));
-        core.quit();
+        core.quit(Caller::Ui);
         tokio::time::sleep(Duration::from_secs(2)).await;
         let done = slow.done.lock().unwrap().clone();
         assert_eq!(done, [CommandName::ProfileRestore, CommandName::AppQuit]);

@@ -61,8 +61,8 @@ use std::sync::Arc;
 
 use gpui_kit::{App, AppContext as _, Entity, Global, QuitMode, Window};
 use hp_core::{AppEnv, ShutdownSignal};
-use hp_domain::command::CommandBus;
 use hp_domain::command::settings::GeneralSettingsView;
+use hp_domain::command::{Caller, CommandBus};
 use hp_platform::paths::AppMode;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -265,7 +265,7 @@ pub(crate) fn quit(cx: &mut App) {
         .app
         .keep_browsers_on_exit;
     if open == 0 || stays_open || ui.headless {
-        ui.core.quit();
+        ui.core.quit(Caller::Ui);
         return;
     }
     let Some(place) = confirm::once("quit", cx) else {
@@ -279,7 +279,7 @@ pub(crate) fn quit(cx: &mut App) {
     window::show_and(cx, |window, cx| {
         let quit = move |_: &mut Window, cx: &mut App| {
             let _held = &place;
-            Ui::global(cx).core.quit();
+            Ui::global(cx).core.quit(Caller::Ui);
         };
         confirm::ask(question, quit, window, cx);
     });

@@ -1780,7 +1780,9 @@ copies:
 updates:
   available: "Version %{version} is available"
   downloading: "Downloading version %{version}"
-  waiting: "Version %{version} will be installed when all browsers are closed"
+  waiting:
+    browsers: "Version %{version} will be installed when all browsers are closed"
+    work: "Version %{version} will be installed when the current operation is finished"
   restarting: "Installing version %{version}, HiddenPool will restart"
   notes: "What’s new"
   skip: "Skip"

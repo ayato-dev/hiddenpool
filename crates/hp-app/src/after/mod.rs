@@ -14,7 +14,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::Context as _;
-use hp_core::AfterQuit;
+use hp_core::{AfterQuit, NewVersion};
 
 #[cfg(not(target_os = "macos"))]
 pub use self::place::NEW;
@@ -29,23 +29,35 @@ pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     match after {
         AfterQuit::Restart => start(&exe, args),
-        AfterQuit::Install(installer) => {
-            // Without questions, and it starts the program when it is done.
-            let mut silently: Vec<OsString> = vec!["/S".into(), "/R".into()];
-            if let Some(folder) = folder_for_others(args)? {
-                silently.extend(["/DATA".into(), folder.into()]);
+        AfterQuit::Update {
+            version: NewVersion::Installer(installer),
+            starts,
+        } => {
+            // Without questions.
+            let mut silently: Vec<OsString> = vec!["/S".into()];
+            if starts {
+                // It starts the program when it is done.
+                silently.push("/R".into());
+                if let Some(folder) = folder_for_others(args)? {
+                    silently.extend(["/DATA".into(), folder.into()]);
+                }
             }
             let begun = hp_platform::desktop::launch(&installer, &silently);
-            if begun.is_err() {
+            if begun.is_err() && starts {
                 // Nobody else would do it.
                 start(&exe, args)?;
             }
             begun.context("the installer does not start")
         }
-        AfterQuit::Replace(folder) => {
+        AfterQuit::Update {
+            version: NewVersion::Files(folder),
+            starts,
+        } => {
             let replaced = place::replace(&folder, &exe);
-            // Whatever has come of it, the person gets a program back.
-            start(&exe, args)?;
+            if starts {
+                // Whatever has come of it, the person gets a program back.
+                start(&exe, args)?;
+            }
             replaced.context("the new version is not in place")
         }
         #[cfg(target_os = "macos")]

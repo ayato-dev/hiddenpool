@@ -35,4 +35,4 @@ pub use hp_engines::{ENGINES, EngineIndex};
 pub use operations::{OperationRegistry, WaitError};
 pub use profiles::ReadComputer;
 pub use settings::{FileSettingsLoad, SettingsService, load_file_settings, save_file_settings};
-pub use updates::{AfterQuit, UpdateSource};
+pub use updates::{AfterQuit, NewVersion, UpdateSource};

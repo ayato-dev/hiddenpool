@@ -128,10 +128,10 @@ fn select(
 
 /// The whole card of a sealed profile, if its password has been given.
 fn reveal(conn: &Connection, keys: &Keyring, open: ProfileCard) -> Result<ProfileCard, StoreError> {
-    if open.seal.is_none() || keys.get(open.id).is_none() {
+    let Some(key) = keys.get(open.id).filter(|_| open.seal.is_some()) else {
         return Ok(open);
-    }
-    let Some(hidden) = seals::hidden(conn, keys, open.id)? else {
+    };
+    let Some(hidden) = seals::hidden_by(conn, &key, open.id)? else {
         return Ok(open);
     };
     let device = hidden.identity.kind();

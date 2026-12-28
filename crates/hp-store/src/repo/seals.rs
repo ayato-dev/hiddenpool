@@ -302,11 +302,22 @@ pub(super) fn hidden(
     keys: &Keyring,
     id: ProfileId,
 ) -> Result<Option<Hidden>, StoreError> {
-    let Some(sealed) = sealed_part(conn, id)? else {
-        return Ok(None);
-    };
-    let key = keys.get(id).ok_or(StoreError::Locked(id))?;
-    reveal(id, &key, &sealed).map(Some)
+    match keys.get(id) {
+        Some(key) => hidden_by(conn, &key, id),
+        None if sealed_part(conn, id)?.is_some() => Err(StoreError::Locked(id)),
+        None => Ok(None),
+    }
+}
+
+/// The same with the key at hand. Whoever has asked for it may not get it a second time: the profile
+/// may be locked at any moment.
+pub(super) fn hidden_by(
+    conn: &Connection,
+    key: &Unlocked,
+    id: ProfileId,
+) -> Result<Option<Hidden>, StoreError> {
+    let sealed = sealed_part(conn, id)?;
+    sealed.map(|sealed| reveal(id, key, &sealed)).transpose()
 }
 
 fn reveal(id: ProfileId, key: &Unlocked, sealed: &Sealed) -> Result<Hidden, StoreError> {

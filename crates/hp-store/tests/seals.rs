@@ -110,6 +110,31 @@ async fn nothing_but_the_name_is_left_in_the_open() {
     assert_eq!(shown.note, card.note);
 }
 
+/// It is read with its key or without, and never fails for losing it on the way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_that_is_being_locked_does_not_spoil_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path()).await;
+    let id = create(&store).await.id;
+    seal(&store, id).await;
+    let key = store.seals().key(id).unwrap();
+    let reading = tokio::spawn({
+        let store = store.clone();
+        async move {
+            for _ in 0..500 {
+                store.profiles().list(false).await?;
+            }
+            Ok::<_, StoreError>(())
+        }
+    });
+    while !reading.is_finished() {
+        store.seals().lock(id);
+        store.seals().unlock(id, Arc::clone(&key));
+        tokio::task::yield_now().await;
+    }
+    reading.await.unwrap().unwrap();
+}
+
 async fn until_nothing_tells(files: &[PathBuf]) {
     let since = Instant::now();
     while files.iter().any(|file| tells(file)) {

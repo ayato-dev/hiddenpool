@@ -97,6 +97,10 @@ pub enum Ended {
     Refused(CommandError),
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent parts of one draft"
+)]
 pub struct Create {
     close: Callback,
     store: Entity<ProfilesStore>,

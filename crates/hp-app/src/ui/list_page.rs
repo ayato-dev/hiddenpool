@@ -14,8 +14,9 @@ use hp_ui::components::list_row::RowState;
 use hp_ui::components::spoken;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, motion, tokens};
 
-use super::i18n;
 use super::selection::{Selection, Step};
+use super::{format, i18n};
+use crate::locale::Locale;
 
 /// A page whose rows are chosen with the mouse and with the keyboard (07 §3.6).
 pub trait ChoosesRows: Sized + 'static {
@@ -190,6 +191,31 @@ pub fn widest(
     let values: HashSet<_> = values.into_iter().collect();
     let widths = values.into_iter().map(|value| role.width(value, window));
     widths.fold(px(0.), Pixels::max)
+}
+
+/// The widths of the columns of a list, for as long as they hold: a frame has no time for every
+/// row there is. The words of a row change with the language, and those about a moment with the day.
+#[derive(Default)]
+pub struct Widths<W> {
+    widths: W,
+    /// `None`: the rows are not what they were.
+    of: Option<(Locale, i64)>,
+}
+
+impl<W: Copy> Widths<W> {
+    /// Call when the rows have changed.
+    pub fn forget(&mut self) {
+        self.of = None;
+    }
+
+    pub fn get(&mut self, cx: &App, measure: impl FnOnce() -> W) -> W {
+        let now = Some((i18n::locale(cx), format::today()));
+        if self.of != now {
+            self.widths = measure();
+            self.of = now;
+        }
+        self.widths
+    }
 }
 
 /// How many rows are chosen, what can be done with them, and the way to choose none.

@@ -46,7 +46,7 @@ use crate::ui::actions::{
 use crate::ui::card::{OpensCards, card};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{ChoosesRows, chosen_bar, island, widest};
+use crate::ui::list_page::{ChoosesRows, Widths, chosen_bar, island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::selection::Selection;
@@ -78,7 +78,7 @@ pub enum Opened {
 
 /// The widths of the values in a row.
 #[derive(Clone, Copy, Default)]
-struct Widths {
+struct ColumnWidths {
     kind: Pixels,
     used: Pixels,
 }
@@ -87,7 +87,7 @@ pub struct ProxiesScreen {
     store: Entity<ProxiesStore>,
     search: Entity<InputState>,
     rows: Vec<RouteId>,
-    widths: Widths,
+    widths: Widths<ColumnWidths>,
     /// What the search looks through. Made for a proxy when it is first looked for.
     known: HashMap<RouteId, String>,
     /// The language of these words.
@@ -144,9 +144,9 @@ impl ProxiesScreen {
         let close = Self::closer(cx);
         let add = cx.new(|cx| Add::new(close, window, cx));
         let subscriptions = vec![
-            cx.subscribe_in(&store, window, |this, _, _: &Changed, window, cx| {
+            cx.subscribe(&store, |this, _, _: &Changed, cx| {
                 this.close_after_one_that_is_gone(cx);
-                this.begin_anew(window, cx);
+                this.begin_anew(cx);
             }),
             cx.subscribe(&store, |this, _, seen: &Seen, cx| {
                 for id in &seen.0 {
@@ -197,7 +197,7 @@ impl ProxiesScreen {
                 this.search.update(cx, |search, cx| {
                     search.set_placeholder(placeholder, window, cx);
                 });
-                this.begin_anew(window, cx);
+                this.begin_anew(cx);
             }),
         ];
         let mut screen = Self {
@@ -215,7 +215,7 @@ impl ProxiesScreen {
             add,
             _subscriptions: subscriptions,
         };
-        screen.begin_anew(window, cx);
+        screen.begin_anew(cx);
         screen
     }
 
@@ -244,18 +244,24 @@ impl ProxiesScreen {
     }
 
     /// The proxies or the language are not what they were.
-    fn begin_anew(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn begin_anew(&mut self, cx: &mut Context<Self>) {
         self.known.clear();
-        let cards = self.store.read(cx).cards();
-        let width = |told: fn(&RouteCard, &App) -> SharedString| {
-            let told = cards.iter().map(|card| told(card, cx));
-            widest(TextRole::Body, told, window)
-        };
-        self.widths = Widths {
-            kind: width(words::kind),
-            used: width(words::used),
-        };
+        self.widths.forget();
         self.choose_rows(cx);
+    }
+
+    fn widths(&mut self, window: &Window, cx: &App) -> ColumnWidths {
+        let cards = self.store.read(cx).cards();
+        self.widths.get(cx, || {
+            let width = |told: fn(&RouteCard, &App) -> SharedString| {
+                let told = cards.iter().map(|card| told(card, cx));
+                widest(TextRole::Body, told, window)
+            };
+            ColumnWidths {
+                kind: width(words::kind),
+                used: width(words::used),
+            }
+        })
     }
 
     /// Every word of the search has to be somewhere in what is known of a proxy.
@@ -531,8 +537,7 @@ impl ProxiesScreen {
 
     /// The keys work here even while there are no rows, and on the bar about the chosen ones.
     fn list_or_nothing(
-        &self,
-        room: bool,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -542,7 +547,8 @@ impl ProxiesScreen {
         let content = if self.rows.is_empty() {
             self.nothing(cx)
         } else {
-            let rows = self.rows_in_sight(room, cx);
+            let widths = self.widths(window, cx);
+            let rows = self.rows_in_sight(widths, cx);
             island(cx).child(rows).into_any_element()
         };
         div()
@@ -572,12 +578,17 @@ impl ProxiesScreen {
             .children(chosen)
     }
 
-    /// `room`: there is room to tell how many profiles go through a proxy.
-    fn rows_in_sight(&self, room: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn rows_in_sight(
+        &self,
+        widths: ColumnWidths,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         uniform_list(
             "proxies",
             self.rows.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                let room = window.viewport_size().width >= px(1080.);
+                let used = room.then_some(widths.used);
                 let open = this.open_proxy(cx);
                 let store = this.store.read(cx);
                 let ids = this.rows.get(range).unwrap_or_default().iter();
@@ -586,7 +597,7 @@ impl ProxiesScreen {
                     .into_iter()
                     .map(|card| {
                         let state = this.state_of(card.id, open, window);
-                        this.row(&card, state, room, cx)
+                        this.row(&card, state, widths.kind, used, cx)
                     })
                     .collect::<Vec<_>>()
             }),
@@ -599,7 +610,9 @@ impl ProxiesScreen {
         &self,
         card: &RouteCard,
         state: RowState,
-        room: bool,
+        kind: Pixels,
+        // How wide it is to tell how many profiles go through it, if there is room for that.
+        used: Option<Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = card.id;
@@ -639,10 +652,8 @@ impl ProxiesScreen {
         )
         .detail(detail)
         .trouble(trouble)
-        .told(self.widths.kind, words::kind(card, cx))
-        .when(room, |row| {
-            row.told(self.widths.used, words::used(card, cx))
-        });
+        .told(kind, words::kind(card, cx))
+        .when_some(used, |row, width| row.told(width, words::used(card, cx)));
         let row = if checking {
             row.end(
                 Icon::Hourglass,
@@ -843,7 +854,6 @@ fn copy_link(route_id: RouteId, with_password: bool, cx: &mut App) {
 
 impl Render for ProxiesScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let room = window.viewport_size().width >= px(1080.);
         let opened = self.opened.as_ref().map(|opened| {
             let (id, name, content) = match opened {
                 Opened::Details(details) => {
@@ -872,6 +882,7 @@ impl Render for ProxiesScreen {
             card(id, name, content, Self::closer(cx))
         });
         let has_proxies = !self.store.read(cx).cards().is_empty();
+        let list = self.list_or_nothing(window, cx);
         div()
             .key_context(PROXIES)
             .on_action(cx.listener(|this, _: &NewProxy, window, cx| this.show_add(window, cx)))
@@ -883,7 +894,7 @@ impl Render for ProxiesScreen {
             .child(self.head(cx))
             .children(has_proxies.then(|| self.finder(cx)))
             .children(self.notes(cx))
-            .child(self.list_or_nothing(room, window, cx))
+            .child(list)
             .children(opened)
     }
 }

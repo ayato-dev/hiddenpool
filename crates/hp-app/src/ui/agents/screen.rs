@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role, SharedString,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, uniform_list,
 };
 use hp_domain::AgentId;
@@ -33,7 +33,7 @@ use crate::ui::actions::is_delete;
 use crate::ui::card::{OpensCards, card};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{Cursor, has_keyboard, island, widest};
+use crate::ui::list_page::{Cursor, Widths, has_keyboard, island, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::{Ui, format, i18n};
@@ -50,11 +50,19 @@ enum View {
     Journal,
 }
 
+/// The width of the only value in a row, in either view.
+#[derive(Clone, Copy, Default)]
+struct ColumnWidths {
+    mode: Pixels,
+    moment: Pixels,
+}
+
 pub struct AgentsScreen {
     store: Entity<AgentsStore>,
     journal: Entity<Journal>,
     view: View,
     cursor: Cursor,
+    widths: Widths<ColumnWidths>,
     list: FocusHandle,
     opened: Option<Opened>,
     _subscriptions: [Subscription; 3],
@@ -99,15 +107,16 @@ impl AgentsScreen {
                         this.journal.update(cx, Journal::refresh);
                     }
                     this.close_after_one_that_is_gone(cx);
-                    this.keep_cursor(cx);
+                    this.begin_anew(cx);
                 }),
                 cx.observe(&profiles, |_, _, cx| cx.notify()),
-                cx.observe(&journal, |this, _, cx| this.keep_cursor(cx)),
+                cx.observe(&journal, |this, _, cx| this.begin_anew(cx)),
             ],
             store,
             journal,
             view: View::Agents,
             cursor: Cursor::default(),
+            widths: Widths::default(),
             list: cx.focus_handle().tab_stop(true),
             opened: None,
         }
@@ -227,9 +236,29 @@ impl AgentsScreen {
         }
     }
 
-    fn keep_cursor(&mut self, cx: &mut Context<Self>) {
+    /// The rows are not what they were.
+    fn begin_anew(&mut self, cx: &mut Context<Self>) {
         self.cursor.stay_within(self.count(cx));
+        self.widths.forget();
         cx.notify();
+    }
+
+    fn widths(&mut self, window: &Window, cx: &App) -> ColumnWidths {
+        let (agents, journal) = (self.store.read(cx).list(), self.journal.read(cx));
+        self.widths.get(cx, || {
+            let modes = agents
+                .agents
+                .iter()
+                .map(|agent| words::mode(&agent.rights, cx));
+            let moments = journal
+                .entries
+                .iter()
+                .map(|entry| format::moment(entry.at, cx));
+            ColumnWidths {
+                mode: widest(TextRole::Body, modes, window),
+                moment: widest(TextRole::Body, moments, window),
+            }
+        })
     }
 
     fn open_row(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -477,22 +506,9 @@ impl AgentsScreen {
             .into_any_element()
     }
 
-    fn rows(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let journal = self.journal.read(cx);
-        let (told, has_more): (Vec<SharedString>, bool) = match self.view {
-            View::Agents => {
-                let agents = self.store.read(cx).list().agents.iter();
-                let modes = agents.map(|agent| words::mode(&agent.rights, cx));
-                (modes.collect(), false)
-            }
-            View::Journal => {
-                let entries = journal.entries.iter();
-                let moments = entries.map(|entry| format::moment(entry.at, cx));
-                (moments.collect(), journal.has_more)
-            }
-        };
-        let count = told.len();
-        let width = widest(TextRole::Body, told, window);
+    fn rows(&self, widths: ColumnWidths, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let has_more = self.view == View::Journal && self.journal.read(cx).has_more;
+        let count = self.count(cx);
         uniform_list(
             "agents",
             count + usize::from(has_more),
@@ -510,11 +526,11 @@ impl AgentsScreen {
                         Some(match this.view {
                             View::Agents => {
                                 let agent = this.store.read(cx).list().agents.get(ix)?.clone();
-                                this.agent_row(ix, &agent, width, state, cx)
+                                this.agent_row(ix, &agent, widths.mode, state, cx)
                             }
                             View::Journal => {
                                 let entry = this.journal.read(cx).entries.get(ix)?.clone();
-                                this.entry_row(ix, &entry, width, state, cx)
+                                this.entry_row(ix, &entry, widths.moment, state, cx)
                             }
                         })
                     })
@@ -525,11 +541,11 @@ impl AgentsScreen {
         .size_full()
     }
 
-    fn list(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn list(&self, widths: ColumnWidths, cx: &mut Context<Self>) -> impl IntoElement {
         let content = if self.count(cx) == 0 {
             self.nothing(cx)
         } else {
-            let rows = self.rows(window, cx);
+            let rows = self.rows(widths, cx);
             island(cx).child(rows).into_any_element()
         };
         div()
@@ -558,6 +574,7 @@ fn ask_to_clear(window: &mut Window, cx: &mut App) {
 
 impl Render for AgentsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let widths = self.widths(window, cx);
         let opened = self.opened.as_ref().map(|opened| {
             let (id, name, content) = match opened {
                 Opened::Add(add) => (
@@ -586,7 +603,7 @@ impl Render for AgentsScreen {
             .gap(metrics::GAP)
             .child(self.head(cx))
             .children(self.problem(cx))
-            .child(self.list(window, cx))
+            .child(self.list(widths, cx))
             .children(opened)
     }
 }

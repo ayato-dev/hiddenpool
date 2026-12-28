@@ -2,9 +2,11 @@
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use gpui_kit::{ExternalPaths, FileDropEvent, TestAppContext, point};
-use hp_domain::command::extensions::{ExtensionAdd, ExtensionList, ExtensionSetCreate};
+use hp_domain::command::extensions::{
+    ExtensionAdd, ExtensionList, ExtensionSetCreate, ProfileExtensions,
+};
 use hp_domain::extension::Chosen;
-use hp_domain::profile::GroupName;
+use hp_domain::profile::{GroupName, ProfileCard};
 use hp_domain::session::{LaunchProblem, SessionState};
 
 use crate::ui::profiles::opening;
@@ -73,6 +75,34 @@ fn a_person_adds_an_extension_and_gives_it_to_a_profile(cx: &mut TestAppContext)
     page.press("down");
     page.press("enter");
     assert_eq!(page.shown(), ["Shop"]);
+}
+
+/// Neither the place of a line in the list nor the number of profiles is what it is called.
+#[gpui_kit::test]
+fn a_number_finds_only_the_profiles_that_have_it_in_their_name(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let shops = page.create("Shop", 30);
+    let root = tempfile::tempdir().unwrap();
+    let source = folder(root.path(), "Notes", false);
+    let notes = page.ask(ExtensionAdd { source }).id;
+    for typed in ["5", "30", "Shop 7"] {
+        page.window.update(|window, cx| {
+            extensions::give(extensions::Gift::Extension(notes), window, cx);
+        });
+        page.write(typed);
+        page.press("enter");
+        let lists = page.lists();
+        let has_it = |card: &&ProfileCard| card.extensions.added.contains(&notes);
+        let given: Vec<_> = lists.profiles.iter().filter(has_it).collect();
+        let names: Vec<_> = given.iter().map(|card| card.name.as_str()).collect();
+        let name = format!("Shop {}", typed.trim_start_matches("Shop "));
+        assert_eq!(names, [name], "{typed}");
+        page.ask(ProfileExtensions {
+            profile_ids: shops.iter().map(|card| card.id).collect(),
+            remove: vec![notes],
+            ..ProfileExtensions::default()
+        });
+    }
 }
 
 #[gpui_kit::test]

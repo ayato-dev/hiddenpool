@@ -230,6 +230,7 @@ fn section(values: &[String], words: impl Fn(&str) -> SharedString) -> Section {
     let offer = |value: &String| Offer {
         value: value.clone(),
         label: words(value),
+        found_by: Some(value.clone().into()),
         sign: None,
         note: None,
     };

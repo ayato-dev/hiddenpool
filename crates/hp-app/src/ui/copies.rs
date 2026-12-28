@@ -41,6 +41,7 @@ fn show(copies: &[Copy], window: &mut Window, cx: &mut App) {
         .map(|copy| Offer {
             value: copy.name.clone(),
             label: name(copy, cx),
+            found_by: None,
             sign: Some(Sign::Icon(Icon::Undo)),
             note: None,
         })

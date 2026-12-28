@@ -343,6 +343,7 @@ fn cards(choices: &Choices, cx: &App) -> Vec<Section> {
     let offer = |gpu: &Gpu| Offer {
         value: gpu.renderer.clone(),
         label: gpu.name().to_owned().into(),
+        found_by: Some(gpu.renderer.clone().into()),
         sign: None,
         note: None,
     };

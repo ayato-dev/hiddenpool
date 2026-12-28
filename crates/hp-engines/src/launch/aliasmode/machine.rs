@@ -85,12 +85,18 @@ const FEATURES: [&str; 14] = [
     "texture-formats-tier1",
     "texture-formats-tier2",
 ];
+/// What besides every computer can do that was looked at, whoever made its card. Nobody has looked at
+/// phones and at Macs with a processor of Intel.
+const ON_COMPUTERS: [&str; 2] = ["primitive-index", "timestamp-query"];
+/// The drivers of NVIDIA for Linux do not have it.
+const NOT_WITH_VULKAN: &str = "shader-f16";
 /// What it can do with threads that go side by side; the first without the second where nobody can
 /// choose how many.
 const SUBGROUPS: [&str; 2] = ["subgroups", "subgroup-size-control"];
 /// Pictures packed for computers, and for phones and the chips of Apple.
 const PACKED: [&str; 2] = ["texture-compression-bc", "texture-compression-bc-sliced-3d"];
 const PACKED_FOR_PHONES: [&str; 2] = ["texture-compression-astc", "texture-compression-etc2"];
+const PACKED_BY_APPLE: [&str; 1] = ["texture-compression-astc-sliced-3d"];
 
 /// What `WebGL` can do on a computer with Windows or Linux, and the numbers in which a Mac
 /// differs from it. Without `WEBGL_debug_shaders`, here and for phones: it would show the shaders
@@ -345,18 +351,23 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
         return Vec::new();
     };
     let kind = identity.kind();
-    let packed: &[&[&str]] = match kind {
+    let own: &[&[&str]] = match kind {
         DeviceKind::Android | DeviceKind::Iphone => &[&PACKED_FOR_PHONES],
-        DeviceKind::Mac if has_chip_of_apple(&gpu) => &[&PACKED, &PACKED_FOR_PHONES],
-        DeviceKind::Mac | DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => &[&PACKED],
+        DeviceKind::Mac if has_chip_of_apple(&gpu) => {
+            &[&ON_COMPUTERS, &PACKED, &PACKED_FOR_PHONES, &PACKED_BY_APPLE]
+        }
+        DeviceKind::Mac => &[&PACKED],
+        DeviceKind::This | DeviceKind::Windows | DeviceKind::Linux => &[&ON_COMPUTERS, &PACKED],
     };
     let (vendor, architecture) = family(&gpu);
+    let is_vulkan = kind == DeviceKind::Linux && vendor == "nvidia";
     let (least, most, can) = subgroups(&gpu, vendor, architecture, kind);
     let features: Vec<&str> = FEATURES
         .iter()
         .chain(can)
-        .chain(packed.iter().copied().flatten())
+        .chain(own.iter().copied().flatten())
         .copied()
+        .filter(|name| !is_vulkan || *name != NOT_WITH_VULKAN)
         .collect();
     let info = json!({
         "vendor": vendor,
@@ -897,6 +908,58 @@ mod tests {
                 assert!(!extensions.contains(&json!("WEBGL_debug_shaders")));
                 assert!(extensions.contains(&json!("WEBGL_debug_renderer_info")));
             }
+        }
+    }
+
+    /// Out of the captures of real computers in `corpus/anchors` of the engine.
+    #[test]
+    fn a_card_can_do_what_one_like_it_was_seen_to_do() {
+        const EVERYTHING: [&str; 23] = [
+            "bgra8unorm-storage",
+            "clip-distances",
+            "core-features-and-limits",
+            "depth-clip-control",
+            "depth32float-stencil8",
+            "dual-source-blending",
+            "float32-blendable",
+            "float32-filterable",
+            "indirect-first-instance",
+            "primitive-index",
+            "rg11b10ufloat-renderable",
+            "shader-f16",
+            "subgroup-size-control",
+            "subgroups",
+            "texture-component-swizzle",
+            "texture-compression-astc",
+            "texture-compression-astc-sliced-3d",
+            "texture-compression-bc",
+            "texture-compression-bc-sliced-3d",
+            "texture-compression-etc2",
+            "texture-formats-tier1",
+            "texture-formats-tier2",
+            "timestamp-query",
+        ];
+        let nvidia =
+            "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0, D3D11)";
+        let intel =
+            "ANGLE (Intel, Intel(R) UHD Graphics 630 (0x00003E92) Direct3D11 vs_5_0, D3D11)";
+        let vulkan = "ANGLE (NVIDIA, Vulkan 1.4.312 (NVIDIA NVIDIA GeForce RTX 4070 (0x00002786)), \
+                      NVIDIA)";
+        let apple = "ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Max, Unspecified Version)";
+        for (kind, renderer, missing) in [
+            (DeviceKind::Windows, nvidia, &["astc", "etc2"][..]),
+            (DeviceKind::Windows, intel, &["astc", "etc2", "subgroup"]),
+            (DeviceKind::Linux, vulkan, &["astc", "etc2", "shader-f16"]),
+            (DeviceKind::Mac, apple, &[]),
+        ] {
+            let told = card(&device(kind, "", renderer), OsFamily::HERE);
+            let (_, webgpu) = told.iter().find(|(key, _)| *key == "webgpu").unwrap();
+            let features = webgpu["features"].as_array().unwrap();
+            let mut features: Vec<&str> = features.iter().filter_map(Value::as_str).collect();
+            features.sort_unstable();
+            let is_there = |name: &&str| !missing.iter().any(|missing| name.contains(missing));
+            let wanted: Vec<&str> = EVERYTHING.into_iter().filter(is_there).collect();
+            assert_eq!(features, wanted, "{renderer}");
         }
     }
 

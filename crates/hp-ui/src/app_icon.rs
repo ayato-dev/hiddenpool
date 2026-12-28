@@ -55,9 +55,11 @@ const DOCK: Grid = Grid {
 const LOGO: f32 = 10.;
 /// Between the picture and what stands on it.
 const RING: f32 = 1.;
-/// How light the plate is behind every picture. A lighter one would be lost on a light bar, and a darker
-/// one behind the picture.
+/// How light the plate is behind every picture. A lighter one would be lost on a light bar, and the
+/// picture on a darker one.
 const GROUND: f32 = 0.85;
+/// Behind a gray picture, which has nothing but its shade to tell it from a bar.
+const GRAY_GROUND: f32 = 0.8;
 
 /// A pixel of the smallest icon.
 const SQUARE: f32 = 24. / 16.;
@@ -140,7 +142,8 @@ impl AppIcon {
 fn ground(body: Hsla) -> Hsla {
     let Rgba { r, g, b, .. } = body.into();
     let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    blend(body, white(), ((1. - GROUND) / (1. - light)).min(1.))
+    let wanted = if body.s > 0. { GROUND } else { GRAY_GROUND };
+    blend(body, white(), ((1. - wanted) / (1. - light)).min(1.))
 }
 
 /// The text of an SVG. Writing into a String cannot fail.

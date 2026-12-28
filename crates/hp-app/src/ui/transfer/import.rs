@@ -98,9 +98,12 @@ pub fn open(path: PathBuf, window: &mut Window, cx: &mut App) {
     }
     // There they will be.
     section::open(Section::Profiles, cx);
-    let import = cx.new(|cx| Import::new(path, window, cx));
-    show(&import, window, cx);
-    import.update(cx, |import, cx| import.look(window, cx));
+    // The keyboard comes back from a dialog to where it was, so the page has to have it by then.
+    window.defer(cx, move |window, cx| {
+        let import = cx.new(|cx| Import::new(path, window, cx));
+        show(&import, window, cx);
+        import.update(cx, |import, cx| import.look(window, cx));
+    });
 }
 
 fn show(import: &Entity<Import>, window: &mut Window, cx: &mut App) {

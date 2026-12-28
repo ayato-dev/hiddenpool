@@ -78,6 +78,10 @@ fn a_file_with_profiles_is_taken_on_every_page(cx: &mut TestAppContext) {
         assert_eq!(open(&mut page), Section::Profiles);
         page.press("escape");
         assert!(!page.has_dialog(), "{section:?}");
+        // The keyboard is on the page of the profiles.
+        page.press("secondary-n");
+        assert!(page.window.debug_bounds("create").is_some(), "{section:?}");
+        page.press("escape");
 
         page.go_to(section);
         page.press("secondary-o");

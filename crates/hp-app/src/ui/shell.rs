@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use gpui_kit::base::active_focus_trap;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::deferred;
@@ -65,9 +64,8 @@ impl Shell {
         let subscriptions = vec![
             cx.observe_in(&section, window, |this, _, window, cx| {
                 name_window(window, cx);
-                // The page that had the keyboard is gone; its keys belong to the new one. A dialog
-                // over the pages keeps them.
-                if !this.menu.is_focused(window) && !window.has_active_dialog(cx) {
+                // The page that had the keyboard is gone; its keys belong to the new one.
+                if !this.menu.is_focused(window) {
                     window.focus(&this.home(cx), cx);
                 }
                 cx.notify();

@@ -81,6 +81,7 @@ fn waiting(release: &Release, needed_by: Option<NeededBy>, cx: &App) -> SharedSt
     let key = match needed_by {
         Some(NeededBy::Browsers) => "updates.waiting.browsers",
         Some(NeededBy::Work) => "updates.waiting.work",
+        Some(NeededBy::Agents) => "updates.waiting.agents",
         None => "updates.restarting",
     };
     about(key, release, cx)

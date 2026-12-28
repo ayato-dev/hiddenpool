@@ -8,22 +8,18 @@
 mod common;
 
 use std::path::Path;
-use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
-use common::{TestCore, build_core, ui_env};
+use common::{TestCore, build_core, come_in, free_port, ui_env};
 use hp_core::TestHooks;
 use hp_domain::RouteId;
 use hp_domain::agent::{Area, Rights, Rule};
 use hp_domain::command::{CommandBus as _, CommandName, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
+use rmcp::RoleClient;
 use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientRequest};
 use rmcp::service::{PeerRequestOptions, RunningService};
-use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rmcp::{RoleClient, ServiceExt as _};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -67,33 +63,9 @@ async fn core_with(hooks: TestHooks) -> TestCore {
     core
 }
 
-/// The door opens a little later, so no other test may get the same one meanwhile. Systems give
-/// connections theirs from 32768 on.
-async fn free_port() -> u16 {
-    static NEXT: LazyLock<AtomicU16> = LazyLock::new(|| {
-        let ours = u16::try_from(std::process::id() % 10_000).unwrap();
-        AtomicU16::new(20_000 + ours)
-    });
-    loop {
-        let port = NEXT.fetch_add(1, Ordering::Relaxed);
-        if TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
-            return port;
-        }
-    }
-}
-
 struct Agent {
     client: RunningService<RoleClient, ()>,
     id: Value,
-}
-
-async fn come_in(core: &TestCore, key: &str) -> Option<RunningService<RoleClient, ()>> {
-    let port = ask(core, "agent_list", json!({})).await["port"].take();
-    let address = format!("http://127.0.0.1:{port}/mcp");
-    let config = StreamableHttpClientTransportConfig::with_uri(address).auth_header(key);
-    ().serve(StreamableHttpClientTransport::from_config(config))
-        .await
-        .ok()
 }
 
 /// `look`: it may only see. `work`: as an agent that has just been let in.

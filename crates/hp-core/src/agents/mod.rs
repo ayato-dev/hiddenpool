@@ -6,6 +6,7 @@ mod words;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -36,6 +37,8 @@ use asks::{Asks, Mark, Told};
 const KEY_BYTES: usize = 32;
 const HINT: usize = 4;
 const MOST_AGENTS: usize = 50;
+/// An agent thinks between two calls. One that is silent for longer has done its work.
+const THINKS_FOR: Duration = Duration::from_mins(2);
 
 struct Inner {
     store: Store,
@@ -51,6 +54,8 @@ struct Inner {
     asks: Asks,
     state: Mutex<(Door, u16)>,
     open: tokio::sync::Mutex<Option<(hp_mcp::Door, u16)>>,
+    /// When a call of an agent has begun or ended the last time.
+    last_call: Mutex<Option<Instant>>,
 }
 
 fn tell(events: &broadcast::Sender<CoreEvent>) {
@@ -97,6 +102,7 @@ impl AgentsService {
                 asks: Asks::default(),
                 state: Mutex::new((Door::Closed, 0)),
                 open: tokio::sync::Mutex::default(),
+                last_call: Mutex::default(),
             }),
         }
     }
@@ -172,6 +178,18 @@ impl AgentsService {
         if let Some(core) = self.core() {
             core.dismiss_agents(agent);
         }
+    }
+
+    /// Whether an agent is in the middle of something, though no browser may be open.
+    pub fn are_at_work(&self) -> bool {
+        let last_call = *lock(&self.inner.last_call);
+        let is_near = last_call.is_some_and(|last| last.elapsed() < THINKS_FOR);
+        let is_open = matches!(self.state().0, Door::Open { .. });
+        is_open && (is_near || !self.inner.asks.open().is_empty())
+    }
+
+    fn note_call(&self) {
+        *lock(&self.inner.last_call) = Some(Instant::now());
     }
 
     pub async fn list(&self) -> Result<AgentListOutput, CoreError> {
@@ -441,6 +459,7 @@ impl Call {
 impl Drop for Call {
     fn drop(&mut self) {
         let service = self.service.clone();
+        service.note_call();
         let entry = JournalEntry {
             id: 0,
             at: self.at,
@@ -565,6 +584,7 @@ impl Host for AgentsService {
     ) -> Result<Value, Refusal> {
         let agent = self.agent(guest).await?;
         let core = self.core().ok_or_else(|| refused(STOPPED))?;
+        self.note_call();
         // The same call may come again with its parameters in another order.
         params.sort_all_objects();
         let mut call = Call {

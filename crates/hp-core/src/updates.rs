@@ -24,7 +24,7 @@ use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::broadcast;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
 use crate::app_env::AppEnv;
@@ -35,6 +35,8 @@ const FIRST_LOOK_IN: Duration = Duration::from_mins(2);
 const LOOK_EVERY: Duration = Duration::from_hours(24);
 /// How often a version that is ready looks whether its turn has come.
 const TURN_EVERY: Duration = Duration::from_secs(2);
+/// Agents that go on without a browser do not keep a version away for longer.
+const AGENTS_HAVE: Duration = Duration::from_mins(30);
 const LARGEST_LIST: usize = 64 << 10;
 const LARGEST_PACKAGE: usize = 256 << 20;
 /// The layout of the list this program understands.
@@ -490,9 +492,15 @@ async fn until_its_turn<N, C>(
     N: Future<Output = Option<NeededBy>>,
     C: Future<Output = ()>,
 {
+    let mut since = Instant::now();
     let (mut told, mut is_copied) = (None, false);
     loop {
         let needed_by = needed_by().await;
+        if needed_by == Some(NeededBy::Browsers) {
+            since = Instant::now();
+        }
+        let needed_by =
+            needed_by.filter(|by| *by != NeededBy::Agents || since.elapsed() < AGENTS_HAVE);
         if told.replace(needed_by) != Some(needed_by) {
             tell(needed_by);
         }
@@ -550,4 +558,49 @@ fn unpack(package: &[u8], into: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// How long a version waits, and how often the data are copied for it.
+    async fn waited(needed_by: impl Fn(Duration) -> Option<NeededBy>) -> (Duration, usize) {
+        let (since, copies) = (Instant::now(), Cell::new(0));
+        let needed_by = || std::future::ready(needed_by(since.elapsed()));
+        let copy = || async {
+            sleep(Duration::from_secs(5)).await;
+            copies.set(copies.get() + 1);
+        };
+        until_its_turn(needed_by, |_| {}, copy).await;
+        (since.elapsed(), copies.get())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_that_never_stops_does_not_keep_a_version_away_for_good() {
+        // It has worked in a browser first, and nobody hurries it then.
+        let worked = Duration::from_hours(5);
+        let needed_by = |now| {
+            if now < worked {
+                NeededBy::Browsers
+            } else {
+                NeededBy::Agents
+            }
+        };
+        let (waited, copies) = waited(|now| Some(needed_by(now))).await;
+        let turn = worked + AGENTS_HAVE;
+        assert!(waited + TURN_EVERY > turn && copies == 1, "{waited:?}");
+        assert!(waited < turn + Duration::from_secs(10), "{waited:?}");
+    }
+
+    /// The person opens a profile while the data are copied.
+    #[tokio::test(start_paused = true)]
+    async fn a_browser_that_opens_at_the_last_moment_is_waited_for() {
+        let open = Duration::from_secs(3)..Duration::from_hours(9);
+        let opens = |now| open.contains(&now).then_some(NeededBy::Browsers);
+        let (waited, copies) = waited(opens).await;
+        assert!(waited > open.end && copies == 2, "{waited:?} {copies}");
+    }
 }

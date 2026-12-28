@@ -12,13 +12,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestCore, core_after, core_with_updates, test_core, ui_env};
+use common::{TestCore, come_in, core_after, core_with_updates, free_port, test_core, ui_env};
 use hp_core::{AfterQuit, NewVersion, UpdateSource, quit};
 use hp_domain::command::{Caller, CommandBus as _, OperationOutcome, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use hp_platform::process::Process;
 use minisign::KeyPair;
+use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -326,6 +327,28 @@ async fn a_version_that_waits_comes_when_the_person_quits() {
             browser.terminate().unwrap();
         }
     }
+}
+
+/// An agent goes from one profile to the next, and no browser is open in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_version_waits_for_an_agent_at_work() {
+    let author = Author::new().await;
+    let core = core_with_updates(author.source(), "uninstall.exe").await;
+    let door = json!({ "db": { "mcp.port": free_port().await, "mcp.enabled": true } });
+    ask(&core, "settings_general_set", door).await;
+    let new = json!({ "name": "Claude Code" });
+    let key = ask(&core, "agent_create", new).await["key"].take();
+    let agent = come_in(&core, key.as_str().unwrap()).await.unwrap();
+    author.publish("99.0.0", &package("installer"), &author.keys);
+    ask(&core, "update_check", json!({})).await;
+    let looks = CallToolRequestParams::new("profile_list");
+    agent.call_tool(looks).await.unwrap();
+    ask(&core, "update_install", json!({})).await;
+    assert_eq!(until(&core, "waiting").await["needed_by"], "agents");
+    // The person does not want to wait for it.
+    let shut = json!({ "db": { "mcp.enabled": false } });
+    ask(&core, "settings_general_set", shut).await;
+    brought(&core).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

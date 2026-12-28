@@ -126,7 +126,7 @@ impl Core {
         match self.needed_by().await {
             Some(NeededBy::Browsers) => Err(CoreError::ProfileRunning),
             Some(NeededBy::Work) => Err(CoreError::AtWork),
-            None => Ok(()),
+            Some(NeededBy::Agents) | None => Ok(()),
         }
     }
 
@@ -135,8 +135,11 @@ impl Core {
         if self.has_open_browser() {
             return Some(NeededBy::Browsers);
         }
-        let is_busy = self.inner.registry.is_busy().await;
-        is_busy.then_some(NeededBy::Work)
+        if self.inner.registry.is_busy().await {
+            return Some(NeededBy::Work);
+        }
+        let are_at_work = self.inner.agents.are_at_work();
+        are_at_work.then_some(NeededBy::Agents)
     }
 
     fn has_open_browser(&self) -> bool {

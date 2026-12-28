@@ -55,6 +55,8 @@ pub enum NeededBy {
     Browsers,
     /// Something long that the program does with the data.
     Work,
+    /// Those who go from one profile to the next.
+    Agents,
 }
 
 #[derive(

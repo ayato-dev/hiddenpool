@@ -474,7 +474,8 @@ impl UpdatesService {
             std::fs::create_dir_all(&folder)?;
             if kind == Some(Kind::Portable) {
                 unpack(&brought, &folder)?;
-                patiently(|| remove(&brought))?;
+                // Old downloads are tidied away, so what stays is no reason to give up.
+                let _ = patiently(|| remove(&brought));
                 return Ok(NewVersion::Files(folder));
             }
             let installer = folder.join(name);

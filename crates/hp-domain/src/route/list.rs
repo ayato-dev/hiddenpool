@@ -1,6 +1,7 @@
 //! Lists of proxies as people get them from providers: one a line, in several forms
 //! (03 §9.2, §9.3).
 
+use std::borrow::Cow;
 use std::num::NonZeroU16;
 
 use base64::Engine as _;
@@ -165,31 +166,59 @@ fn from_link(scheme: &str, rest: &str) -> Result<ListedProxy, LineProblem> {
         }
     };
     let (rest, name) = without_name(rest);
-    let rest = rest.split(['/', '?']).next().unwrap_or(rest);
-    let (user, address) = match rest.rsplit_once('@') {
-        Some((user, address)) => (user, address),
-        None => ("", rest),
+    // This is what v2rayN calls them, and it writes them like those of `Shadowsocks`.
+    let hidden = (scheme == "socks").then(|| hidden(main_of(rest))).flatten();
+    let mut listed = if let Some((user, address)) = hidden {
+        let (login, password) = user.split_once(':').unwrap_or((&user, ""));
+        proxy(&address, login, password, &protocol)?
+    } else {
+        let rest = rest.split(['/', '?']).next().unwrap_or(rest);
+        let (user, address) = rest.rsplit_once('@').unwrap_or(("", rest));
+        let (login, password) = user.split_once(':').unwrap_or((user, ""));
+        proxy(address, &decoded(login), &decoded(password), &protocol)?
     };
-    let (login, password) = user.split_once(':').unwrap_or((user, ""));
-    let mut listed = proxy(address, &decoded(login), &decoded(password), &protocol)?;
     listed.name = name;
     Ok(listed)
 }
 
 /// The forms without a scheme. The login and the password are taken as they are.
 fn plain(line: &str, kind: &Protocol) -> Result<Line, LineProblem> {
-    if let Some((user, address)) = line.rsplit_once('@') {
+    let Some((user, address)) = line.rsplit_once('@') else {
+        return between_colons(line, kind);
+    };
+    let (login, password) = user.split_once(':').unwrap_or((user, ""));
+    let login_first = proxy(address, login, password, kind);
+    // The login and the password of `host:port:login:password` may have an @ as well.
+    let address_first = || {
+        let (host, rest) = split_host(line).ok()?;
+        let (port, user) = rest.split_once(':')?;
         let (login, password) = user.split_once(':').unwrap_or((user, ""));
-        return proxy(address, login, password, kind).map(Line::Proxy);
-    }
-    // The brackets of an IPv6 address hide its colons.
+        let address = format!("{host}:{port}");
+        is_address(host).then(|| proxy(&address, login, password, kind).ok())?
+    };
+    Ok(match (address_first(), login_first) {
+        (Some(address_first), Ok(login_first)) => Line::Unclear {
+            address_first,
+            login_first,
+        },
+        (Some(sure), Err(_)) => Line::Proxy(sure),
+        (None, login_first) => Line::Proxy(login_first?),
+    })
+}
+
+/// The host and what comes after its colon. The brackets of an IPv6 address hide those in it.
+fn split_host(line: &str) -> Result<(&str, &str), LineProblem> {
     let host_end = if line.starts_with('[') {
         line.find(']').ok_or(LineProblem::Form)? + 1
     } else {
         line.find(':').ok_or(LineProblem::Form)?
     };
     let (host, rest) = line.split_at(host_end);
-    let rest = rest.strip_prefix(':').ok_or(LineProblem::Form)?;
+    Ok((host, rest.strip_prefix(':').ok_or(LineProblem::Form)?))
+}
+
+fn between_colons(line: &str, kind: &Protocol) -> Result<Line, LineProblem> {
+    let (host, rest) = split_host(line)?;
     let mut parts = rest.splitn(3, ':');
     let (Some(second), third, fourth) = (parts.next(), parts.next(), parts.next()) else {
         return Err(LineProblem::Form);
@@ -246,7 +275,7 @@ fn ends_with_port(address: &str) -> bool {
 
 /// An address or a name with a dot; `alice` could be a host as well, but hardly is.
 fn is_address(text: &str) -> bool {
-    text.contains('.') && text.parse::<Host>().is_ok()
+    text.contains(['.', '[']) && text.parse::<Host>().is_ok()
 }
 
 pub(super) fn proxy(
@@ -279,7 +308,15 @@ pub(super) fn address_of(host: &str, port: &str) -> Result<(Host, NonZeroU16), L
         .unwrap_or(host);
     let short = |text: &str| text.chars().take(60).collect();
     let bad_host = |_| LineProblem::Host { text: short(host) };
-    let bad_port = |_| LineProblem::Port { text: short(port) };
+    // What is no number at all may be a password.
+    let is_number = !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit());
+    let bad_port = |_| {
+        if is_number {
+            LineProblem::Port { text: short(port) }
+        } else {
+            LineProblem::Form
+        }
+    };
     Ok((
         host.parse().map_err(bad_host)?,
         port.parse().map_err(bad_port)?,
@@ -290,30 +327,40 @@ pub(super) fn address_of(host: &str, port: &str) -> Result<(Host, NonZeroU16), L
 /// password. The keys of 2022 may stand there as they are.
 fn shadowsocks(rest: &str) -> Result<ListedProxy, LineProblem> {
     let (rest, name) = without_name(rest);
-    let (main, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (_, query) = rest.split_once('?').unwrap_or((rest, ""));
     if query.split('&').any(|pair| pair.starts_with("plugin=")) {
         return Err(LineProblem::Plugin);
     }
-    let main = main.trim_end_matches('/');
-    let whole;
-    let (user, address) = if let Some((user, address)) = main.rsplit_once('@') {
-        let user = match from_base64(user) {
-            Some(user) if user.contains(':') => user,
-            _ => Zeroizing::new(decoded(user)),
-        };
-        (user, address)
-    } else {
-        whole = from_base64(main).ok_or(LineProblem::Form)?;
-        let (user, address) = whole.rsplit_once('@').ok_or(LineProblem::Form)?;
-        (Zeroizing::new(user.to_owned()), address)
+    let main = main_of(rest);
+    let (user, address) = match (hidden(main), main.rsplit_once('@')) {
+        (Some(found), _) => found,
+        (None, Some((user, address))) => (Zeroizing::new(decoded(user)), address.into()),
+        (None, None) => return Err(LineProblem::Form),
     };
     let (method, password) = user.split_once(':').ok_or(LineProblem::Form)?;
     let cipher = Cipher::from_name(method).ok_or_else(|| LineProblem::Cipher {
         name: method.chars().take(40).collect(),
     })?;
-    let mut listed = proxy(address, "", password, &Protocol::Shadowsocks { cipher })?;
+    let mut listed = proxy(&address, "", password, &Protocol::Shadowsocks { cipher })?;
     listed.name = name;
     Ok(listed)
+}
+
+/// What a link says before its parameters.
+fn main_of(rest: &str) -> &str {
+    let main = rest.split('?').next().unwrap_or(rest);
+    main.trim_end_matches('/')
+}
+
+/// The user and the address when the user, or both, stand in base64.
+fn hidden(main: &str) -> Option<(Zeroizing<String>, Cow<'_, str>)> {
+    if let Some((user, address)) = main.rsplit_once('@') {
+        let user = from_base64(user).filter(|user| user.contains(':'))?;
+        return Some((user, address.into()));
+    }
+    let whole = from_base64(main)?;
+    let (user, address) = whole.rsplit_once('@')?;
+    Some((Zeroizing::new(user.to_owned()), address.to_owned().into()))
 }
 
 /// A proxy as other programs read it. Without a password the login is left out as well.
@@ -483,6 +530,19 @@ mod tests {
                 "socks5://alice:p%40ss@[2001:db8::10]:1080",
                 "socks5 [2001:db8::10]:1080 [alice] [p@ss] -",
             ),
+            (
+                "203.0.113.10:8080:alice:p@ss",
+                "? 203.0.113.10:8080 [alice] [p@ss] -",
+            ),
+            (
+                "gate.example.com:7777:me@mail.example:s3cret",
+                "? gate.example.com:7777 [me@mail.example] [s3cret] -",
+            ),
+            (
+                "[2001:db8::10]:1080:alice:p@ss",
+                "? [2001:db8::10]:1080 [alice] [p@ss] -",
+            ),
+            ("alice:8080:x@1.2.3.4:80", "? 1.2.3.4:80 [alice] [8080:x] -"),
             // The password is a port, the login is not an address.
             ("1.2.3.4:80:alice:9000", "? 1.2.3.4:80 [alice] [9000] -"),
             ("alice:9000:1.2.3.4:80", "? 1.2.3.4:80 [alice] [9000] -"),
@@ -498,6 +558,11 @@ mod tests {
             "? 1.2.3.4:80 [5.6.7.8] [90] - OR ? 5.6.7.8:90 [1.2.3.4] [80] -"
         );
         assert!(told("alpha:80:beta:90").contains(" OR "));
+        assert_eq!(
+            told("gate.example.com:7777:me@mail.example:5555"),
+            "? gate.example.com:7777 [me@mail.example] [5555] - \
+             OR ? mail.example:5555 [gate.example.com] [7777:me] -"
+        );
     }
 
     #[test]
@@ -506,6 +571,8 @@ mod tests {
             ("hello", "Form"),
             ("1.2.3.4:70000", r#"Port { text: "70000" }"#),
             ("1.2.3.4:0", r#"Port { text: "0" }"#),
+            // It may be a password.
+            ("alice@example.com:s3cret", "Form"),
             ("not a host:80", r#"Host { text: "not a host" }"#),
             ("TUIC://id@h.example:443", r#"Scheme { scheme: "tuic" }"#),
             (
@@ -547,6 +614,39 @@ mod tests {
             told("ss://2022-blake3-aes-128-gcm:short@h.example:1"),
             "Proxy { reason: Key(16) }"
         );
+    }
+
+    #[test]
+    fn a_link_of_v2rayn_hides_the_user_of_a_socks_proxy() {
+        for (line, wanted) in [
+            // user:pa%73s?/>
+            (
+                "socks://dXNlcjpwYSU3M3M/Lz4@198.51.100.4:1080#A",
+                "[user] [pa%73s?/>] A",
+            ),
+            // Nobody and nothing.
+            ("socks://Og@198.51.100.4:1080", "[] [] -"),
+            // user:p@ss@198.51.100.4:1080
+            (
+                "socks://dXNlcjpwQHNzQDE5OC41MS4xMDAuNDoxMDgw#A",
+                "[user] [p@ss] A",
+            ),
+            (
+                "socks://alice:s3cret@198.51.100.4:1080",
+                "[alice] [s3cret] -",
+            ),
+            ("socks://alice@198.51.100.4:1080/", "[alice] [] -"),
+            ("socks://198.51.100.4:1080", "[] [] -"),
+        ] {
+            assert_eq!(
+                told(line),
+                format!("socks5 198.51.100.4:1080 {wanted}"),
+                "{line}"
+            );
+        }
+        // Nobody else hides it, and a login may look so.
+        let open = "socks5 198.51.100.4:1080 [dXNlcjpwYXNz] [] -";
+        assert_eq!(told("socks5://dXNlcjpwYXNz@198.51.100.4:1080"), open);
     }
 
     fn listed(line: &str) -> Option<ListedProxy> {

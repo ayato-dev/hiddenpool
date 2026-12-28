@@ -19,11 +19,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hp_domain::Secret;
 use hp_domain::route::tor::{Bridges, Tor};
-use hp_domain::route::{Line, Listed, Protocol, Way, parse_line, xray::ServerKeys};
+use hp_domain::route::{
+    Exit, Line, Listed, NetProblem, Protocol, Way, parse_line, xray::ServerKeys,
+};
+use hp_net::Route;
 use hp_net::System;
 use hp_net::check::{Depth, Probes, check};
 use hp_net::world::{Outside, SITE, Spy, browse, entrance, talk};
-use hp_net::{Route, Target};
 use hp_platform::net::listen_on_loopback;
 use hp_platform::process::{Child, SpawnSpec, environment_without, spawn_with_input};
 use serde_json::{Value, json};
@@ -248,7 +250,7 @@ async fn a_site_opens_through_every_kind_of_server() {
     assert!(all.iter().all(|is_fine| *is_fine));
 }
 
-/// What a person is told when the key is not the right one, or nobody is there.
+/// A server says nothing to a stranger, so for a person a wrong key is the same as nobody there.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs Xray"]
 async fn a_server_that_does_not_let_in_is_told_about() {
@@ -264,12 +266,9 @@ async fn a_server_that_does_not_let_in_is_told_about() {
     ] {
         let route = route(&link).await;
         let report = check(&route, &Outside::probes(), Depth::LAUNCH, 1).await;
-        println!("{:?} {:?}", report.exit, report.problem);
-        let direct = Target {
-            host: SITE.parse().unwrap(),
-            port: 80,
-        };
-        println!("{:?}", route.connect(&direct).await.map(|_| ()));
+        assert_eq!(report.exit, Exit::Unknown { answers: 0 }, "{link}");
+        let problem = report.problem.map(|problem| problem.problem);
+        assert_eq!(problem, Some(NetProblem::ServerSilent), "{link}");
     }
 }
 

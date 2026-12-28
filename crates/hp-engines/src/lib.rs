@@ -22,7 +22,7 @@ pub use launch::{Hands, Launch, Network, refusal};
 pub use left_behind::stays_behind;
 pub use made_again::is_made_again;
 pub use ours::{is_download, is_geo_file};
-pub use packages::{ENGINES, Packages, PackagesError};
+pub use packages::{ENGINES, Packages, PackagesError, is_installation};
 pub use page::{Loaded, Page, load};
 pub use tabs::{bring_tabs_back, keep_tabs};
 pub use way_out::{Line, NoLine, Opening, WayOut};

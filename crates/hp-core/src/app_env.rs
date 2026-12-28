@@ -156,7 +156,8 @@ fn without_user_name(path: &Path) -> String {
 }
 
 /// `20261213T101530Z-42.txt`: anything else is of the person.
-fn is_report(name: &str) -> bool {
+#[must_use]
+pub fn is_crash_report(name: &str) -> bool {
     let name = name.strip_suffix(".txt");
     let parts = name.and_then(|name| name.split_once("Z-"));
     parts.is_some_and(|(time, pid)| time.len() == 15 && pid.parse::<u32>().is_ok())
@@ -170,7 +171,7 @@ pub fn crash_reports(dir: &Path) -> Vec<PathBuf> {
     };
     let mut reports: Vec<_> = entries
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_name().to_str().is_some_and(is_report))
+        .filter(|entry| entry.file_name().to_str().is_some_and(is_crash_report))
         .map(|entry| entry.path())
         .collect();
     reports.sort();

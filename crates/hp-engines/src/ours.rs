@@ -28,11 +28,10 @@ pub fn is_download(name: &str) -> bool {
     name.ends_with(PART) && (is_of(name, &engines) || is_of(name, &BASES))
 }
 
-/// A file with places, whole or not.
+/// A file with places, whole or not. A crash on a Mac may leave a copy of one with a longer name.
 #[must_use]
 pub fn is_geo_file(name: &str) -> bool {
-    let endings = [".mmdb", ".mmdb.new"];
-    is_of(name, &BASES) && endings.iter().any(|ending| name.ends_with(ending))
+    is_of(name, &BASES) && name.contains(".mmdb")
 }
 
 /// A folder of an installation or a removal, finished or not.
@@ -60,10 +59,13 @@ mod tests {
         ] {
             assert!(!is_download(name), "{name}");
         }
-        assert!(
-            is_geo_file("dbip-city-lite-2026-11.mmdb")
-                && is_geo_file("dbip-asn-lite-2026-11.mmdb.new")
-        );
+        for name in [
+            "dbip-city-lite-2026-11.mmdb",
+            "dbip-asn-lite-2026-11.mmdb.new",
+            "dbip-asn-lite-2026-11.mmdb.0a1b",
+        ] {
+            assert!(is_geo_file(name), "{name}");
+        }
         assert!(!is_geo_file("GeoLite2-City.mmdb") && !is_geo_file("dbip-city-lite-2026-11.csv"));
         assert!(is_beside(".trash-1.0-a") && !is_beside(".git"));
     }

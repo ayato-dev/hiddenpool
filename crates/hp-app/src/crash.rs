@@ -53,6 +53,11 @@ pub fn take_news(dir: &Path) -> bool {
     true
 }
 
+/// Whether the program calls something so among its reports.
+pub fn is_ours(name: &str) -> bool {
+    name == ANNOUNCED || hp_core::is_crash_report(name)
+}
+
 /// Keeps the newest `keep` reports.
 pub fn prune(dir: &Path, keep: usize) {
     delete_first(crash_reports(dir), keep);

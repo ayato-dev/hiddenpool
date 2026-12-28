@@ -29,6 +29,7 @@ use crate::index::{EngineIndex, IndexEntry, IndexFile};
 use crate::ours::{PART, STAGING, TRASH, is_download};
 use crate::way_out::{Line, NoLine, WayOut};
 use receipt::Receipt;
+pub use receipt::is_installation;
 use unpack::{Contents, Unpacked};
 
 /// The folder of the browsers. With such an ending a Mac does not offer the programs inside when

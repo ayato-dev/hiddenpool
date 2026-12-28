@@ -15,9 +15,9 @@ use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::process::{Identity, running_from};
 
 use crate::args::Args;
-use crate::logging;
 use crate::output::{err, out};
 use crate::paths::{instance_of, is_usual_root, resolve_existing_root};
+use crate::{crash, logging};
 
 /// Somebody works with the program, so its files must stay.
 const RUNS: u8 = 3;
@@ -126,13 +126,19 @@ const TOOLS: &str = "tools";
 const BACKUPS: &str = "backups";
 /// The copies of one kind.
 const COPIES: &str = "copies";
+/// The versions of one browser or program.
+const VERSIONS: &str = "versions";
+const LOGS: &str = "logs";
+/// These are among the logs.
+const REPORTS: &str = "crash";
+const OF_WORKERS: &str = "workers";
 /// These lie nowhere else but with the settings.
 const BESIDE_SETTINGS: [&str; 8] = [
     BACKUPS,
     "downloads",
     "extensions",
     "geo",
-    "logs",
+    LOGS,
     "run",
     "tor",
     "updates",
@@ -141,8 +147,17 @@ const ROOT: &str = "";
 
 fn holders(data: &Path) -> Vec<Holder> {
     let roots = DataRoots::new(data.to_path_buf(), AppMode::CustomDir);
-    let mut holders = vec![(roots.profiles, PROFILES)];
-    holders.extend([hp_core::ENGINES, TOOLS].map(|name| (roots.components.join(name), name)));
+    let mut holders = vec![
+        (roots.crash_reports(), REPORTS),
+        (roots.worker_logs(), OF_WORKERS),
+        (roots.profiles, PROFILES),
+    ];
+    for name in [hp_core::ENGINES, TOOLS] {
+        let folder = roots.components.join(name);
+        let engines = EngineId::ALL.iter().map(EngineId::as_str);
+        holders.extend(engines.map(|engine| (folder.join(engine), VERSIONS)));
+        holders.push((folder, name));
+    }
     let backups = roots.data.join(BACKUPS);
     holders.extend(CopyKind::ALL.map(|kind| (backups.join(kind.as_str()), COPIES)));
     holders.extend(BESIDE_SETTINGS.map(|name| (roots.data.join(name), name)));
@@ -150,18 +165,24 @@ fn holders(data: &Path) -> Vec<Holder> {
     holders
 }
 
-/// Whether the program calls something so. A person may have a folder of backups or downloads too.
-fn is_ours(holder: &str, name: &str) -> bool {
+/// Whether something in the folder of a holder is of the program. A person may have a folder of
+/// backups or downloads too.
+fn is_ours(holder: &str, place: &Path) -> bool {
+    let Some(name) = place.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
     let is_id = |name: &str| name.parse::<ProfileId>().is_ok();
     match holder {
         PROFILES => name == ".purge" || is_id(name.split('.').next().unwrap_or_default()),
-        hp_core::ENGINES | TOOLS => EngineId::ALL.iter().any(|engine| engine.as_str() == name),
+        VERSIONS => hp_core::is_installation(place),
         BACKUPS => name == "restore.json",
         COPIES => hp_store::is_copy(name),
         "downloads" => hp_core::is_download(name),
         "extensions" | "tor" => is_id(name),
         "geo" => hp_core::is_geo_file(name),
-        "logs" => logging::is_ours(name) || ["crash", "workers"].contains(&name),
+        LOGS => logging::is_ours(name),
+        REPORTS => crash::is_ours(name),
+        OF_WORKERS => logging::is_of_worker(name),
         "run" => name.starts_with("state.json"),
         "updates" => hp_core::is_version(name),
         ROOT => {
@@ -186,13 +207,8 @@ pub fn told(left: &[PathBuf]) -> String {
 
 fn ours((folder, holder): &Holder) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    entries
-        .filter(|entry| {
-            let name = entry.file_name();
-            name.to_str().is_some_and(|name| is_ours(holder, name))
-        })
-        .map(|entry| entry.path())
-        .collect()
+    let places = entries.map(|entry| entry.path());
+    places.filter(|place| is_ours(holder, place)).collect()
 }
 
 #[cfg(test)]
@@ -207,9 +223,11 @@ mod tests {
             "profiles/.purge/x".to_owned(),
             format!("profiles/{id}/Default"),
             format!("profiles/{id}.sealed/1.hpa"),
-            format!("{engines}/aliasmode/159"),
-            "tools/tor/15".to_owned(),
-            "logs/crash/x".to_owned(),
+            format!("{engines}/aliasmode/159/install.json"),
+            "tools/tor/.staging-15-a/tor.exe".to_owned(),
+            "logs/crash/20261227T120000Z-7.txt".to_owned(),
+            "logs/crash/announced".to_owned(),
+            format!("logs/workers/{id}.2026-12-27.log"),
             "logs/app.2026-12-27.log".to_owned(),
             "backups/daily/hiddenpool-20261227-120000-s14.db".to_owned(),
             "backups/restore.json".to_owned(),
@@ -226,7 +244,10 @@ mod tests {
             "downloads/film.mkv.part",
             "geo/GeoLite2-City.mmdb",
             "logs/app.log",
+            "logs/crash/dump.txt",
+            "logs/workers/nginx.log",
             "tools/drill",
+            "tools/tor/15/firefox.exe",
             "updates/2024/drivers",
         ];
         for name in own.iter().map(String::as_str).chain(others) {

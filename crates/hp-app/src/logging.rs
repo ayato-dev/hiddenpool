@@ -5,6 +5,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use hp_domain::RouteId;
 use hp_domain::settings::LogLevel;
 use tracing::Subscriber;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -97,13 +98,13 @@ fn build(
     journal: &Journal<'_>,
     filter: EnvFilter,
 ) -> anyhow::Result<(impl Subscriber + Send + Sync, WorkerGuard, FilterHandle)> {
-    // The library would take whatever only begins and ends like a log of ours.
-    delete_first(journal.files(), journal.kept_files - 1);
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(journal.name)
         .filename_suffix(FILE_SUFFIX)
         .build(journal.folder)?;
+    // The library would take whatever only begins and ends like a log of ours.
+    delete_first(journal.files(), journal.kept_files);
     let (writer, worker) = tracing_appender::non_blocking(appender);
     let file = fmt::layer().with_writer(writer).with_ansi(false);
     // Debug builds also write to the console.
@@ -131,8 +132,14 @@ pub fn is_ours(name: &str) -> bool {
     is_log(APPLICATION, name)
 }
 
+/// Whether a network process calls its logs so.
+pub fn is_of_worker(name: &str) -> bool {
+    let route = name.split('.').next().unwrap_or_default();
+    route.parse::<RouteId>().is_ok() && is_log(route, name)
+}
+
 /// Deletes all of the `files` but the last ones. What cannot go now goes at the next start.
-pub(crate) fn delete_first(mut files: Vec<PathBuf>, kept: usize) {
+pub fn delete_first(mut files: Vec<PathBuf>, kept: usize) {
     files.truncate(files.len().saturating_sub(kept));
     for old in files {
         let _ = std::fs::remove_file(old);
@@ -239,6 +246,8 @@ mod tests {
         assert_eq!(ours.len(), 7, "{ours:?}");
         assert!(!ours.contains(&"app.2026-12-13.log".to_owned()), "{ours:?}");
         assert!(others.iter().all(|name| left.contains(name)), "{left:?}");
+        let of_worker = format!("{}.2026-12-10.log", RouteId::new());
+        assert!(is_of_worker(&of_worker) && !is_of_worker("nginx.2026-12-10.log"));
     }
 
     #[test]

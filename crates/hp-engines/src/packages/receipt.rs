@@ -107,6 +107,12 @@ pub fn leftovers(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Whether an installation has made the folder, finished or not, and not the person.
+#[must_use]
+pub fn is_installation(folder: &Path) -> bool {
+    is_temporary(folder) || folder.join(NAME).is_file()
+}
+
 fn is_temporary(folder: &Path) -> bool {
     let name = folder.file_name().and_then(OsStr::to_str);
     name.is_some_and(is_beside)

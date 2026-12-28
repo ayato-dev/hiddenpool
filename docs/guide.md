@@ -102,7 +102,7 @@ Open the profile and click the **Fingerprint** row. There you can:
 
 Don't change the fingerprint of a profile that is already signed in somewhere. To the site it looks like a new device.
 
-New Windows, Mac and Linux profiles get the resolution and the scale of your monitor if such a device can have them. When the resolution of a profile is smaller than your monitor, don't maximize its window: sites would see that the window is larger than the screen.
+New Windows, Mac and Linux profiles get the resolution and the scale of your monitor if such a device can have them. If the resolution of a profile is smaller than your monitor, or the profile is a Mac on a Windows computer, don't maximize its window: sites would see that it doesn't fit the screen.
 
 ### Custom configurations and presets
 

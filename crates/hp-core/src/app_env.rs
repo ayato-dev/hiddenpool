@@ -9,7 +9,7 @@ use hp_domain::command::app::AutostartView;
 use hp_domain::command::settings::GeneralSettingsView;
 use hp_domain::command::system::{FolderKind, FolderUsage};
 use hp_platform::PlatformError;
-use hp_platform::paths::{AppMode, DataRoots};
+use hp_platform::paths::{AppMode, DataRoots, data_dir_arguments};
 
 /// The name of our entry among the programs that start with the system.
 const AUTOSTART_NAME: &str = "HiddenPool";
@@ -60,7 +60,7 @@ impl AppEnv {
         }
         let mut command = vec![self.exe.display().to_string(), "--background".to_owned()];
         if let Some(folder) = mode.chosen_folder(data) {
-            command.extend(["--data-dir".to_owned(), folder.display().to_string()]);
+            command.extend(data_dir_arguments(folder.display().to_string()));
         }
         Some(command)
     }

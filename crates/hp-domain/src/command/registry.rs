@@ -288,13 +288,6 @@ fn schema_of<T: JsonSchema>() -> Value {
     settings.into_generator().into_root_schema_for::<T>().into()
 }
 
-fn unknown_command(name: &str) -> CommandError {
-    CommandError::new(
-        ErrorCode::ValidationError,
-        [("field", "command"), ("value", name)],
-    )
-}
-
 fn bad_params(name: &str, detail: &str) -> CommandError {
     CommandError::new(
         ErrorCode::ValidationError,
@@ -321,7 +314,7 @@ impl Command {
     pub fn from_json(name: &str, params: Value, caller: &Caller) -> Result<Self, CommandError> {
         let command_name = CommandName::parse(name)
             .filter(|name| !name.is_hidden_from(caller))
-            .ok_or_else(|| unknown_command(name))?;
+            .ok_or_else(|| CommandError::unknown_command(name))?;
         let params = if params.is_null() {
             Value::Object(serde_json::Map::new())
         } else {

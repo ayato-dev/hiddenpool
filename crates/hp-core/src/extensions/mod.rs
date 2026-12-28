@@ -18,6 +18,7 @@ use hp_domain::extension::{
     Description, ExtensionCard, ExtensionSet, Family, Origin, PackageProblem, Waiting,
     compare_versions,
 };
+use hp_domain::identity::{Os, OsFamily, user_agent};
 use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::subscription::FetchProblem;
 use hp_domain::{Clock, ExtensionId, ExtensionSetId};
@@ -418,12 +419,11 @@ impl ExtensionsService {
 
     /// The stores are to see a browser, not a program for many profiles.
     fn agent(&self) -> String {
-        let version = self.chromium();
-        let major = version.split('.').next().unwrap_or("159");
-        format!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
-             Chrome/{major}.0.0.0 Safari/537.36"
-        )
+        let windows = Os {
+            family: OsFamily::Windows,
+            version: String::new(),
+        };
+        user_agent(None, &windows, &EngineId::ALIASMODE, &self.chromium())
     }
 
     async fn package(

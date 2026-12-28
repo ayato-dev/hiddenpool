@@ -109,13 +109,6 @@ fn unknown_operation(op_id: OperationId) -> CommandError {
     )
 }
 
-fn unknown_command(name: &str) -> CommandError {
-    CommandError::new(
-        ErrorCode::ValidationError,
-        [("field", "command"), ("value", name)],
-    )
-}
-
 /// Checks that depend only on the command and who calls it (01 §4.3, steps 3 and 4).
 fn gate(
     meta: CommandMeta,
@@ -124,7 +117,7 @@ fn gate(
     confirmed: bool,
 ) -> Result<(), CommandError> {
     if meta.ui_only && *caller != Caller::Ui {
-        return Err(unknown_command(name.as_str()));
+        return Err(CommandError::unknown_command(name.as_str()));
     }
     let may_proceed = match caller {
         // The interface confirms before it calls; the core does not ask twice.

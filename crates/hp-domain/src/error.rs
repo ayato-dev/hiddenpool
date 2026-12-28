@@ -118,6 +118,13 @@ impl CommandError {
             retryable: code.is_retryable(),
         }
     }
+
+    /// Nobody has it, or it is not for whoever has asked.
+    #[must_use]
+    pub fn unknown_command(name: &str) -> Self {
+        let args = [("field", "command"), ("value", name)];
+        Self::new(ErrorCode::ValidationError, args)
+    }
 }
 
 /// Implemented by each crate's error type so the core can pick the user-facing code.

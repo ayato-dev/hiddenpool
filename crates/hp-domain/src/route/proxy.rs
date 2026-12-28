@@ -137,6 +137,21 @@ pub enum ProxyProblem {
     Key(usize),
 }
 
+impl ProxyProblem {
+    /// The key of the words for it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Login => "proxy_login",
+            Self::LoginNotUsed => "proxy_login_not_used",
+            Self::Password => "proxy_password",
+            Self::PasswordNotUsed => "proxy_password_not_used",
+            Self::PasswordMissing => "proxy_password_missing",
+            Self::Key(_) => "proxy_key",
+        }
+    }
+}
+
 impl Proxy {
     /// Whether it is a program of this computer or of the home network. Such a one is switched on
     /// and off by hand.

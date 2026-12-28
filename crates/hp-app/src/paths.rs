@@ -28,7 +28,8 @@ pub fn folder_for_others(args: &Args) -> anyhow::Result<Option<PathBuf>> {
 /// What to start the program with so that it works with the same data.
 pub fn data_arguments(args: &Args) -> anyhow::Result<Vec<OsString>> {
     let folder = folder_for_others(args)?.into_iter();
-    let arguments = folder.flat_map(|folder| ["--data-dir".into(), folder.into_os_string()]);
+    let folder = folder.map(PathBuf::into_os_string);
+    let arguments = folder.flat_map(hp_platform::paths::data_dir_arguments);
     Ok(arguments.collect())
 }
 

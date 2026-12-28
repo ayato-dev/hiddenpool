@@ -2,6 +2,7 @@
 
 use gpui_kit::{AnyElement, App, IntoElement as _, Pixels, SharedString};
 use hp_domain::command::agents::AgentListOutput;
+use hp_platform::paths::data_dir_arguments;
 use hp_ui::components::tile::Tile;
 use hp_ui::{Logo, LogoPicture};
 
@@ -38,7 +39,7 @@ pub fn picture(program: Program, size: Pixels) -> AnyElement {
 pub fn way(door: &AgentListOutput, key: &str) -> Way {
     let mut args = vec!["mcp".to_owned()];
     if let Some(folder) = &door.data_dir {
-        args.extend(["--data-dir".to_owned(), folder.clone()]);
+        args.extend(data_dir_arguments(folder.clone()));
     }
     Way {
         address: format!("http://127.0.0.1:{}/mcp", door.port),

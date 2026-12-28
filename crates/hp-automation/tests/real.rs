@@ -311,6 +311,12 @@ async fn works_like_a_person(driver: &Driver) {
     tab.drag(&place(0), &place(1)).await.unwrap();
     let volume = tab.evaluate("+document.querySelector('#slider').value", PATIENCE);
     assert!(volume.await.unwrap().as_f64().unwrap() > 90.);
+    let log_now = log(&tab).await;
+    let pressures = log_now.lines().filter(|line| line.starts_with("pressure"));
+    assert_eq!(
+        pressures.collect::<Vec<_>>(),
+        ["pressure 0 0", "pressure 1 0.5"]
+    );
     for frame in ["A frame", "A stranger"] {
         let snapshot = tab.snapshot(false, 400).await.unwrap().elements;
         let inside = snapshot.split(&format!("frame {frame:?}")).nth(1);

@@ -372,6 +372,8 @@ impl Page {
             "y": mouse.at.y,
             "button": mouse.button.map_or("none", name),
             "buttons": mouse.held,
+            // Of a mouse that does not know how hard it is pressed.
+            "force": if mouse.held == 0 { 0. } else { 0.5 },
             "clickCount": mouse.clicks,
             "modifiers": mouse.modifiers.bits([1, 2, 4, 8]),
         });

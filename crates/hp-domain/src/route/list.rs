@@ -144,7 +144,7 @@ pub fn parse_list<'a>(
 pub fn parse_line(line: &str, kind: &Protocol) -> Line {
     let line = line.trim();
     let parsed = match line.split_once("://") {
-        Some((scheme, rest)) => {
+        Some((scheme, rest)) if is_scheme(scheme) => {
             let scheme = scheme.to_ascii_lowercase();
             if scheme == "vpn" {
                 return config::amnezia(rest).map_or_else(Line::Bad, Line::Other);
@@ -154,9 +154,15 @@ pub fn parse_line(line: &str, kind: &Protocol) -> Line {
                 None => from_link(&scheme, rest).map(Line::Proxy),
             }
         }
-        None => plain(line, kind),
+        _ => plain(line, kind),
     };
     parsed.unwrap_or_else(Line::Bad)
+}
+
+/// Whether a link can begin so. In a page of the web and in a password anything may stand there.
+fn is_scheme(text: &str) -> bool {
+    let is_part = |byte: u8| byte.is_ascii_alphanumeric() || b"+-.".contains(&byte);
+    text.starts_with(|first: char| first.is_ascii_alphabetic()) && text.bytes().all(is_part)
 }
 
 fn from_link(scheme: &str, rest: &str) -> Result<ListedProxy, LineProblem> {
@@ -557,6 +563,7 @@ mod tests {
                 "? [2001:db8::10]:1080 [alice] [p@ss] -",
             ),
             ("alice:8080:x@1.2.3.4:80", "? 1.2.3.4:80 [alice] [8080:x] -"),
+            ("1.2.3.4:80:alice:p://x", "? 1.2.3.4:80 [alice] [p://x] -"),
             // The password is a port, the login is not an address.
             ("1.2.3.4:80:alice:9000", "? 1.2.3.4:80 [alice] [9000] -"),
             ("alice:9000:1.2.3.4:80", "? 1.2.3.4:80 [alice] [9000] -"),

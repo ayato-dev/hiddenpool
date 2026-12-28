@@ -234,7 +234,7 @@ mod tests {
     fn an_answer_without_servers_is_told_about() {
         for body in [
             "",
-            "<html><body>403</body></html>",
+            "<html>\n<link href=\"https://h.example/a.css\">\n<a href=\"tg://a\">b</a></html>",
             "trojan://a@0.0.0.0:1#expired",
         ] {
             assert_eq!(

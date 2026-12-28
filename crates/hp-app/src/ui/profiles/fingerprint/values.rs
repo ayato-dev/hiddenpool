@@ -185,14 +185,13 @@ impl Values<'_> {
                 other.chosen(matches!(own, Geolocation::At(_))),
             ]
         });
-        let name = text("geolocation", cx);
         let button = MenuButton::new(
             "fingerprint-geolocation",
-            name.clone(),
+            shown.clone(),
             chosen(shown, None),
             entries,
         );
-        FormRow::new(name, button)
+        FormRow::new(text("geolocation", cx), button)
     }
 
     /// By what sites could find that two profiles are one person.

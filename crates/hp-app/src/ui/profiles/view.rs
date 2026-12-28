@@ -16,7 +16,7 @@ use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_ui::components::form;
 use hp_ui::components::list_row::{ListRow, RowField};
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
-use hp_ui::components::{DOT, dot};
+use hp_ui::components::{DOT, dot, named};
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::rows::Rows;
@@ -295,35 +295,41 @@ impl Column {
         }
     }
 
+    /// What stands there and how a screen reader says it.
     fn content(
         self,
         card: &ProfileCard,
         dense: bool,
         lists: &Lists,
         cx: &App,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, SharedString)> {
         let label = |name: String, color| {
-            div()
+            let told = named(&i18n::text(self.title(), cx), &name);
+            let label = div()
                 .flex()
                 .min_w_0()
                 .items_center()
                 .gap(DOT_SPACE)
                 .child(dot(label_color(color, cx)))
-                .child(div().truncate().child(name))
-                .into_any_element()
+                .child(div().truncate().child(name));
+            (label.into_any_element(), told)
         };
-        let text = |text: SharedString| div().truncate().child(text).into_any_element();
+        let text = |text: SharedString| {
+            let shown = div().truncate().child(text.clone());
+            (shown.into_any_element(), text)
+        };
         match self {
-            Self::Browser => {
-                (!card.is_locked()).then(|| browser_of(card, dense, cx).into_any_element())
-            }
+            Self::Browser => (!card.is_locked()).then(|| {
+                let device = device::name(card.device, cx);
+                let told = format!("{}, {device}", engine_name(&card.engine));
+                (browser_of(card, dense, cx).into_any_element(), told.into())
+            }),
             Self::Proxy => (!card.is_locked()).then(|| {
                 let (picture, name, _) = way_of(card, lists, cx);
-                let name = div().flex_1().min_w_0().truncate().child(name);
                 let way = div().flex().items_center().gap(px(8.));
-                way.child(form::sign(picture))
-                    .child(name)
-                    .into_any_element()
+                let words = div().flex_1().min_w_0().truncate().child(name.clone());
+                let way = way.child(form::sign(picture)).child(words);
+                (way.into_any_element(), name)
             }),
             Self::Group => {
                 let group = card.group_id.and_then(|id| lists.group(id));
@@ -422,8 +428,8 @@ impl Columns {
             if let (Column::Proxy, Some(screen), false) = (column, screen, card.is_locked()) {
                 return row.field(*width, proxy_field(card, lists, screen.clone(), cx));
             }
-            let content = column.content(card, self.dense, lists, cx);
-            row.value(*width, div().children(content))
+            let (shown, told) = column.content(card, self.dense, lists, cx).unzip();
+            row.value(*width, div().children(shown), told.unwrap_or_default())
         })
     }
 }

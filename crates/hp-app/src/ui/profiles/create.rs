@@ -701,8 +701,8 @@ impl Create {
                 MenuEntry::item(take, drop).icon(Icon::LockOpen).danger(),
             ]
         });
-        let shown = chosen(i18n::text("password.has", cx), None);
-        let field = MenuButton::new("new-password", name.clone(), shown, entries);
+        let has = i18n::text("password.has", cx);
+        let field = MenuButton::new("new-password", has.clone(), chosen(has, None), entries);
         FormRow::new(name, field).problem(self.problem_of(Field::Password))
     }
 

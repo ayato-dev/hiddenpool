@@ -249,6 +249,58 @@ fn the_row_under_the_keyboard_is_told_to_a_screen_reader(cx: &mut TestAppContext
     assert_eq!(told.under_the_arrows().unwrap()["role"], "MenuItem");
 }
 
+/// Whoever does not see a row hears no more of it than its name while going through the list.
+#[gpui_kit::test]
+fn a_row_tells_a_screen_reader_all_that_is_in_it(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1).remove(0).id;
+    page.ask(ProfileUpdate {
+        profile_id: id,
+        patch: ProfilePatch {
+            pinned: Some(true),
+            ..ProfilePatch::default()
+        },
+    });
+    let row = |page: &mut Page| {
+        page.press("home");
+        let told = page.told();
+        let label = &told.under_the_arrows().unwrap()["label"];
+        label.as_str().unwrap().to_owned()
+    };
+    let closed = "Shop, Закреплён, Не открывался, Chrome, Реальный, Без прокси";
+    assert_eq!(row(&mut page), closed);
+    page.hear(vec![session(id, SessionState::Running { since: 0 })]);
+    assert!(row(&mut page).starts_with("Shop, Открыт, Закреплён, "));
+    page.window.update(|_, cx| {
+        let store = Ui::global(cx).profiles.clone();
+        store.update(cx, |store, cx| {
+            store.pretend_failed(LaunchProblem::NoMemory, cx);
+        });
+    });
+    let reason = page
+        .window
+        .update(|_, cx| opening::explain(&LaunchProblem::NoMemory, cx));
+    let failed = format!("Shop, Закреплён, {reason}, ");
+    assert!(row(&mut page).starts_with(&failed), "{}", row(&mut page));
+}
+
+/// A button in a line of a window is called by the name of the line and by what it shows.
+#[gpui_kit::test]
+fn a_value_is_told_with_its_name(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press("enter");
+    let all = page.told().all();
+    for called in [
+        "Прокси: Без прокси",
+        "Отпечаток: Реальный",
+        "Группа: Без группы",
+    ] {
+        assert!(all.iter().any(|words| words == called), "{called}: {all:?}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_question_is_told_to_a_screen_reader_before_its_buttons(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);

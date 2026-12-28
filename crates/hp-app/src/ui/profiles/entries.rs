@@ -100,7 +100,7 @@ fn grouped(
 ) -> MenuButton {
     let group = current.and_then(|id| lists(cx).group(id));
     let label = group.map(|group| (group.name.to_string().into(), group.color));
-    label_field(id, label, [none, "profiles.group_is"], entries, cx)
+    label_field(id, label, none, entries, cx)
 }
 
 /// The same with the stage.
@@ -114,22 +114,21 @@ pub fn stage_field(
     let label = stage.map(|stage| (stage.name.to_string().into(), stage.color));
     let entries = choices("stages.none", Lists::stage_labels, is(current), choose);
     let entries = and_edit(entries, List::Stages);
-    label_field(id, label, ["stages.none", "profiles.stage_is"], entries, cx)
+    label_field(id, label, "stages.none", entries, cx)
 }
 
-/// `none` is what is shown without a label, and `is` what a screen reader says of it.
+/// `none` is what is shown without a label.
 fn label_field(
     id: &'static str,
     label: Option<(SharedString, LabelColor)>,
-    [none, is]: [&str; 2],
+    none: &str,
     entries: Entries,
     cx: &App,
 ) -> MenuButton {
     let (name, color) = label.unzip();
     let name = name.unwrap_or_else(|| i18n::text(none, cx));
     let color = color.map(|color| label_color(color, cx));
-    let told = i18n::text_with(is, "name", &name, cx);
-    MenuButton::new(id, told, chosen(name, color), entries)
+    MenuButton::new(id, name.clone(), chosen(name, color), entries)
 }
 
 /// The tags in use. Those that all of the profiles have are marked; choosing one gives it to

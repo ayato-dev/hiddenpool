@@ -59,6 +59,15 @@ pub fn spoken(words: impl Into<SharedString>) -> Text {
     Text::new(words.clone().into(), words)
 }
 
+/// What a screen reader calls something that has a value: `Proxy: Tokyo`.
+pub fn named(name: &str, value: &str) -> SharedString {
+    if value.is_empty() {
+        name.to_owned().into()
+    } else {
+        format!("{name}: {value}").into()
+    }
+}
+
 /// A few sentences in a window or in a question.
 pub fn words(text: impl Into<SharedString>, cx: &App) -> Div {
     div()

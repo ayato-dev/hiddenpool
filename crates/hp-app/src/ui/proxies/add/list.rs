@@ -301,8 +301,7 @@ impl List {
                 });
             },
         );
-        let title = i18n::text_with("proxies.kind_is", "name", &name, cx);
-        MenuButton::new("new-proxy-kind", title, chosen(name, None), entries)
+        MenuButton::new("new-proxy-kind", name.clone(), chosen(name, None), entries)
     }
 
     /// `1.1.1.1:80:2.2.2.2:90` may be read in two ways, and only the person knows in which.

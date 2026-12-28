@@ -328,7 +328,8 @@ impl ExtensionsScreen {
         .detail(detail)
         .trouble(words::trouble(card, cx))
         .when_some(logo, |row, logo| {
-            row.mark(LogoPicture::new(logo, metrics::ICON_SMALL))
+            let browser = words::browser(card.description.family);
+            row.mark(LogoPicture::new(logo, metrics::ICON_SMALL), browser)
         })
         .when_some(used, |row, width| row.told(width, self.used(id, cx)))
         .end(

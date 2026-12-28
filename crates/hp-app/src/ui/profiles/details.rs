@@ -368,8 +368,8 @@ impl Details {
                 entry("password.take.title", Icon::LockOpen, password::Work::Take).danger(),
             ]
         };
-        let shown = chosen(has, None);
-        let field = MenuButton::new("profile-password", name.clone(), shown, Rc::new(entries));
+        let shown = chosen(has.clone(), None);
+        let field = MenuButton::new("profile-password", has, shown, Rc::new(entries));
         Some(FormRow::new(name, field))
     }
 

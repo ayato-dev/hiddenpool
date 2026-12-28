@@ -79,7 +79,6 @@ impl Parts<'_> {
         if is_fixed || offers.iter().all(|(_, is_chosen, _)| *is_chosen) {
             return self.told(name, value);
         }
-        let name = text(name, self.cx);
         let save = Rc::clone(&self.save);
         let entries: Entries = Rc::new(move |_| {
             let entry = |(label, is_chosen, edit): &Offered| {
@@ -91,8 +90,8 @@ impl Parts<'_> {
             };
             offers.iter().map(entry).collect()
         });
-        let button = MenuButton::new(id, name.clone(), chosen(value, None), entries);
-        FormRow::new(name, button)
+        let button = MenuButton::new(id, value.clone(), chosen(value, None), entries);
+        FormRow::new(text(name, self.cx), button)
     }
 
     /// A row that opens a list with a search.

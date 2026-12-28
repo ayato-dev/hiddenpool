@@ -144,11 +144,19 @@ enum Value {
     Field(RowField),
 }
 
+/// Something in a row, and how a screen reader says it.
+struct Told<T> {
+    words: SharedString,
+    shown: T,
+}
+
 #[derive(IntoElement)]
 pub struct ListRow {
     id: SharedString,
     name: SharedString,
-    marks: Vec<AnyElement>,
+    /// What goes on with it. The picture and the button show that.
+    doing: SharedString,
+    marks: Vec<Told<AnyElement>>,
     detail: SharedString,
     /// The second line tells about something that is wrong.
     troubled: bool,
@@ -156,7 +164,7 @@ pub struct ListRow {
     dense: bool,
     picture: AnyElement,
     state: RowState,
-    values: Vec<(Pixels, Value)>,
+    values: Vec<(Pixels, Told<Value>)>,
     /// Between the name, the values and the button.
     space: Pixels,
     end: Option<End>,
@@ -177,6 +185,7 @@ impl ListRow {
         Self {
             id: id.into(),
             name: name.into(),
+            doing: SharedString::default(),
             marks: Vec::new(),
             detail: SharedString::default(),
             troubled: false,
@@ -215,10 +224,20 @@ impl ListRow {
         self
     }
 
-    /// Small pictures after the name.
+    /// What goes on with it, for a screen reader: others see the picture and the button.
     #[must_use]
-    pub fn mark(mut self, mark: impl IntoElement) -> Self {
-        self.marks.push(mark.into_any_element());
+    pub fn doing(mut self, words: impl Into<SharedString>) -> Self {
+        self.doing = words.into();
+        self
+    }
+
+    /// A small picture after the name, and what it means.
+    #[must_use]
+    pub fn mark(mut self, mark: impl IntoElement, words: impl Into<SharedString>) -> Self {
+        self.marks.push(Told {
+            words: words.into(),
+            shown: mark.into_any_element(),
+        });
         self
     }
 
@@ -232,22 +251,50 @@ impl ListRow {
     /// Words to read, `width` wide.
     #[must_use]
     pub fn told(self, width: Pixels, words: SharedString) -> Self {
-        self.value(width, div().truncate().child(words))
+        let shown = div().truncate().child(words.clone());
+        self.value(width, shown, words)
     }
 
-    /// Something to read, `width` wide.
+    /// Something else to look at, `width` wide, and its words.
     #[must_use]
-    pub fn value(mut self, width: Pixels, value: impl IntoElement) -> Self {
-        let value = value.into_any_element();
-        self.values.push((width, Value::Shown(value)));
+    pub fn value(
+        mut self,
+        width: Pixels,
+        value: impl IntoElement,
+        words: impl Into<SharedString>,
+    ) -> Self {
+        let value = Told {
+            words: words.into(),
+            shown: Value::Shown(value.into_any_element()),
+        };
+        self.values.push((width, value));
         self
     }
 
     /// A value that a press changes, `width` wide.
     #[must_use]
     pub fn field(mut self, width: Pixels, field: RowField) -> Self {
-        self.values.push((width, Value::Field(field)));
+        let value = Told {
+            words: field.value.clone(),
+            shown: Value::Field(field),
+        };
+        self.values.push((width, value));
         self
+    }
+
+    /// All that is in the row, from its name on. Somebody who does not see it goes from row to
+    /// row, and hears only what a row is called.
+    fn spoken(&self) -> SharedString {
+        let marks = self.marks.iter().map(|mark| &mark.words);
+        let values = self.values.iter().map(|(_, value)| &value.words);
+        let words = [&self.name, &self.doing].into_iter().chain(marks);
+        let mut spoken: Vec<&str> = Vec::new();
+        for words in words.chain([&self.detail]).chain(values) {
+            if !words.is_empty() && !spoken.contains(&&**words) {
+                spoken.push(words);
+            }
+        }
+        spoken.join(", ").into()
     }
 
     /// The button at the end. It lights up as soon as the pointer is over the row.
@@ -357,6 +404,7 @@ impl ListRow {
 impl RenderOnce for ListRow {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
+        let spoken = self.spoken();
         let id = self.part("row");
         let hover = Hover::of(&id, window, cx);
         let state = self.state;
@@ -370,7 +418,7 @@ impl RenderOnce for ListRow {
         let values: Vec<AnyElement> = std::mem::take(&mut self.values)
             .into_iter()
             .map(|(width, value)| {
-                let value = match value {
+                let value = match value.shown {
                     Value::Shown(element) => element,
                     Value::Field(field) => field.render(is_lit, window, cx).into_any_element(),
                 };
@@ -418,7 +466,7 @@ impl RenderOnce for ListRow {
         let row = div()
             .id(id)
             .role(Role::ListBoxOption)
-            .aria_label(self.name.clone())
+            .aria_label(spoken)
             .aria_selected(state.checked)
             .when(
                 state.under_cursor,
@@ -447,7 +495,7 @@ impl RenderOnce for ListRow {
                         .text_role(TextRole::Name)
                         .text_color(t.text.primary)
                         .child(div().truncate().child(self.name))
-                        .children(self.marks)
+                        .children(self.marks.into_iter().map(|mark| mark.shown))
                         .children(trouble),
                     below_name,
                 )

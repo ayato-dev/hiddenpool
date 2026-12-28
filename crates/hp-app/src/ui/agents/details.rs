@@ -14,7 +14,7 @@ use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
-use hp_ui::components::{Callback, spoken};
+use hp_ui::components::{Callback, named, spoken};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::store::{AgentsStore, Changed};
@@ -162,8 +162,10 @@ impl Details {
                 };
                 Rule::ALL.into_iter().map(entry).collect()
             });
-            let shown = chosen(words::rule(present, cx), Some(words::rule_color(present)));
-            let menu = MenuButton::new(area.as_str(), name.clone(), shown, entries);
+            let rule = words::rule(present, cx);
+            let told = named(&name, &rule);
+            let shown = chosen(rule, Some(words::rule_color(present)));
+            let menu = MenuButton::new(area.as_str(), told, shown, entries);
             div()
                 .id(area.as_str())
                 .flex()

@@ -367,7 +367,7 @@ impl Details {
         };
         let kinds = MenuButton::new(
             "proxy-kind",
-            i18n::text_with("proxies.kind_is", "name", &kind, cx),
+            kind.clone(),
             chosen(kind, None),
             entries::protocols(proxy.protocol.clone(), offered, choose),
         );
@@ -389,14 +389,9 @@ impl Details {
                 });
                 this.update(cx, |this, cx| this.choose(edit, window, cx));
             });
-            let name = i18n::text("proxies.cipher", cx);
-            let button = MenuButton::new(
-                "proxy-cipher",
-                name.clone(),
-                chosen(cipher.name().into(), None),
-                ciphers,
-            );
-            rows.push(FormRow::new(name, button));
+            let shown = chosen(cipher.name().into(), None);
+            let button = MenuButton::new("proxy-cipher", cipher.name(), shown, ciphers);
+            rows.push(FormRow::new(i18n::text("proxies.cipher", cx), button));
         } else {
             rows.push(field("proxies.login", Field::Login, &self.login, cx));
         }
@@ -509,9 +504,8 @@ impl Details {
             });
         });
         let menu = |id: &'static str, key: &str, value: SharedString, entries| {
-            let name = i18n::text(key, cx);
-            let button = MenuButton::new(id, name.clone(), chosen(value, None), entries);
-            FormRow::new(name, button)
+            let button = MenuButton::new(id, value.clone(), chosen(value, None), entries);
+            FormRow::new(i18n::text(key, cx), button)
         };
         let mut rows = vec![
             menu(

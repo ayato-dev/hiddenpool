@@ -364,7 +364,6 @@ impl Import {
                 _ => i18n::text_counted("transfer.import.in_turn", ids.len(), cx),
             },
         };
-        let told = i18n::text_with("transfer.import.proxies_are", "name", &name, cx);
         let (this, current) = (cx.entity(), self.proxies.clone());
         let are_in_file = contents.parts.contains(&FilePart::Proxies);
         let entries = Rc::new(move |cx: &App| {
@@ -388,7 +387,7 @@ impl Import {
             entries.extend([entry("proxies.none", Proxies::Nowhere), choose]);
             entries
         });
-        MenuButton::new("import-proxies", told, chosen(name, None), entries)
+        MenuButton::new("import-proxies", name.clone(), chosen(name, None), entries)
     }
 
     /// What to take in besides the profiles, and how.

@@ -515,9 +515,8 @@ impl Fields {
         entries: Entries,
         cx: &App,
     ) -> FormRow {
-        let name = i18n::text(name, cx);
-        let button = MenuButton::new(id, name.clone(), chosen(value, None), entries);
-        FormRow::new(name, button)
+        let button = MenuButton::new(id, value.clone(), chosen(value, None), entries);
+        FormRow::new(i18n::text(name, cx), button)
     }
 
     fn cipher(&self, cx: &mut Context<Self>) -> FormRow {

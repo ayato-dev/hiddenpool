@@ -84,6 +84,16 @@ pub fn button(state: Option<&SessionState>, is_cut: bool) -> Button {
     Button { press, icon, label }
 }
 
+/// What goes on with a profile, in the words of its button. `None`: nothing, or its row tells it.
+pub fn doing(state: Option<&SessionState>) -> Option<&'static str> {
+    match state? {
+        SessionState::Failed(_) => None,
+        SessionState::Running { .. } => Some("profiles.is_open"),
+        SessionState::Closing { .. } => Some("profiles.closing"),
+        at_work => Some(button(Some(at_work), false).label),
+    }
+}
+
 pub fn press(press: Press, profile_ids: Vec<ProfileId>, cx: &mut App) {
     match press {
         Press::Open => gate::launch(profile_ids, cx),

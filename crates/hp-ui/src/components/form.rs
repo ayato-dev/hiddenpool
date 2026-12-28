@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use super::feedback::{Hover, focus_of, focus_ring, glow};
 use super::icon_button::IconButton;
-use super::{Callback, spoken};
+use super::{Callback, named, spoken};
 use crate::motion::shade;
 use crate::{Glyph, Icon, TextRole, TextStyled, metrics, tokens};
 
@@ -95,6 +95,14 @@ impl Place {
             Some(problem) => format!("{name}. {problem}").into(),
             None => name,
         }
+    }
+
+    /// The same for a thing that shows its value and does not tell it.
+    pub(super) fn called_with(&self, value: &str) -> SharedString {
+        self.called(match &self.name {
+            Some(name) => named(name, value),
+            None => value.to_owned().into(),
+        })
     }
 
     /// What stands after the value, as far from the end of the line as from its top. `space` is
@@ -435,10 +443,11 @@ impl RenderOnce for FieldButton {
         let on_press = self.on_press;
         let button = hover.track(Button::new(self.id).track_focus(&focus));
         let end = place.end(metrics::FIELD_SPACE);
+        let called = place.called_with(&self.label);
         place
             .edge
             .round(button)
-            .accessibility_label(self.label.clone())
+            .accessibility_label(called)
             .on_click(move |_, window, cx| on_press(window, cx))
             .relative()
             .flex()

@@ -8,8 +8,8 @@ use gpui_kit::{
     RenderOnce, SharedString, Styled as _, Window, div, px,
 };
 
-use super::Callback;
 use super::feedback::{Hover, focus_of, focus_ring};
+use super::{Callback, named};
 use crate::motion::shade;
 use crate::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
@@ -55,7 +55,7 @@ impl RenderOnce for Fold {
         let icon = if self.open { Icon::Up } else { Icon::Down };
         hover
             .track(Button::new(self.id).track_focus(&focus))
-            .accessibility_label(format!("{}: {}", self.name, self.value))
+            .accessibility_label(named(&self.name, &self.value))
             .on_click(move |_, window, cx| on_toggle(window, cx))
             .relative()
             .flex()

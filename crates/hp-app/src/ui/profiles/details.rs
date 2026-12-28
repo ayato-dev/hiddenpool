@@ -250,7 +250,7 @@ impl Details {
             Some(at) => i18n::text_with("profiles.launched", "at", &format::moment(at, cx), cx),
             None => i18n::text("profiles.never_launched", cx),
         };
-        let portrait = Portrait::new(super::picture(card, cx), metrics::PICTURE_LARGE).works(works);
+        let portrait = Portrait::new(super::picture(card), metrics::PICTURE_LARGE).works(works);
         let portrait = if card.is_locked() {
             portrait.into_any_element()
         } else {

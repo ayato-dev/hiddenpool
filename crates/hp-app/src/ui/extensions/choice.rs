@@ -320,7 +320,7 @@ pub fn give(gift: Gift, window: &mut Window, cx: &mut App) {
         let of_group: Vec<ProfileId> = of_group.map(|card| card.id).collect();
         if !of_group.is_empty() {
             let name = i18n::text_with("extensions.group", "name", group.name.as_str(), cx);
-            let color = profiles::label_color(group.color, cx);
+            let color = profiles::label_color(group.color);
             targets.push((counted(name, of_group.len()), Sign::Color(color), of_group));
         }
     }
@@ -328,7 +328,7 @@ pub fn give(gift: Gift, window: &mut Window, cx: &mut App) {
     single.sort_by_cached_key(|card| hp_domain::text::natural_key(card.name.as_str()));
     let single = single.into_iter();
     targets.extend(single.map(|card| {
-        let portrait = Sign::Portrait(profiles::picture(card, cx));
+        let portrait = Sign::Portrait(profiles::picture(card));
         (card.name.to_string().into(), portrait, vec![card.id])
     }));
     let offers = targets

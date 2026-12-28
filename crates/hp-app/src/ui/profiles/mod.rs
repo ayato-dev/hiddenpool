@@ -33,7 +33,9 @@ use hp_domain::query::edit::filter;
 use hp_domain::text::TextProblem;
 use hp_ui::components::list_row::lines;
 use hp_ui::theme::Labels;
-use hp_ui::{Figure, Logo, LogoPicture, Picture, TextRole, TextStyled as _, metrics, tokens};
+use hp_ui::{
+    Figure, Logo, LogoPicture, Picture, TextRole, TextStyled as _, ThemeMode, metrics, tokens,
+};
 
 use super::core_link::send;
 use super::section::{self, Section};
@@ -93,7 +95,8 @@ pub fn explain_text(problem: TextProblem, empty: &str, cx: &App) -> SharedString
     }
 }
 
-pub fn label_color(color: LabelColor, cx: &App) -> Hsla {
+/// The same in both themes, and so outside the windows too.
+pub fn label_color(color: LabelColor) -> Hsla {
     let Labels {
         gray,
         green,
@@ -103,7 +106,7 @@ pub fn label_color(color: LabelColor, cx: &App) -> Hsla {
         orange,
         yellow,
         brown,
-    } = tokens(cx).label;
+    } = ThemeMode::Light.tokens().label;
     match color {
         LabelColor::Gray => gray,
         LabelColor::Green => green,
@@ -174,10 +177,10 @@ fn beside_logo(engine: &EngineId, words: impl IntoElement) -> Div {
 }
 
 /// What the person knows the profile by: the picture they have chosen, or its beast.
-pub fn picture(card: &ProfileCard, cx: &App) -> Picture {
+pub fn picture(card: &ProfileCard) -> Picture {
     let id = card.id.to_string();
     match card.picture {
-        Some(chosen) => Picture::chosen(figure(chosen.shape), label_color(chosen.color, cx), &id),
+        Some(chosen) => Picture::chosen(figure(chosen.shape), label_color(chosen.color), &id),
         None => Picture::from_id(&id),
     }
 }

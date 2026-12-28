@@ -47,7 +47,7 @@ pub fn open(
         };
         let shapes = Shape::ALL.map(|shape| {
             let is_present = present.get().is_some_and(|chosen| chosen.shape == shape);
-            let picture = Picture::chosen(figure(shape), label_color(color, cx), &seed);
+            let picture = Picture::chosen(figure(shape), label_color(color), &seed);
             let name = i18n::text(shape_key(shape), cx);
             let choose = choose.clone();
             Exhibit::new(
@@ -66,7 +66,7 @@ pub fn open(
             let sample = div()
                 .size(metrics::CONTROL_SMALL)
                 .rounded(radius)
-                .bg(label_color(color, cx));
+                .bg(label_color(color));
             let choose = choose.clone();
             Exhibit::new(name, sample, radius, is_present, move |window, cx| {
                 choose(Some(Chosen { shape, color }), window, cx);

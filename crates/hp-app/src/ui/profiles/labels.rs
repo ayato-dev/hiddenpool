@@ -359,7 +359,7 @@ impl Labels {
                 MenuButton::new(
                     key("color"),
                     i18n::text("form.color", cx),
-                    dot(label_color(row.color, cx)),
+                    dot(label_color(row.color)),
                     colors,
                 )
                 .size(px(64.), metrics::CONTROL),

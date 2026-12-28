@@ -4,7 +4,7 @@ use super::{Form, Graphics, Ready, Shown};
 
 /// Of December 2026.
 pub const ANDROID_VERSIONS: [&str; 4] = ["17", "16", "15", "14"];
-pub const IPHONE_VERSIONS: [&str; 2] = ["27.3", "27.2"];
+pub const IPHONE_VERSIONS: [&str; 3] = ["27.3.1", "27.3", "27.2"];
 
 const ARM: &str = "ARM";
 const QUALCOMM: &str = "Qualcomm";

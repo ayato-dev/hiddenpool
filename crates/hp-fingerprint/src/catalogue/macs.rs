@@ -2,14 +2,14 @@
 
 use super::{AMD, APPLE, Form, Graphics, INTEL, Ready, Shown};
 
-/// Of December 2026: the last ones of every system Apple still repairs, and of macOS 14.
-pub const VERSIONS: [&str; 4] = ["27.3", "27.2.1", "26.7.4", "15.8.4"];
+/// Of December 2026: the last ones of every system Apple still repairs, and the one before.
+pub const VERSIONS: [&str; 4] = ["27.3.1", "27.3", "26.7.5", "15.8.5"];
 /// They came out with macOS 26 and take nothing older.
-const SINCE_26: [&str; 3] = ["27.3", "27.2.1", "26.7.4"];
+const SINCE_26: [&str; 3] = ["27.3.1", "27.3", "26.7.5"];
 /// The last systems of Macs with a processor of Intel: that of the latest, of most and of the oldest.
-const UNTIL_26: [&str; 2] = ["26.7.4", "15.8.4"];
-const UNTIL_15: [&str; 2] = ["15.8.4", "14.8.8"];
-const UNTIL_14: [&str; 1] = ["14.8.8"];
+const UNTIL_26: [&str; 2] = ["26.7.5", "15.8.5"];
+const UNTIL_15: [&str; 2] = ["15.8.5", "14.8.10"];
+const UNTIL_14: [&str; 1] = ["14.8.10"];
 
 const AIR: &str = "MacBook Air";
 const PRO: &str = "MacBook Pro";

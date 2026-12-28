@@ -465,10 +465,10 @@ mod tests {
         });
         let options = LaunchOptions::default();
         for (version, width, height, top) in [
-            ("26.7.4", 1728, 1117, 33),
-            ("15.8.4", 1728, 1117, 38),
+            ("26.7.5", 1728, 1117, 33),
+            ("15.8.5", 1728, 1117, 38),
             ("27.3", 1920, 1080, 31),
-            ("14.8.8", 1920, 1080, 25),
+            ("14.8.10", 1920, 1080, 25),
         ] {
             version.clone_into(&mut identity.os.version);
             identity.screen = Some(ScreenSize { width, height });

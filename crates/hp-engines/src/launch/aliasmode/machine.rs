@@ -1233,7 +1233,7 @@ mod tests {
     #[test]
     fn a_system_has_the_three_numbers_of_its_version() {
         let mut mac = device(DeviceKind::Mac, "", "x");
-        for (version, wanted) in [("26.2", "26.2.0"), ("15.8.4", "15.8.4"), ("27", "27.0.0")] {
+        for (version, wanted) in [("26.2", "26.2.0"), ("15.8.5", "15.8.5"), ("27", "27.0.0")] {
             version.clone_into(&mut mac.os.version);
             assert_eq!(platform(&mac)["version"], wanted);
         }

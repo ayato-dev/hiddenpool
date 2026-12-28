@@ -672,6 +672,17 @@ async fn small_changes_do_not_push_out_what_sites_have_seen() {
         assert_eq!(count().await, 2);
         identities.fit(id, elsewhere("Etc/3")).await.unwrap();
         assert_eq!(count().await, 3);
+        // What comes back has left the history, and sites know it all the same.
+        let (_, history) = identities.get(id).await.unwrap();
+        identities.restore(id, history[2].id).await.unwrap();
+        let (known, _) = identities.get(id).await.unwrap();
+        for _ in 0..2 {
+            edit(false).await;
+        }
+        let (_, history) = identities.get(id).await.unwrap();
+        assert_eq!(history.len(), 4);
+        identities.restore(id, history[0].id).await.unwrap();
+        assert_eq!(identities.get(id).await.unwrap().0, known);
     }
 }
 

@@ -170,18 +170,21 @@ fn note(conn: &Connection, profile: ProfileId, check: &SelfCheck) -> Result<(), 
 }
 
 /// Whether a person may want the `old` identity back. The history is short, and small changes must not
-/// push out of it what sites know the profile by. `latest`: when the last one got there. `opened`:
+/// push out of it what sites know the profile by. `latest`: the last one that got there. `opened`:
 /// when sites have last seen the profile.
 fn is_kept(
     reason: ReplaceReason,
     old: &Identity,
-    latest: Option<i64>,
+    latest: Option<&ReplacedIdentity>,
     opened: Option<i64>,
 ) -> bool {
     match reason {
         // A place that has come from the proxy comes from there again.
         ReplaceReason::Fit => old.has_own_place,
-        ReplaceReason::Edit => latest.is_none_or(|latest| opened > Some(latest)),
+        ReplaceReason::Edit => latest.is_none_or(|latest| {
+            // One that was restored is in the history no more, and sites may know it from before.
+            latest.reason == ReplaceReason::Restore || opened > Some(latest.replaced_at)
+        }),
         ReplaceReason::Regenerate | ReplaceReason::Restore | ReplaceReason::Computer => true,
     }
 }
@@ -200,7 +203,7 @@ fn replace(
     let has_history = card.kind == ProfileKind::Persistent;
     if let Some(mut hidden) = seals::hidden(conn, keys, profile)? {
         let old = std::mem::replace(&mut hidden.identity, identity.clone());
-        let latest = hidden.history.first().map(|(entry, _)| entry.replaced_at);
+        let latest = hidden.history.first().map(|(entry, _)| entry);
         if !has_history {
             hidden.history.clear();
         } else if is_kept(reason, &old, latest, card.last_launch_at) {
@@ -217,10 +220,8 @@ fn replace(
         return seals::hide(conn, keys, profile, &hidden);
     }
     let id = profile.to_string();
-    let old = open_identity(conn, profile)?;
-    let latest: Option<i64> = conn
-        .prepare_cached("SELECT max(replaced_at) FROM identity_history WHERE profile_id = ?1")?
-        .query_row([&id], |row| row.get(0))?;
+    let (old, history) = (open_identity(conn, profile)?, open_history(conn, profile)?);
+    let latest = history.first().map(|(entry, _)| entry);
     if has_history && is_kept(reason, &old, latest, card.last_launch_at) {
         conn.prepare_cached(
             "INSERT INTO identity_history (id, profile_id, schema, payload, reason, replaced_at) \

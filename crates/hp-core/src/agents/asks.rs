@@ -157,9 +157,13 @@ impl Asks {
             answer: known.answer.clone(),
             until: Instant::now() + KEPT,
         });
+        let mut refused = still_good(&self.refused);
+        // Only the last word counts.
+        refused.retain(|old| seen(&old.ask) != seen(&known.ask));
         if !is_allowed {
-            still_good(&self.refused).push(Arc::clone(&answered));
+            refused.push(Arc::clone(&answered));
         }
+        drop(refused);
         all[place] = answered;
         let word = if is_allowed { Answer::Yes } else { Answer::No };
         known.answer.send_replace(word);
@@ -278,6 +282,9 @@ mod tests {
         // What the person sees is the same, whatever else is in it.
         assert!(comes("https://a.example", 2, false).await);
         assert!(!comes("https://b.example", 1, false).await);
+        // They have changed their mind.
+        assert!(comes("https://a.example", 1, true).await);
+        assert!(!comes("https://a.example", 1, false).await);
         tokio::time::sleep(KEPT).await;
         assert!(!comes("https://a.example", 1, false).await);
     }

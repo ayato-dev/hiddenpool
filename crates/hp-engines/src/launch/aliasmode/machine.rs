@@ -224,15 +224,18 @@ const MAC_LIMITS: [(&str, u32); 9] = [
 ];
 
 /// The same on a phone; the engine only takes away from what this computer can do.
-const PHONE_EXTENSIONS: [&str; 23] = [
+const PHONE_EXTENSIONS: [&str; 26] = [
     "ANGLE_instanced_arrays",
     "EXT_blend_minmax",
+    "EXT_color_buffer_float",
     "EXT_color_buffer_half_float",
     "EXT_disjoint_timer_query",
+    "EXT_disjoint_timer_query_webgl2",
     "EXT_float_blend",
     "EXT_sRGB",
     "EXT_texture_filter_anisotropic",
     "KHR_parallel_shader_compile",
+    "OES_draw_buffers_indexed",
     "OES_element_index_uint",
     "OES_fbo_render_mipmap",
     "OES_standard_derivatives",
@@ -1195,6 +1198,18 @@ mod tests {
             let machine = describe(&launch(&identity, &options)).to_string();
             let coded = base64::engine::general_purpose::STANDARD.encode(machine);
             assert!(coded.len() < 24_000, "{kind:?}: {}", coded.len());
+        }
+    }
+
+    /// The two versions of `WebGL` have names of their own for the same.
+    #[test]
+    fn a_phone_can_do_the_same_in_both_versions_of_webgl() {
+        for (first, second) in [
+            ("WEBGL_color_buffer_float", "EXT_color_buffer_float"),
+            ("EXT_disjoint_timer_query", "EXT_disjoint_timer_query_webgl2"),
+        ] {
+            let has = |name| PHONE_EXTENSIONS.contains(&name);
+            assert_eq!((has(first), has(second)), (true, true), "{first}");
         }
     }
 

@@ -50,7 +50,7 @@ struct Inner {
     /// and its address in its own network. `None`: there has been none since the program began.
     computer: Mutex<Option<(Option<Proxy>, Option<IpAddr>)>>,
     /// One check of a route at a time: whoever comes second finds the result of the first.
-    turns: Mutex<HashMap<RouteId, Arc<AsyncMutex<()>>>>,
+    turns: Mutex<HashMap<RouteId, Arc<AsyncMutex<Option<Broken>>>>>,
     /// The last look at every way open profiles lead out by.
     looks: Mutex<HashMap<Uuid, Look>>,
     own: AsyncMutex<Option<Own>>,
@@ -63,6 +63,9 @@ struct Own {
     /// Its address in its own network then. A VPN that is switched on or off changes both.
     here: Option<IpAddr>,
 }
+
+/// What a check before a launch has come to, if nobody opens after it, and when it has ended.
+type Broken = (Instant, Result<CheckReport, LaunchProblem>);
 
 /// With the moment it has begun. The clock of the computer may be set back meanwhile.
 type Look = Arc<AsyncMutex<Option<(Instant, CheckReport)>>>;
@@ -147,8 +150,21 @@ impl ChecksService {
         listener_id: Uuid,
     ) -> Result<CheckReport, LaunchProblem> {
         self.bring_places();
-        let turn = self.turn(id);
-        let _turn = turn.lock().await;
+        let (asked, turn) = (Instant::now(), self.turn(id));
+        let mut turn = turn.lock().await;
+        // Whoever has waited for a check does not wait once more for the same.
+        if let Some((ended, broken)) = &*turn
+            && *ended >= asked
+        {
+            return broken.clone();
+        }
+        let checked = self.find_out(id, listener_id).await;
+        let is_broken = !checked.as_ref().is_ok_and(CheckReport::works);
+        *turn = is_broken.then(|| (Instant::now(), checked.clone()));
+        checked
+    }
+
+    async fn find_out(&self, id: RouteId, listener_id: Uuid) -> Result<CheckReport, LaunchProblem> {
         let last = self.inner.store.routes().get(id).await.map_err(|error| {
             tracing::error!(%error, route = %id, "a route cannot be read");
             LaunchProblem::Internal
@@ -412,7 +428,7 @@ impl ChecksService {
         }
     }
 
-    fn turn(&self, id: RouteId) -> Arc<AsyncMutex<()>> {
+    fn turn(&self, id: RouteId) -> Arc<AsyncMutex<Option<Broken>>> {
         let mut turns = lock(&self.inner.turns);
         turns.retain(|other, turn| *other == id || Arc::strong_count(turn) > 1);
         Arc::clone(turns.entry(id).or_default())

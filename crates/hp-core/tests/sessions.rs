@@ -341,6 +341,47 @@ async fn only_a_few_browsers_start_at_once_and_waiting_can_be_given_up() {
     }
 }
 
+/// Whoever has nothing to do with these proxies opens at once, and those behind one of them hear
+/// of it together.
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_proxies_keep_no_other_profile_from_opening() {
+    let core = core_with_browser().await;
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = silent.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut callers = Vec::new();
+        while let Ok(caller) = silent.accept().await {
+            callers.push(caller);
+        }
+    });
+    let lines = (0..4).map(|ix| format!("socks5://user{ix}:word@{address}"));
+    let list = json!({ "text": lines.collect::<Vec<_>>().join("\n") });
+    let routes = ask(&core, "route_import", list).await.unwrap()["lines"].take();
+    let routes = routes.as_array().unwrap().iter();
+    let routes: Vec<_> = routes.map(|line| line["route_id"].clone()).collect();
+    let new = json!({ "name": "Behind", "engine": "aliasmode", "count": 8, "route_ids": routes });
+    let behind = create(&core, new).await;
+    let shop = one(&core, "Shop").await;
+
+    let since = std::time::Instant::now();
+    let ids: Vec<_> = behind.iter().map(|card| card.id).collect();
+    let all = json!({ "profile_ids": ids });
+    ask(&core, "profile_launch", all).await.unwrap();
+    launch(&core, &shop).await;
+    until(&core, &shop, runs).await;
+    assert!(since.elapsed() < Duration::from_secs(8));
+    let failed = |state: Option<&SessionState>| {
+        matches!(
+            state,
+            Some(SessionState::Failed(LaunchProblem::Proxy { .. }))
+        )
+    };
+    for card in &behind {
+        until(&core, card, failed).await;
+    }
+    assert!(since.elapsed() < Duration::from_secs(25));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_outlives_a_crash_and_is_found_again() {
     let core = core_with_browser().await;

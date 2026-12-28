@@ -4,8 +4,7 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    px,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use hp_domain::agent::{Ask, Remember};
 use hp_domain::command::agents::AgentAnswer;
@@ -128,12 +127,12 @@ fn answer(ask_id: AskId, is_allowed: bool, remember: Remember, cx: &mut App) {
 pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
     let remember: Entity<Remember> = cx.new(|_| Remember::No);
     window.open_dialog(cx, move |dialog, _, cx| {
-        let row = |key: &str, value: Option<SharedString>| {
-            value.map(|value| FormRow::told(i18n::text(key, cx), value))
-        };
+        let name = |key: &str| i18n::text(key, cx);
+        let profiles = words::profiles(&ask.profile_ids, cx);
         let rows = [
-            row("section.profiles", words::profiles(&ask.profile_ids, cx)),
-            row("agents.site", ask.site.clone().map(Into::into)),
+            profiles.map(|names| FormRow::told(name("section.profiles"), names)),
+            // The end of a host tells whose it is.
+            (ask.site.clone()).map(|site| FormRow::told_whole(name("agents.site"), site)),
         ];
         let rows = FormGroup::some(rows.into_iter().flatten());
         let rights = words::new_rights(&ask, cx).into_iter().map(FormRow::said);

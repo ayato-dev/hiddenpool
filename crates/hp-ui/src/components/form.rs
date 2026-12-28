@@ -152,11 +152,19 @@ impl FormRow {
         }
     }
 
+    /// See [`Value::whole`].
+    pub fn told_whole(name: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
+        Self {
+            is_told: true,
+            ..Self::new(name, Value::whole(value))
+        }
+    }
+
     /// The same without a name: the value says everything by itself.
     pub fn said(value: impl Into<SharedString>) -> Self {
         Self {
             is_told: true,
-            ..Self::nameless(Value::new(value))
+            ..Self::nameless(Value::whole(value))
         }
     }
 
@@ -334,6 +342,11 @@ pub struct Value(AnyElement);
 impl Value {
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self::of(div().truncate().child(text.into()))
+    }
+
+    /// A long one goes on in the next line: what would be cut off may be what matters.
+    pub fn whole(text: impl Into<SharedString>) -> Self {
+        Self::of(div().py(px(8.)).child(text.into()))
     }
 
     /// Something else than words alone.

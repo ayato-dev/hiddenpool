@@ -270,6 +270,7 @@ mod tests {
                  %7B%22noGRPCHeader%22%3Atrue%2C%22xmux%22%3A%7B%22maxConcurrency%22%3A\
                  %2216-32%22%2C%22hKeepAlivePeriod%22%3A30%7D%7D"
             ),
+            "trojan://a@h.example:443?ech=https%3A%2F%2F1.1.1.1%2Fdns-query".into(),
             format!("vmess://{ID}@h.example:443?encryption=zero"),
             "trojan://a@[2001:db8::1]:443?fp=ios".into(),
             format!(

@@ -400,10 +400,14 @@ impl SessionsService {
     pub fn with_person(&self, ids: &[ProfileId]) -> bool {
         let entries = self.entries();
         ids.iter().filter_map(|id| entries.get(id)).any(|entry| {
-            let is_open = matches!(entry.state, SessionState::Running { .. });
+            // One that closes may still ask them whether to leave a page.
+            let has_browser = matches!(
+                entry.state,
+                SessionState::Running { .. } | SessionState::Closing { .. }
+            );
             let hold = entry.pages.as_deref().map(Pages::hold);
             let is_held = matches!(hold, None | Some(Hold::Person { .. }));
-            is_open && (is_held || entry.wishes.is_of_person)
+            entry.state.is_active() && entry.wishes.is_of_person || has_browser && is_held
         })
     }
 

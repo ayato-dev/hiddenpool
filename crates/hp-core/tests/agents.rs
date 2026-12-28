@@ -343,6 +343,31 @@ async fn the_browser_of_the_person_is_closed_only_with_their_word() {
     assert_eq!(sessions[0]["state"], "running");
 }
 
+/// It waits for their answer to a question of a page.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_of_the_person_that_does_not_close_yet_is_still_theirs() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let new = json!({ "name": "Stubborn", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });
+    let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
+    ask(&core, "profile_launch", launch).await;
+    ask(&core, "profile_stop", json!({ "profile_ids": [id] })).await;
+    until(&core, "session_list", json!({}), |list| {
+        list[0]["state"] == "closing"
+    })
+    .await;
+    let force = json!({ "profile_ids": [id], "force": true });
+    let (told, asked) = tokio::join!(
+        claude.call("profile_stop", force.clone()),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(asked["command"], "profile_stop_delete");
+    assert_eq!(state(&core).await["state"], "closing");
+    ask(&core, "profile_stop", force).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_extension_of_the_person_leaves_their_browser_only_with_their_word() {
     let core = core().await;

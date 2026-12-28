@@ -717,7 +717,7 @@ impl ExtensionsService {
         })
     }
 
-    /// See [`hp_extensions::forget_data`].
+    /// See [`hp_engines::forget_extensions`].
     pub async fn deleted(&self) -> Result<Vec<String>, CoreError> {
         Ok(self.inner.store.extensions().deleted().await?)
     }

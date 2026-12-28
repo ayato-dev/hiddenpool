@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use hp_domain::command::extensions::ExtensionSetUpdate;
-use hp_domain::extension::{Chosen, Description, ExtensionCard, ExtensionSet, Family};
+use hp_domain::extension::{Chosen, Description, ExtensionCard, ExtensionSet};
 use hp_domain::profile::{GroupName, ProfileCard};
 use hp_domain::{ExtensionId, ExtensionSetId, ProfileId};
 use rusqlite::{Connection, OptionalExtension as _, Row};
@@ -235,9 +235,9 @@ impl ExtensionsRepo {
                     let id = id.to_string();
                     conn.prepare_cached(
                         "INSERT OR IGNORE INTO deleted_extension \
-                         SELECT browser_id FROM extension WHERE id = ?1 AND family = ?2",
+                         SELECT browser_id FROM extension WHERE id = ?1",
                     )?
-                    .execute((&id, Family::Chromium.to_string()))?;
+                    .execute([&id])?;
                     conn.prepare_cached("DELETE FROM extension WHERE id = ?1")?
                         .execute([id])?;
                 }
@@ -257,7 +257,7 @@ impl ExtensionsRepo {
             .await
     }
 
-    /// How Chromium calls the extensions that were deleted: nobody wants what they have kept.
+    /// How the browsers call the extensions that were deleted: nobody wants what they have kept.
     pub async fn deleted(&self) -> Result<Vec<String>, StoreError> {
         self.store
             .read(|conn| {

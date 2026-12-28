@@ -18,7 +18,7 @@ use hp_domain::command::transfer::FilePart;
 use hp_domain::extension::Family;
 use hp_domain::profile::EngineId;
 use hp_engines::stays_behind;
-use hp_extensions::put_by_hand;
+use hp_extensions::by_hand;
 use hp_platform::files::{flush, remove_folder};
 use hp_platform::held::tells_of_holder;
 use hp_store::{Luggage, PackedProfile};
@@ -235,7 +235,8 @@ impl Source {
             } if Family::of(engine) == Family::Chromium
                 && !without.contains(&FilePart::Extensions) =>
             {
-                put_by_hand(folder)
+                let names = by_hand(folder, Family::Chromium).unwrap_or_default();
+                names.into_values().collect()
             }
             _ => Vec::new(),
         }

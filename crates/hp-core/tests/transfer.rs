@@ -458,9 +458,12 @@ async fn downloads_and_the_data_of_extensions_go_only_with_a_word_of_the_person(
 /// Chrome does not believe settings that were made on another computer.
 #[tokio::test(flavor = "multi_thread")]
 async fn extensions_put_into_chrome_by_hand_are_named() {
-    let (shop, id) = (Shop::new().await, "a".repeat(32));
+    let shop = Shop::new().await;
+    let [of_store, of_folder, of_ours] = ["a", "b", "c"].map(|letter| letter.repeat(32));
     let settings = json!({ "extensions": { "settings": {
-        id: { "location": 1, "manifest": { "name": "Notes" } },
+        of_store: { "location": 1, "manifest": { "name": "Notes" } },
+        of_folder: { "location": 4, "manifest": { "name": "Work" } },
+        of_ours: { "location": 8, "manifest": { "name": "Clock" } },
     } } });
     let settings = settings.to_string();
     keep(
@@ -470,7 +473,7 @@ async fn extensions_put_into_chrome_by_hand_are_named() {
         settings.as_bytes(),
     );
     let made = shop.export(PASSWORD).await;
-    assert_eq!(made["lost_extensions"], json!(["Notes"]));
+    assert_eq!(made["lost_extensions"], json!(["Notes", "Work"]));
     let made = shop.export_without(PASSWORD, json!(["extensions"])).await;
     assert_eq!(made["lost_extensions"], json!([]));
 }

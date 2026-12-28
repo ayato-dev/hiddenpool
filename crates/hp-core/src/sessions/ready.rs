@@ -14,8 +14,10 @@ use hp_domain::route::{DatagramCheck, Exit, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
-use hp_engines::{Hands, Launch, Network, PackagesError, bring_tabs_back, keep_tabs};
-use hp_extensions::{Installed, foreign_with_proxy, forget_data, has_files, install};
+use hp_engines::{
+    Hands, Launch, Network, PackagesError, bring_tabs_back, forget_extensions, keep_tabs,
+};
+use hp_extensions::{Installed, by_hand, foreign_with_proxy, has_files, install};
 use hp_platform::held::is_held;
 use hp_platform::memory;
 use hp_platform::process::{Process, SpawnSpec};
@@ -223,10 +225,8 @@ impl Parts {
         let family = Family::of(&card.engine);
         let deleted = self.extensions.deleted().await.map_err(internal(card.id))?;
         let looked = tokio::task::spawn_blocking(move || {
-            if family == Family::Chromium
-                && let Err(error) = forget_data(&folder, &deleted)
-            {
-                // Something holds it, and the next start tries again.
+            if let Err(error) = forget_deleted(&folder, family, deleted) {
+                // Something holds them, and the next start tries again.
                 tracing::warn!(%error, "the data of a deleted extension stay for now");
             }
             let mut named = ours.iter().zip(names);
@@ -498,6 +498,17 @@ pub(super) struct Prepared {
     pub has_channel: bool,
     /// It passes for a phone: how its pages lie, and what to open in them.
     pub phone: Option<(PhoneView, Vec<String>)>,
+}
+
+/// Deletes from the profile what the `deleted` extensions have kept there, except for those that the
+/// person has put into this browser by hand.
+fn forget_deleted(profile: &Path, family: Family, mut deleted: Vec<String>) -> std::io::Result<()> {
+    if deleted.is_empty() {
+        return Ok(());
+    }
+    let by_hand = by_hand(profile, family)?;
+    deleted.retain(|id| !by_hand.contains_key(id));
+    forget_extensions(profile, family, &deleted)
 }
 
 /// What the browser throws down while it runs goes away with the rest of its data. Chromium on a Mac

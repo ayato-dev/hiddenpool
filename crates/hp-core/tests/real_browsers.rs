@@ -14,11 +14,11 @@
 mod common;
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{TestCore, core_with_real_browsers, env_for, put_base, ui_env};
+use common::{TestCore, core_with_real_browsers, env_for, put_base, test_core, ui_env};
 use hp_domain::AgentId;
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, OperationOutcome, Reply};
 use hp_domain::error::ErrorCode;
@@ -667,6 +667,9 @@ async fn camoucat_passes_for_other_devices() {
     shows_its_fingerprint("camoucat", &devices).await;
 }
 
+/// What the counter keeps besides the count, wherever it can.
+const VAULT: &str = "the vault of the counter";
+
 /// An extension that counts in its own storage how often it has met the page.
 fn counter(folder: &Path, engine: &str, version: &str) {
     let mut manifest = json!({ "name": "Counter", "version": version, "permissions": ["storage"],
@@ -674,21 +677,55 @@ fn counter(folder: &Path, engine: &str, version: &str) {
     if engine == "camoucat" {
         manifest["manifest_version"] = json!(2);
         manifest["browser_specific_settings"] = json!({ "gecko": { "id": "counter@test" } });
+        manifest["background"] = json!({ "scripts": ["keep.js"] });
     } else {
         manifest["manifest_version"] = json!(3);
+        manifest["background"] = json!({ "service_worker": "keep.js" });
     }
     let script = "(async () => { document.documentElement.dataset.met = '';
         const { storage, runtime } = globalThis.browser ?? chrome;
         const { met = 0 } = await storage.local.get('met');
-        await storage.local.set({ met: met + 1 });
+        await storage.local.set({ met: met + 1, vault: VAULT });
+        await storage.sync.set({ vault: VAULT });
+        while (!await runtime.sendMessage('keep').catch(() => {}))
+            await new Promise(done => setTimeout(done, 50));
         const told = { met: met + 1, version: runtime.getManifest().version, id: runtime.id };
         fetch(location.origin + '/tell?' + encodeURIComponent(JSON.stringify(told))); })()";
+    let keep = "chrome.runtime.onMessage.addListener((_, from, answer) => {
+        const vault = indexedDB.open('vault');
+        vault.onupgradeneeded = () => vault.result.createObjectStore('all').put(VAULT, 1);
+        vault.onsuccess = () => answer('kept');
+        return true; })";
     std::fs::create_dir_all(folder).unwrap();
     std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
-    std::fs::write(folder.join("count.js"), script).unwrap();
+    // The scripts are no vault, though browsers keep copies of them.
+    let vault = format!("{:?}.join(' ')", VAULT.split(' ').collect::<Vec<_>>());
+    for (name, script) in [("count.js", script), ("keep.js", keep)] {
+        std::fs::write(folder.join(name), script.replace("VAULT", &vault)).unwrap();
+    }
 }
 
-/// The data of an extension outlive the browser and a new version.
+/// The files below the `folder` with the vault in them.
+fn vaults(folder: &Path) -> Vec<PathBuf> {
+    let (mut found, mut rest) = (Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(folder) = rest.pop() {
+        let entries = std::fs::read_dir(folder).unwrap();
+        for path in entries.map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                rest.push(path);
+            } else {
+                // A lock of a browser is a link that leads nowhere.
+                let content = std::fs::read(&path).unwrap_or_default();
+                let mut parts = content.windows(VAULT.len());
+                found.extend(parts.any(|part| part == VAULT.as_bytes()).then_some(path));
+            }
+        }
+    }
+    found
+}
+
+/// The data of an extension outlive the browser and a new version, stay out of a file without
+/// extensions, and go when it is deleted.
 async fn keeps_an_extension(engine: &str) {
     let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
     let core = core_with_real_browsers(Path::new(&browsers)).await;
@@ -735,10 +772,41 @@ async fn keeps_an_extension(engine: &str) {
             told.contains(added["browser_id"].as_str().unwrap()),
             "{told}"
         );
-        ask(&core, "profile_stop", ids.clone()).await;
-        while state(&core).await.is_some() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        close(&core, &ids).await;
+    }
+
+    let folder = |core: &TestCore| {
+        let profiles = core.dir.path().join("profiles");
+        profiles.join(profile.as_str().unwrap()).join("browser")
+    };
+    let kept = vaults(&folder(&core));
+    assert!(kept.len() > 2, "{kept:?}");
+    let (file, there) = (core.dir.path().join("real.hiddenpool"), test_core().await);
+    let mut moves = json!({ "profile_ids": [profile], "path": file,
+        "password": "seven quiet lamps under water", "without": ["extensions"] });
+    run(&core, "profile_export", moves.clone()).await;
+    moves["without"] = json!([]);
+    run(&there, "profile_import", moves).await;
+    assert_eq!(vaults(&folder(&there)), [] as [PathBuf; 0], "{engine}");
+
+    let deleted = json!({ "extension_ids": [added["id"]] });
+    ask(&core, "extension_delete", deleted).await;
+    // The page loads again and again until it meets the extension.
+    let visits = site.count("/") + 5;
+    ask(&core, "profile_launch", ids.clone()).await;
+    let since = Instant::now();
+    while site.count("/") < visits {
+        assert!(since.elapsed() < PATIENCE, "{:?}", state(&core).await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    close(&core, &ids).await;
+    assert_eq!(vaults(&folder(&core)), [] as [PathBuf; 0], "{engine}");
+}
+
+async fn close(core: &TestCore, ids: &Value) {
+    ask(core, "profile_stop", ids.clone()).await;
+    while state(core).await.is_some() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -980,10 +1048,7 @@ async fn moves_with_its_cookies(engine: &str) {
         );
         // The browser writes such things down once in a while.
         tokio::time::sleep(Duration::from_secs(6)).await;
-        ask(core, "profile_stop", ids).await;
-        while state(core).await.is_some() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        close(core, &ids).await;
     };
     visit(&old, 1).await;
 
@@ -1127,7 +1192,9 @@ async fn aliasmode_lets_an_old_extension_stop_requests() {
 /// Puts the new files into the library as the next version of the extension that is there.
 async fn newer(core: &TestCore, work: &Path, folder: &Path, engine: &str) {
     std::fs::create_dir_all(folder).unwrap();
-    std::fs::copy(work.join("count.js"), folder.join("count.js")).unwrap();
+    for name in ["count.js", "keep.js"] {
+        std::fs::copy(work.join(name), folder.join(name)).unwrap();
+    }
     let manifest = std::fs::read(work.join("manifest.json")).unwrap();
     let mut manifest: Value = serde_json::from_slice(&manifest).unwrap();
     if engine == "aliasmode" {

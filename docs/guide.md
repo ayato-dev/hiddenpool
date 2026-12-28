@@ -160,7 +160,7 @@ Extensions are kept in one library on the **Extensions** page and installed in t
 
 **Sets** go to profiles as a whole. An extension added to a set later appears in every profile that has the set.
 
-Deleting an extension removes it from all profiles the next time they open, together with what it has saved. Only what it kept in the storage it shares with sites stays in Chrome profiles.
+Deleting an extension removes it from all profiles the next time they open, together with what it has saved. Only what it kept in the storage it shares with sites stays in Chrome profiles, and in a file exported without extensions too.
 
 Extensions update by themselves. A version that asks for new permissions waits until you allow it. Extensions from files are not updated, and new versions of ready-made ones come with new versions of HiddenPool.
 

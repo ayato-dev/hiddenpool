@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
     KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext, Window, px, size,
 };
@@ -32,7 +32,11 @@ use super::actions::CopyReport;
 use super::section::{Section, open};
 use super::settings_screen::{Part, show_part};
 use super::settings_store::{Setting, SettingsStore};
+use super::shell::Shell;
 use super::{Start, StartupNotes, Ui, launch, window};
+
+/// So much has been written into the journal of agents.
+const ENTRIES: i64 = 250;
 
 struct FakeCore {
     view: Mutex<GeneralSettingsView>,
@@ -75,6 +79,15 @@ impl FakeCore {
             Command::SystemReport(_) => serde_json::to_value(SystemReportOutput {
                 text: "the report".to_owned(),
             }),
+            Command::AgentJournal(asked) => {
+                let last = asked.before.map_or(ENTRIES, |before| before - 1);
+                let ids = (1..=last).rev().take(asked.limit as usize);
+                let entry = |id| {
+                    json!({ "id": id, "at": 0, "agent": "Cursor", "command": "page_click",
+                        "profile_ids": [], "params": "{}", "took_ms": 5 })
+                };
+                Ok(ids.map(entry).collect())
+            }
             _ => Ok(json!({})),
         };
         Ok(value.unwrap())
@@ -373,6 +386,35 @@ fn f6_leads_to_the_menu_and_arrows_walk_it(cx: &mut TestAppContext) {
         keystroke: Keystroke::parse("enter").unwrap(),
     });
     assert_eq!(stage.title(), "HiddenPool: Прокси");
+}
+
+/// An agent at work has the journal read again and again.
+#[gpui_kit::test]
+fn the_earlier_entries_come_while_the_journal_is_read_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let journal = stage.window.update(|window, cx| {
+        let shell = Root::read(window, cx).view().clone();
+        let shell = shell.downcast::<Shell>().unwrap();
+        shell.read(cx).agents().read(cx).journal().clone()
+    });
+    let mut read = |older: bool| {
+        stage.window.update(|_, cx| {
+            journal.update(cx, |journal, cx| {
+                journal.refresh(cx);
+                if older {
+                    journal.read_older(cx);
+                }
+            });
+        });
+        stage.settle();
+        let entries = stage
+            .window
+            .update(|_, cx| journal.read(cx).entries.clone());
+        entries.iter().map(|entry| entry.id).collect::<Vec<_>>()
+    };
+    assert_eq!(read(false).len(), 100);
+    let expected: Vec<i64> = (51..=ENTRIES).rev().collect();
+    assert_eq!(read(true), expected);
 }
 
 #[gpui_kit::test]

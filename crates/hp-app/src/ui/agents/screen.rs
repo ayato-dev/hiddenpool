@@ -113,6 +113,11 @@ impl AgentsScreen {
         }
     }
 
+    #[cfg(all(test, feature = "test-support"))]
+    pub fn journal(&self) -> &Entity<Journal> {
+        &self.journal
+    }
+
     /// Where the keyboard is at home on this page.
     pub fn home(&self) -> &FocusHandle {
         &self.list

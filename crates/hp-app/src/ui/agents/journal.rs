@@ -24,6 +24,8 @@ pub struct Journal {
     pub entries: Vec<JournalEntry>,
     pub has_more: bool,
     reads: Reads,
+    /// The person has asked for earlier ones while something else was being read.
+    wants_older: bool,
 }
 
 impl Default for Journal {
@@ -32,6 +34,7 @@ impl Default for Journal {
             entries: Vec::new(),
             has_more: false,
             reads: Reads::of("journal of agents"),
+            wants_older: false,
         }
     }
 }
@@ -47,10 +50,20 @@ impl Journal {
     }
 
     pub fn read_older(&mut self, cx: &mut Context<Self>) {
+        self.wants_older = self.reads.is_under_way();
         let last = self.entries.last().map(|entry| entry.id);
         if last.is_some() {
             self.read(last, cx);
         }
+    }
+
+    /// Reads what was wanted while something else was being read: the earlier entries, and the
+    /// latest ones after them.
+    fn read_again(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.wants_older) {
+            self.read_older(cx);
+        }
+        self.refresh(cx);
     }
 
     fn read(&mut self, before: Option<i64>, cx: &mut Context<Self>) {
@@ -69,7 +82,7 @@ impl Journal {
                 }
                 cx.notify();
             },
-            Self::refresh,
+            Self::read_again,
             cx,
         );
     }

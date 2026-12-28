@@ -752,7 +752,7 @@ async fn the_person_is_asked_about_the_tab_in_front() {
     // Or the one it goes to.
     let asks = Rights::default().with(Area::UsePages, Rule::Ask);
     give(&core, &claude, asks).await;
-    let to = json!({ "profile_id": id, "url": "three.example/c?user=ada" });
+    let to = json!({ "profile_id": id, "url": " three.example/c?user=ada" });
     for command in ["page_navigate", "tab_open"] {
         let (told, asked) =
             tokio::join!(claude.call(command, to.clone()), answers(&core, true, "no"));

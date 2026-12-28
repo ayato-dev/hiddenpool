@@ -686,7 +686,7 @@ fn wanted(what: &What) -> Result<Target, PagesError> {
 
 /// Neither files of this computer nor the pages of the browser itself.
 fn address(wanted: &str) -> Result<String, PagesError> {
-    let address = page::parsed(wanted.trim()).map(String::from);
+    let address = page::parsed(wanted).map(String::from);
     let address = address.ok().filter(|address| page::is_of_site(address));
     address.ok_or(PagesError::Address)
 }

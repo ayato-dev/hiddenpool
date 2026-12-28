@@ -218,6 +218,7 @@ pub struct Snapshot {
 
 /// `example.com/a` too, as people write it.
 pub fn parsed(address: &str) -> Result<Url, url::ParseError> {
+    let address = address.trim();
     if address.contains("://") {
         Url::parse(address)
     } else {
@@ -278,6 +279,7 @@ mod tests {
                 "https://shop.example:8443",
             ),
             ("http://127.0.0.1:80/x", "http://127.0.0.1"),
+            ("\u{a0} shop.example/cart\n", "https://shop.example"),
             ("blob:https://shop.example/0194", "https://shop.example"),
             ("chrome://settings/passwords", "chrome://settings"),
             ("about:blank", "about:blank"),

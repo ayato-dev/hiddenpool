@@ -215,11 +215,12 @@ impl Core {
     /// The site a command is for: the one it goes to, or that of its page.
     pub(crate) async fn site_of(&self, command: &Command, caller: &Caller) -> Option<String> {
         let here = self.site_at(command.place(), caller).await;
-        match command {
+        let site = match command {
             Command::PageNavigate(PageNavigate { url, .. }) => Some(page::site(url)),
             Command::TabOpen(TabOpen { url, .. }) => url.as_deref().map(page::site),
             _ => here,
-        }
+        };
+        site.filter(|site| !site.is_empty())
     }
 
     async fn site_at(&self, place: Option<Place>, caller: &Caller) -> Option<String> {

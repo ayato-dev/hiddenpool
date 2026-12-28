@@ -17,14 +17,16 @@ use hp_domain::ProfileId;
 use hp_domain::command::transfer::FilePart;
 use hp_domain::extension::Family;
 use hp_domain::profile::EngineId;
+use hp_domain::session::SealProblem;
 use hp_engines::stays_behind;
 use hp_extensions::by_hand;
 use hp_platform::files::{flush, remove_folder};
-use hp_platform::held::tells_of_holder;
 use hp_store::{Luggage, PackedProfile};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+use crate::seal::files::{make_sure_of_room, told};
 
 /// The number of this layout. A newer program may write another one.
 const FORMAT: u32 = 1;
@@ -69,19 +71,13 @@ pub enum TransferProblem {
 impl From<io::Error> for TransferProblem {
     fn from(error: io::Error) -> Self {
         match archive::problem_in(&error) {
-            Some(ArchiveProblem::Newer) => return Self::Newer,
-            Some(ArchiveProblem::NotOne) => return Self::NotOne,
-            Some(_) => return Self::Damaged,
-            None => {}
-        }
-        match error.kind() {
-            io::ErrorKind::StorageFull => Self::NoRoom,
-            io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy => Self::Busy,
-            _ if tells_of_holder(&error) => Self::Busy,
-            _ => {
-                tracing::error!(%error, "profiles neither leave nor come");
-                Self::Disk
-            }
+            Some(ArchiveProblem::Newer) => Self::Newer,
+            Some(ArchiveProblem::NotOne) => Self::NotOne,
+            _ => match told(error) {
+                // Of the work here, and not of the file with the profiles.
+                SealProblem::Missing => Self::Disk,
+                problem => problem.into(),
+            },
         }
     }
 }
@@ -90,10 +86,7 @@ impl From<FolderProblem> for TransferProblem {
     fn from(problem: FolderProblem) -> Self {
         match problem {
             FolderProblem::Io(error) => error.into(),
-            FolderProblem::Name => Self::Name,
-            FolderProblem::Busy => Self::Busy,
-            FolderProblem::Outside | FolderProblem::Unknown => Self::Damaged,
-            FolderProblem::Stopped => Self::Stopped,
+            problem => told(problem).into(),
         }
     }
 }
@@ -284,7 +277,7 @@ pub fn write(
         whole += source.weigh()?;
     }
     let folder = path.parent().ok_or(TransferProblem::NoAccess)?;
-    crate::seal::files::make_sure_of_room(folder, whole).map_err(|_| TransferProblem::NoRoom)?;
+    make_sure_of_room(folder, whole)?;
     let mut partial = path.as_os_str().to_owned();
     partial.push(".");
     partial.push(PARTIAL);
@@ -490,8 +483,7 @@ pub fn bring_out(
     let whole = path.metadata().map_or(0, |file| file.len());
     let into = Brought(into);
     std::fs::create_dir_all(&into.0)?;
-    crate::seal::files::make_sure_of_room(&into.0, wanted.bytes)
-        .map_err(|_| TransferProblem::NoRoom)?;
+    make_sure_of_room(&into.0, wanted.bytes)?;
     let is_wanted = |name: &str| {
         let (kind, rest) = name.split_once('/')?;
         let (id, inside) = rest.split_once('/').unwrap_or((rest, ""));

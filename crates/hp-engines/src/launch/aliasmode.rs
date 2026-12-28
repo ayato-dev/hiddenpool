@@ -277,14 +277,16 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
 /// Whether a site has bound a sign-in to this computer, as it could in versions up to 0.2.2: it lasts
 /// only for as long as the browser renews it.
 fn has_bound_sessions(data: &Path) -> bool {
-    let is_any = |file: &str| {
-        let file = data.join("Default").join(file);
+    let has_any = |file: &PathBuf| {
         let file = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         let any = "SELECT EXISTS (SELECT 1 FROM dbsc_session_tbl)";
         file.query_row(any, [], |row| row.get::<_, bool>(0))
     };
     let files = ["Network/Device Bound Sessions", "Device Bound Sessions"];
-    files.iter().any(|file| is_any(file).unwrap_or(false))
+    let files = files.map(|file| data.join("Default").join(file));
+    // One that something holds may have some.
+    let mut there = files.iter().filter(|file| file.exists());
+    there.any(|file| has_any(file).unwrap_or(true))
 }
 
 /// Chromium parts the folders at every comma, whatever stands around it.
@@ -544,10 +546,14 @@ mod tests {
         let table = "CREATE TABLE dbsc_session_tbl (key TEXT PRIMARY KEY, proto BLOB)";
         sessions.execute(table, []).unwrap();
         let unbound = "EnableBoundSessionCredentials,DeviceBoundSessions";
+        let bound = "EnableBoundSessionCredentials";
         assert_eq!(without(&identity), unbound);
-        let one = "INSERT INTO dbsc_session_tbl VALUES ('https://a.example', x'01')";
-        sessions.execute(one, []).unwrap();
-        assert_eq!(without(&identity), "EnableBoundSessionCredentials");
+        // Nobody can tell while something holds the file.
+        sessions.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(without(&identity), bound);
+        let one = "INSERT INTO dbsc_session_tbl VALUES ('https://a.example', x'01'); COMMIT";
+        sessions.execute_batch(one).unwrap();
+        assert_eq!(without(&identity), bound);
         identity.device = Some(device(DeviceKind::Android));
         assert_eq!(
             without(&identity),

@@ -90,14 +90,21 @@ pub fn judge(
     let Some(asked) = question(identity.geo.as_ref(), place) else {
         return Ok(Verdict::Agrees);
     };
-    decide(
-        card,
-        identity,
-        asked,
-        fitted(identity, place),
-        accepted,
-        wish,
-    )
+    let fitted = fitted(identity, place, known(card, identity));
+    decide(card, identity, asked, fitted, accepted, wish)
+}
+
+/// Whether the profile has nothing to lose: sites have not seen it yet, and its place is not one the
+/// person has chosen.
+fn is_new(card: &ProfileCard, identity: &Identity) -> bool {
+    let is_unseen = card.last_launch_at.is_none() || card.has_new_fingerprint_each_time();
+    is_unseen && !identity.has_own_place
+}
+
+/// The place sites know the profile by.
+fn known<'a>(card: &ProfileCard, identity: &'a Identity) -> Option<&'a Geo> {
+    let geo = identity.geo.as_ref();
+    geo.filter(|_| !is_new(card, identity))
 }
 
 /// The same for a profile without a proxy when the place is not known: Windows tells the time
@@ -127,8 +134,9 @@ pub fn judge_by_clock(
         }),
         language: None,
     };
+    let known = known(card, identity).map(|geo| geo.languages.clone());
     let fitted = Geo {
-        languages: languages(&language, &identity.seed),
+        languages: known.unwrap_or_else(|| languages(&language, &identity.seed)),
         time_zone,
         geolocation: identity.geo.as_ref().map_or_default(|geo| geo.geolocation),
     };
@@ -152,13 +160,11 @@ fn decide(
             .as_ref()
             .map_or_else(String::new, |geo| geo.time_zone.clone()),
     };
-    // Sites have not seen a new profile yet, so it has nothing to lose.
-    let is_new = card.last_launch_at.is_none() || card.has_new_fingerprint_each_time();
     match (wish, fitted) {
         (OnMismatch::AsIs, _) => Ok(Verdict::Accept(Box::new(here))),
         (OnMismatch::Fit, Some(geo)) => Ok(Verdict::Fit(geo)),
         (OnMismatch::Ask, _) if accepted == Some(&here) => Ok(Verdict::Agrees),
-        (OnMismatch::Ask, Some(geo)) if is_new && !identity.has_own_place => Ok(Verdict::Fit(geo)),
+        (OnMismatch::Ask, Some(geo)) if is_new(card, identity) => Ok(Verdict::Fit(geo)),
         _ => Err(LaunchProblem::Geo(Box::new(asked))),
     }
 }
@@ -210,5 +216,53 @@ mod tests {
         assert_eq!(verdict, Ok(Verdict::Agrees));
         let verdict = by_clock(&profile, "Europe/Warsaw", OnMismatch::Ask);
         assert!(matches!(verdict, Err(LaunchProblem::Geo(_))), "{verdict:?}");
+    }
+
+    /// The question names only the time zone, so nothing else may change.
+    #[test]
+    fn a_profile_that_moves_within_its_country_keeps_its_language() {
+        let (mut card, mut identity) = known("es-US", "America/New_York");
+        let chicago = Place {
+            country: "US".to_owned(),
+            city: None,
+            time_zone: Some("America/Chicago".to_owned()),
+            network: None,
+            point: None,
+        };
+        let main = |verdict: Result<Verdict, LaunchProblem>| match verdict {
+            Ok(Verdict::Fit(geo)) => Some((geo.languages[0].clone(), geo.time_zone)),
+            _ => None,
+        };
+        let told = |language: &str, zone: &str| Some((language.to_owned(), zone.to_owned()));
+        let fit = |card: &_, identity: &_| judge(card, identity, &chicago, None, OnMismatch::Fit);
+        assert_eq!(
+            main(fit(&card, &identity)),
+            told("es-US", "America/Chicago")
+        );
+        let by_clock = by_clock(
+            &(card.clone(), identity.clone()),
+            "Europe/Berlin",
+            OnMismatch::Fit,
+        );
+        assert_eq!(main(by_clock), told("es-US", "Europe/Berlin"));
+        // Nobody knows a new one, and it gets what most people there have, unless the person has chosen.
+        card.last_launch_at = None;
+        assert_eq!(
+            main(fit(&card, &identity)),
+            told("en-US", "America/Chicago")
+        );
+        identity.has_own_place = true;
+        assert_eq!(
+            main(fit(&card, &identity)),
+            told("es-US", "America/Chicago")
+        );
+        // Where nobody speaks it, it would give the profile away.
+        let berlin = Place {
+            country: "DE".to_owned(),
+            time_zone: Some("Europe/Berlin".to_owned()),
+            ..chicago
+        };
+        let verdict = judge(&card, &identity, &berlin, None, OnMismatch::Fit);
+        assert_eq!(main(verdict), told("de-DE", "Europe/Berlin"));
     }
 }

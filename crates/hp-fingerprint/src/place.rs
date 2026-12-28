@@ -179,12 +179,19 @@ fn difference(own: Option<&str>, wanted: &str) -> Difference {
     }
 }
 
-/// The languages and the time zone of an ordinary computer in this place. The same profile in
-/// the same country gets the same ones.
+/// The languages and the time zone of an ordinary computer in this place. The languages sites `know`
+/// of the profile stay where they are spoken: [`question`] does not name them then.
 #[must_use]
-pub fn fitted(identity: &Identity, place: &Place) -> Option<Geo> {
+pub fn fitted(identity: &Identity, place: &Place, known: Option<&Geo>) -> Option<Geo> {
+    let known = known.map(|geo| &geo.languages);
+    let known = known.filter(|own| {
+        own.first()
+            .is_some_and(|own| is_spoken(own, &place.country))
+    });
     Some(Geo {
-        languages: languages(&main_language(&place.country), &identity.seed),
+        languages: known
+            .cloned()
+            .unwrap_or_else(|| languages(&main_language(&place.country), &identity.seed)),
         time_zone: place.time_zone.clone()?,
         geolocation: identity.geo.as_ref().map_or_default(|geo| geo.geolocation),
     })

@@ -265,9 +265,13 @@ impl Fields {
     /// Takes a text that is meant to be everything at once.
     pub fn take_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(problem) = self.take_paste(text, window, cx) {
-            self.problem = Some((Slot::Host, words::line_problem(&problem, cx)));
-            cx.notify();
+            self.refuse(&problem, cx);
         }
+    }
+
+    fn refuse(&mut self, problem: &LineProblem, cx: &mut Context<Self>) {
+        self.problem = Some((Slot::Host, words::line_problem(problem, cx)));
+        cx.notify();
     }
 
     fn choose_file(window: &mut Window, cx: &mut Context<Self>) {
@@ -494,7 +498,15 @@ impl Fields {
             // People paste the whole line here, and it is clear what they mean by that.
             let this = cx.entity();
             field = field.on_paste(move |text, window, cx| {
-                this.update(cx, |this, cx| this.take_paste(text, window, cx).is_ok())
+                this.update(cx, |this, cx| {
+                    match this.take_paste(text, window, cx) {
+                        Err(problem) if problem.is_about_a_server() => this.refuse(&problem, cx),
+                        // It may be the address alone.
+                        Err(_) => return false,
+                        Ok(()) => {}
+                    }
+                    true
+                })
             });
         }
         Some(FormRow::new(name, field).problem(problem))

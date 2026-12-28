@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, Modifiers, Pixels, TestAppContext, Window, px, size};
+use gpui_kit::{App, ClipboardItem, Modifiers, Pixels, TestAppContext, Window, px, size};
 use hp_domain::command::profiles::ProfileUpdate;
 use hp_domain::command::routes::{RouteDelete, RouteImport, RouteLink, RouteUpdate};
 use hp_domain::command::sessions::ProfileStop;
@@ -207,6 +207,22 @@ fn a_link_falls_into_the_fields_and_a_list_goes_to_the_list(cx: &mut TestAppCont
     paste(&mut page, THREE);
     page.click("add-pasted");
     assert_eq!(page.proxy_names(), ["Oslo", "Paris", "Rome", "Work"]);
+}
+
+#[gpui_kit::test]
+fn a_link_that_is_refused_does_not_stay_in_the_address(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.click("add-proxies");
+    let refused = "vless://id@h.example:443?type=kcp#NL Server";
+    for text in [refused, "proxy.example.com"] {
+        let copied = ClipboardItem::new_string(text.to_owned());
+        page.window.update(|_, cx| cx.write_to_clipboard(copied));
+        page.press("secondary-v");
+    }
+    page.press("tab");
+    page.write("1080");
+    page.press("enter");
+    assert_eq!(page.proxy_names(), ["proxy.example.com:1080"]);
 }
 
 /// The kit puts every dialog higher than all dialogs before it.

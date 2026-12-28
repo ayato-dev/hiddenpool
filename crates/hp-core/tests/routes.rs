@@ -199,6 +199,7 @@ async fn a_vpn_is_made_of_its_parts() {
             alpn: Vec::new(),
             ech: String::new(),
             pin: String::new(),
+            checked_name: String::new(),
         },
     };
     let make = async |way: &Way, password: &str| {

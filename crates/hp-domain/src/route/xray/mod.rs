@@ -159,9 +159,12 @@ pub enum Cover {
         alpn: Vec<String>,
         #[serde(default)]
         ech: String,
-        /// SHA-256 of the certificate: this one and no other.
+        /// SHA-256 of the certificate: this one and no other. Several have commas between them.
         #[serde(default)]
         pin: String,
+        /// The names to look for in the certificate instead of `name`, with commas between them.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        checked_name: String,
     },
     Reality {
         #[serde(default)]
@@ -311,11 +314,13 @@ impl Server {
                 alpn,
                 ech,
                 pin,
+                checked_name,
                 ..
             } => {
-                fits &= [name, ech].into_iter().all(|text| is_text(text));
-                fits &= alpn.iter().all(|text| is_text(text));
-                fits &= pin.is_empty() || pin.len() == 64 && is_hex(pin);
+                let texts = [name, ech, pin, checked_name].into_iter();
+                fits &= texts.chain(alpn).all(|text| is_text(text));
+                let is_pin = |pin: &str| pin.len() == 64 && is_hex(pin);
+                fits &= pin.is_empty() || pin.split(',').all(is_pin);
             }
             Cover::Reality {
                 name,

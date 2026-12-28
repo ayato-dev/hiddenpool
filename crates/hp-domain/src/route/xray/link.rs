@@ -33,6 +33,10 @@ impl Params {
         self.0.insert(key.to_owned(), value.into());
     }
 
+    pub fn has(&self, key: &str) -> bool {
+        !self.get(key).is_empty()
+    }
+
     /// Empty when nothing is told.
     fn get(&self, key: &str) -> &str {
         self.0.get(key).map_or("", String::as_str)
@@ -68,9 +72,9 @@ impl Params {
         };
         let in_a_byte = if unit.ends_with("Bps") { 8 } else { 1 };
         let speed = number.parse::<u64>().ok()?.checked_mul(bits * in_a_byte)?;
-        // The slowest line there is, not none at all.
-        let least = u64::from(speed > 0);
-        (speed / 1_000_000).max(least).try_into().ok()
+        // Zero is how "nobody knows" is written. Anything else is at least the slowest line.
+        let megabits = (speed > 0).then(|| (speed / 1_000_000).max(1))?;
+        megabits.try_into().ok()
     }
 }
 
@@ -92,7 +96,7 @@ fn from_url(scheme: &str, rest: &str) -> Result<Listed, LineProblem> {
         scheme,
         address,
         &decoded(secret),
-        &Params::from_query(query),
+        Params::from_query(query),
         name,
     )
 }
@@ -103,14 +107,18 @@ pub fn server(
     kind: &str,
     address: &str,
     secret: &str,
-    params: &Params,
+    mut params: Params,
     name: Option<String>,
 ) -> Result<Listed, LineProblem> {
     let is_hysteria = matches!(kind, "hysteria2" | "hy2");
+    take_masks(&mut params, is_hysteria)?;
     let mut mask = String::new();
     let mut listed_ports = None;
     let (host, port) = if is_hysteria {
         let (host, ports) = host_and_ports(address);
+        let ports = Some(params.get("mport"))
+            .filter(|ports| !ports.is_empty())
+            .unwrap_or(ports);
         let first = ports.split([',', '-']).next().unwrap_or(ports);
         listed_ports = (first != ports).then(|| ports.to_owned());
         address_of(host, first)?
@@ -152,13 +160,13 @@ pub fn server(
     let carrier = if is_hysteria {
         Carrier::Raw
     } else {
-        carrier(params)?
+        carrier(&params)?
     };
     let security = match params.get("security") {
         "" if is_hysteria || kind == "trojan" => "tls",
         told => told,
     };
-    let cover = cover(security, params, &carrier)?;
+    let cover = cover(security, &params, &carrier)?;
     let server = Server {
         speech,
         host,
@@ -190,7 +198,37 @@ fn host_and_ports(address: &str) -> (&str, &str) {
     }
 }
 
-fn carrier_problem(name: &str) -> LineProblem {
+/// Xray calls masks (`finalmask`) whatever is put over the bytes themselves. Two of them have names
+/// of their own in the links of Hysteria2. The server does not notice those that only cut or blur
+/// what is sent, but any other one it wears as well.
+fn take_masks(params: &mut Params, is_hysteria: bool) -> Result<(), LineProblem> {
+    if !params.has("fm") {
+        return Ok(());
+    }
+    let told: Value =
+        serde_json::from_str(params.get("fm")).map_err(|_| ServerProblem::Settings)?;
+    let masks = ["tcp", "udp"].map(|kind| told[kind].as_array());
+    for mask in masks.into_iter().flatten().flatten() {
+        let settings = &mask["settings"];
+        match text(mask.get("type")).to_ascii_lowercase().as_str() {
+            "salamander" if is_hysteria && settings["packetSize"].is_null() => {
+                params.put("obfs", "salamander");
+                params.put("obfs-password", text(settings.get("password")));
+            }
+            "udphop" if is_hysteria => params.put("mport", text(settings.get("remotePorts"))),
+            "fragment" | "noise" | "udphop" => {}
+            other => return Err(carrier_problem(other)),
+        }
+    }
+    for (key, theirs) in [("up", "brutalUp"), ("down", "brutalDown")] {
+        if let Some(speed) = told["quicParams"].get(theirs) {
+            params.put(key, text(Some(speed)));
+        }
+    }
+    Ok(())
+}
+
+pub fn carrier_problem(name: &str) -> LineProblem {
     LineProblem::Carrier {
         name: name.chars().take(20).collect(),
     }
@@ -240,28 +278,34 @@ fn cover(security: &str, params: &Params, carrier: &Carrier) -> Result<Cover, Li
         }
         (name, _) => name,
     };
+    let list = |text: &str| -> Vec<String> {
+        let parts = text.split(',').map(str::trim);
+        parts
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
     Ok(match security {
         "" | "none" => Cover::None,
         "tls" | "xtls" => {
             let pins = [params.get("pcs"), params.get("pinSHA256")];
-            let pin = pins.into_iter().find(|pin| !pin.is_empty());
-            let pin = pin
-                .unwrap_or_default()
-                .replace(':', "")
-                .to_ascii_lowercase();
+            let pins = pins.into_iter().find(|pins| !pins.is_empty());
+            let pins = pins.unwrap_or_default().replace(':', "");
+            let pin = list(&pins.to_ascii_lowercase()).join(",");
+            let checked_name = list(params.get("vcn")).join(",");
             let trusts_all = ["allowInsecure", "insecure"]
                 .iter()
                 .any(|key| params.is_on(key));
-            if trusts_all && pin.is_empty() {
+            if trusts_all && pin.is_empty() && checked_name.is_empty() {
                 return Err(ServerProblem::Insecure.into());
             }
-            let alpn = params.get("alpn").split(',').map(str::trim);
             Cover::Tls {
                 name,
                 browser,
-                alpn: alpn.filter(|a| !a.is_empty()).map(str::to_owned).collect(),
+                alpn: list(params.get("alpn")),
                 ech: params.text("ech"),
                 pin,
+                checked_name,
             }
         }
         "reality" => Cover::Reality {
@@ -276,16 +320,20 @@ fn cover(security: &str, params: &Params, carrier: &Carrier) -> Result<Cover, Li
     })
 }
 
-/// The form of v2rayN: JSON in base64. `None`: it is not one.
-fn vmess_of_base64(rest: &str) -> Option<Result<Listed, LineProblem>> {
-    let text = from_base64(rest.split(['#', '?']).next()?)?;
-    let told: Map<String, Value> = serde_json::from_str(&text).ok()?;
-    // Numbers come as texts and as numbers.
-    let text = |key: &str| match told.get(key) {
+/// Numbers come as texts and as numbers. What is missing is empty.
+fn text(value: Option<&Value>) -> String {
+    match value {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Number(number)) => number.to_string(),
         _ => String::new(),
-    };
+    }
+}
+
+/// The form of v2rayN: JSON in base64. `None`: it is not one.
+fn vmess_of_base64(rest: &str) -> Option<Result<Listed, LineProblem>> {
+    let json = from_base64(rest.split(['#', '?']).next()?)?;
+    let told: Map<String, Value> = serde_json::from_str(&json).ok()?;
+    let text = |key: &str| text(told.get(key));
     let mut params = Params::default();
     for (ours, theirs) in [
         ("aid", "aid"),
@@ -303,8 +351,10 @@ fn vmess_of_base64(rest: &str) -> Option<Result<Listed, LineProblem>> {
         ("spx", "spx"),
         ("pqv", "pqv"),
         ("pcs", "pcs"),
+        ("vcn", "vcn"),
         ("ech", "ech"),
         ("extra", "extra"),
+        ("fm", "fm"),
     ] {
         params.put(ours, text(theirs));
     }
@@ -327,7 +377,7 @@ fn vmess_of_base64(rest: &str) -> Option<Result<Listed, LineProblem>> {
     };
     let address = format!("{host}:{}", text("port"));
     let name = Some(text("ps").trim().to_owned()).filter(|name| !name.is_empty());
-    Some(server("vmess", &address, &text("id"), &params, name))
+    Some(server("vmess", &address, &text("id"), params, name))
 }
 
 /// See [`Server::link`].
@@ -408,6 +458,7 @@ pub fn write(name: &str, server: &Server, keys: Option<&ServerKeys>) -> String {
             alpn,
             ech,
             pin,
+            checked_name,
         } => {
             if !is_hysteria {
                 put("security", "tls");
@@ -417,6 +468,7 @@ pub fn write(name: &str, server: &Server, keys: Option<&ServerKeys>) -> String {
             put("sni", name);
             put("ech", ech);
             put(if is_hysteria { "pinSHA256" } else { "pcs" }, pin);
+            put("vcn", checked_name);
         }
         Cover::Reality {
             name,
@@ -469,7 +521,7 @@ fn vmess_as_base64(name: &str, server: &Server, id: &str, params: &[(&str, Strin
         "fp": get("fp"), "pbk": get("pbk"), "sid": get("sid"),
     });
     // Not every program knows these; they are called as in the other links.
-    for key in ["spx", "pqv", "pcs", "ech", "extra"] {
+    for key in ["spx", "pqv", "pcs", "vcn", "ech", "extra"] {
         let value = get(key);
         if !value.is_empty() {
             told[key] = json!(value);
@@ -556,6 +608,13 @@ mod tests {
                 .into(),
             "hysteria2://a%3Ab@h.example:443,20000-30000/?obfs=salamander&obfs-password=m&up=50#H"
                 .into(),
+            "hysteria2://a@h.example:443?mport=20000-30000#M".into(),
+            format!(
+                "trojan://a@h.example:443?sni=b.example&vcn=c.example,d.example&allowInsecure=1\
+                 &pcs={},{}#C",
+                "AB:".repeat(31) + "AB",
+                "cd".repeat(32)
+            ),
             format!(
                 "hy2://s@h.example?insecure=1&pinSHA256={}#P",
                 "AB:".repeat(31) + "AB"
@@ -578,6 +637,7 @@ mod tests {
             ("20%20MBps", Some(160)),
             ("300%20kbps", Some(1)),
             ("8000000%20bps", Some(8)),
+            ("0", None),
             ("fast", None),
             ("5%20parsecs", None),
             ("", None),
@@ -589,6 +649,24 @@ mod tests {
             };
             assert_eq!(up, wanted, "{told}");
         }
+    }
+
+    #[test]
+    fn a_mask_the_server_has_to_wear_is_not_passed_over() {
+        let masked = |masks: Value| {
+            let masks = utf8_percent_encode(&masks.to_string(), ESCAPED).to_string();
+            read(&format!("hy2://a@h.example:443?fm={masks}"))
+        };
+        let hop = json!({ "type": "udphop", "settings": { "remotePorts": "5000-6000" } });
+        let salamander = json!({ "type": "salamander", "settings": { "password": "m4sk" } });
+        let noise = json!({ "type": "noise" });
+        let worn = masked(json!({ "udp": [noise, salamander, hop] }));
+        let wanted = read("hy2://a@h.example:5000-6000?obfs=salamander&obfs-password=m4sk");
+        assert_eq!(worn, wanted);
+        // The other end does not notice these two.
+        let fragment = "%7B%22tcp%22%3A%5B%7B%22type%22%3A%22fragment%22%7D%5D%7D";
+        let link = format!("vless://{ID}@h.example:443?security=tls");
+        assert_eq!(read(&format!("{link}&fm={fragment}")), read(&link));
     }
 
     #[test]
@@ -638,6 +716,16 @@ mod tests {
             (
                 format!("vless://{ID}@h.example:443?flow=xtls-rprx-vision"),
                 server(ServerProblem::Settings),
+            ),
+            (
+                "trojan://a@h.example:443?pcs=abab".into(),
+                server(ServerProblem::Settings),
+            ),
+            (
+                format!(
+                    "vless://{ID}@h.example:443?security=tls&fm=%7B%22tcp%22%3A%5B%7B%22type%22%3A%22sudoku%22%7D%5D%7D"
+                ),
+                carrier("sudoku"),
             ),
             (
                 format!("vless://{ID}@h.example:443?security=reality&pbk={PBK}&type=ws"),

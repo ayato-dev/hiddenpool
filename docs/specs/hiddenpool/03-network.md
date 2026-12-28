@@ -1233,7 +1233,8 @@ vless://0c5a4c8e-2f6b-4d3a-9e1f-7a8b9c0d1e2f@xh.example.com:443?encryption=none&
 | `flow` | VLESS `flow` |
 | `sni`, `fp`, `alpn` (через запятую), `ech` | TLS или REALITY |
 | `pbk`, `sid`, `spx`, `pqv` | REALITY: `public_key`, `short_id`, `spider_x`, `mldsa65_verify` |
-| `pcs`, `vcn` | TLS: `pinned_cert_sha256`, `verify_cert_name` |
+| `pcs`, `vcn` | TLS: `pin`, `checked_name`; значений может быть несколько через запятую |
+| `fm` | маски Xray (`finalmask`): `salamander` и `udphop` у Hysteria2 становятся её параметрами, `fragment` и `noise` сервер не замечает, остальные дают ошибку транспорта |
 | `allowInsecure`, `insecure` (`1` или `true`) | TLS `insecure` (5.9) |
 | `path`, `host` | `ws`, `httpupgrade`, `xhttp` |
 | `serviceName`, `mode`, `authority` | `grpc`; `mode` у `xhttp` |
@@ -1265,7 +1266,7 @@ hysteria2://s3cret@hy.example.com:443?obfs=salamander&obfs-password=obfspass&sni
 hy2://s3cret@hy.example.com:443,20000-30000/?sni=hy.example.com&insecure=0#HY2-hop
 ```
 
-Параметры: `obfs`, `obfs-password`, `sni`, `insecure`, `pinSHA256`. Часть с портами может быть списком и диапазонами. Параметр `ech` игнорируется с предупреждением, если закреплённая версия его не принимает.
+Параметры: `obfs`, `obfs-password`, `sni`, `insecure`, `pinSHA256`, `mport` (порты, как в адресе). Часть с портами может быть списком и диапазонами. Параметр `ech` игнорируется с предупреждением, если закреплённая версия его не принимает.
 
 ### 9.4 Файлы `.conf` WireGuard и AmneziaWG
 

@@ -662,29 +662,33 @@ impl Draft {
         };
         Ok(match (shield, known) {
             (Shield::Open, _) => Cover::None,
-            (
-                Shield::Tls,
-                Some(Cover::Tls {
+            (Shield::Tls, known) => {
+                let (browser, alpn, ech, pin, checked_name) = match known {
+                    Some(Cover::Tls {
+                        browser,
+                        alpn,
+                        ech,
+                        pin,
+                        checked_name,
+                        ..
+                    }) => (
+                        *browser,
+                        alpn.clone(),
+                        ech.clone(),
+                        pin.clone(),
+                        checked_name.clone(),
+                    ),
+                    _ => Default::default(),
+                };
+                Cover::Tls {
+                    name: site,
                     browser,
                     alpn,
                     ech,
                     pin,
-                    ..
-                }),
-            ) => Cover::Tls {
-                name: site,
-                browser: *browser,
-                alpn: alpn.clone(),
-                ech: ech.clone(),
-                pin: pin.clone(),
-            },
-            (Shield::Tls, _) => Cover::Tls {
-                name: site,
-                browser: <_>::default(),
-                alpn: Vec::new(),
-                ech: String::new(),
-                pin: String::new(),
-            },
+                    checked_name,
+                }
+            }
             (Shield::Reality, known) => {
                 let (browser, spider, mldsa) = match known {
                     Some(Cover::Reality {

@@ -414,7 +414,7 @@ fn clash_entry(told: Told<'_>) -> Read {
                 &kind,
                 &address,
                 &told.text(&["uuid", "password"]),
-                &params,
+                params,
                 name,
             )
         }
@@ -529,7 +529,7 @@ fn sing_box_entry(told: Told<'_>, kind: &str) -> Read {
                 kind,
                 &address,
                 &told.text(&["uuid", "password"]),
-                &params,
+                params,
                 name,
             )
         }
@@ -667,7 +667,7 @@ fn xray_entry(told: Told<'_>, kind: &str, title: Option<String>) -> Read {
             }
             let id = user("id");
             let secret = if id.is_empty() { &password } else { &id };
-            server(kind, &address, secret, &params, name)
+            server(kind, &address, secret, params, name)
         }
         other => Err(unknown(other)),
     }

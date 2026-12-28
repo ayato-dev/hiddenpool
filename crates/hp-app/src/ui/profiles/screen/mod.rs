@@ -12,7 +12,7 @@ use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, ScrollStrategy,
-    SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px,
+    Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfileBulkUpdate, ProfileClone, ProfileRestore, ProfileTrash};
@@ -446,6 +446,17 @@ impl ProfilesScreen {
         cx.notify();
     }
 
+    /// What Escape and a press beside the window for a new profile do: out of its second page they
+    /// lead to the first.
+    fn way_out_of_create(&self, cx: &Context<Self>) -> Callback {
+        let (create, close) = (self.create.clone(), Self::closer(cx));
+        Rc::new(move |window, cx| {
+            if !create.update(cx, Create::leave_build) {
+                close(window, cx);
+            }
+        })
+    }
+
     /// A profile that is not in the list any more leaves no empty window behind.
     fn close_after_one_that_is_gone(&mut self, cx: &App) {
         let is_gone = |id| self.lists(cx).profile(id).is_none();
@@ -625,24 +636,24 @@ impl Render for ProfilesScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
         let room = width - metrics::MENU - metrics::GAP * 3. - metrics::ISLAND_SPACE * 2.;
-        let opened = self.opened.as_ref().map(|opened| {
-            let (id, name, content) = match opened {
-                Opened::Details(details) => {
-                    let shown = details.read(cx);
-                    // Another profile is another window.
-                    let id: SharedString = format!("profile-card-{}", shown.id()).into();
-                    (id, shown.name(cx), details.clone().into_any_element())
-                }
-                Opened::Create => {
-                    let name = i18n::text("profiles.new", cx);
-                    (
-                        "new-profile-card".into(),
-                        name,
-                        self.create.clone().into_any_element(),
-                    )
-                }
-            };
-            card(id, name, content, Self::closer(cx))
+        let opened = self.opened.as_ref().map(|opened| match opened {
+            Opened::Details(details) => {
+                let shown = details.read(cx);
+                // Another profile is another window.
+                let id = format!("profile-card-{}", shown.id());
+                let content = details.clone().into_any_element();
+                card(id, shown.name(cx), content, Self::closer(cx))
+            }
+            Opened::Create => {
+                let name = i18n::text("profiles.new", cx);
+                let content = self.create.clone().into_any_element();
+                card(
+                    "new-profile-card",
+                    name,
+                    content,
+                    self.way_out_of_create(cx),
+                )
+            }
         });
         let list = self.list_or_nothing(room, window, cx);
         div()

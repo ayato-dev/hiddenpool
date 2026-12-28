@@ -115,7 +115,10 @@ pub struct Create {
     /// The kind of the `device`.
     kind_of_device: DeviceKind,
     device: Device,
+    /// What is being put together goes on from here until another device is chosen.
     build: Option<BuildPage>,
+    /// Its page is shown.
+    is_building: bool,
     /// The ready devices for each browser.
     models: HashMap<EngineId, Vec<ModelsOfDevice>>,
     /// Every start shows another device.
@@ -175,6 +178,7 @@ impl Create {
             kind_of_device: DeviceKind::This,
             device: Device::Listed(Pick::Any),
             build: None,
+            is_building: false,
             models: HashMap::new(),
             is_fresh: false,
             picture: None,
@@ -213,7 +217,7 @@ impl Create {
         if !self.is_own_group {
             self.group = tab;
         }
-        self.build = None;
+        self.is_building = false;
         self.problem = None;
         self.scroll = ScrollHandle::new();
         self.suggest_engine(cx);
@@ -234,6 +238,7 @@ impl Create {
         if let (Some(only), None) = (here.next(), here.next())
             && self.engine == self.suggested_engine
             && self.engine != only
+            && self.build.is_none()
         {
             self.suggested_engine = only.clone();
             self.choose_engine(only, cx);
@@ -243,7 +248,13 @@ impl Create {
     fn choose_engine(&mut self, engine: EngineId, cx: &mut Context<Self>) {
         self.kind_of_device = self.kind_of_device.nearest(&engine);
         self.engine = engine;
-        self.device = Device::Listed(Pick::Any);
+        self.set_device(Device::Listed(Pick::Any), cx);
+    }
+
+    fn set_device(&mut self, device: Device, cx: &mut Context<Self>) {
+        self.device = device;
+        self.build = None;
+        self.is_building = false;
         cx.notify();
     }
 
@@ -391,9 +402,10 @@ impl Create {
         self.blame((field, window::explain(error, cx)), cx);
     }
 
-    /// Empties the draft. The browser and the device stay: the next profile is likely to want
-    /// the same.
+    /// Empties the draft. The browser and the device stay, though not one nobody has finished: the
+    /// next profile is likely to want the same.
     fn forget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.build = None;
         self.more = false;
         self.is_fresh = false;
         self.picture = None;
@@ -503,8 +515,7 @@ impl Create {
         let choose = move |kind, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.kind_of_device = kind;
-                this.device = Device::Listed(Pick::Any);
-                cx.notify();
+                this.set_device(Device::Listed(Pick::Any), cx);
             });
         };
         let kind = self.kind_of_device;
@@ -577,10 +588,9 @@ impl Create {
     }
 
     fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
-        self.device = Device::Listed(pick);
+        self.set_device(Device::Listed(pick), cx);
         let of_preset = self.preset(cx).and_then(|preset| preset.parts.device);
         self.kind_of_device = of_preset.unwrap_or(self.kind_of_device);
-        cx.notify();
     }
 
     /// The chosen preset, if nobody has deleted it since.
@@ -607,20 +617,31 @@ impl Create {
         }
     }
 
-    /// Goes on from the device that is chosen now.
+    /// Goes on with what was put together so far, or begins with the device that is chosen now.
     pub fn open_build(&mut self, cx: &mut Context<Self>) {
+        if self.build.is_none() {
+            self.build = Some(self.begin_build(cx));
+        }
+        self.is_building = true;
+        cx.notify();
+    }
+
+    fn begin_build(&self, cx: &mut Context<Self>) -> BuildPage {
         let of_preset = self.preset(cx).map(|preset| preset.parts.clone());
         let so_far = of_preset.unwrap_or_else(|| self.parts());
         let engine = self.engine.clone();
         let build = cx.new(|cx| Build::new(engine, so_far, cx));
         let done = cx.subscribe(&build, |this, _, built: &Built, cx| {
             this.kind_of_device = built.0.device.unwrap_or_default();
-            this.device = Device::Own(Box::new(built.0.clone()));
-            this.build = None;
-            cx.notify();
+            this.set_device(Device::Own(Box::new(built.0.clone())), cx);
         });
-        self.build = Some(BuildPage { build, _done: done });
+        BuildPage { build, _done: done }
+    }
+
+    /// From the page where a device is put together to the usual one. Answers whether it was open.
+    pub fn leave_build(&mut self, cx: &mut Context<Self>) -> bool {
         cx.notify();
+        std::mem::take(&mut self.is_building)
     }
 
     /// The heading of the page where a device is put together, with the way back.
@@ -628,10 +649,7 @@ impl Create {
         let this = cx.entity();
         let back = i18n::text("card.back", cx);
         let back = IconButton::new("build-return", Icon::Back, back, move |_, cx| {
-            this.update(cx, |this, cx| {
-                this.build = None;
-                cx.notify();
-            });
+            this.update(cx, Self::leave_build);
         });
         let title = card::title(i18n::text(BUILD, cx));
         let title = div()
@@ -811,7 +829,7 @@ impl Create {
 
 impl Render for Create {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(page) = &self.build {
+        if let Some(page) = self.build.as_ref().filter(|_| self.is_building) {
             let build = page.build.clone();
             return div()
                 .flex()

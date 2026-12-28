@@ -1485,6 +1485,38 @@ fn a_device_put_together_by_hand_becomes_a_profile_and_a_preset(cx: &mut TestApp
     assert_eq!(gpu_of(&mut page, second.id), card);
 }
 
+#[gpui_kit::test]
+fn a_device_that_is_being_put_together_is_not_lost(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.window.simulate_resize(size(px(1280.), px(1400.)));
+    let is_there = |page: &mut Page, button| page.window.debug_bounds(button).is_some();
+    page.press("secondary-n");
+    page.click("new-device-1");
+    page.click("new-model");
+    page.click("choose-foot-0");
+    page.click("fingerprint-gpu");
+    page.write("1050 Ti");
+    page.press("enter");
+    // The way out leads back to the first page of the window, and only then out of it.
+    page.press("escape");
+    assert!(!is_there(&mut page, "build-done") && is_there(&mut page, "create"));
+    page.press("escape");
+    assert!(!is_there(&mut page, "create"));
+    page.press("secondary-n");
+    page.click("new-model");
+    page.click("choose-foot-0");
+    // The cross closes the window from everywhere, and the next one begins with its first page.
+    page.click("card-close");
+    page.press("secondary-n");
+    assert!(is_there(&mut page, "create"));
+    page.click("new-model");
+    page.click("choose-foot-0");
+    page.click("build-done");
+    page.click("create");
+    let made = page.lists().profiles[0].clone();
+    assert_eq!(gpu_of(&mut page, made.id), "NVIDIA GeForce GTX 1050 Ti");
+}
+
 /// None of the ready devices fits it, and that is no reason to have none.
 #[gpui_kit::test]
 fn on_a_weak_computer_a_device_can_still_be_put_together(cx: &mut TestAppContext) {

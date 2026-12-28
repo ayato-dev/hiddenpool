@@ -13,6 +13,7 @@ use hp_domain::command::system::{FolderKind, FolderUsage, StorageUsage};
 use hp_domain::command::{Command, Request};
 use hp_domain::error::CommandError;
 use hp_domain::settings::LogLevel;
+use hp_platform::private::is_private;
 use hp_ui::components::places::{Place, Places, PlacesLook};
 use hp_ui::components::search_field::SearchField;
 use hp_ui::components::setting_row::{Note, SettingRow};
@@ -147,6 +148,8 @@ pub struct SettingsScreen {
     autostart: Option<AutostartView>,
     autostart_refusal: Option<CommandError>,
     folders: Vec<(FolderKind, PathBuf)>,
+    /// Other accounts of this computer can open the data.
+    is_shared: bool,
     /// How large they were when they were measured the last time.
     sizes: Option<Vec<FolderUsage>>,
     is_measuring: bool,
@@ -203,6 +206,7 @@ impl SettingsScreen {
             autostart: None,
             autostart_refusal: None,
             folders: Vec::new(),
+            is_shared: false,
             sizes: None,
             is_measuring: false,
             licenses: Some(licenses).filter(|file| file.is_file()),
@@ -263,10 +267,12 @@ impl SettingsScreen {
     /// Where the folders are is known at once. To measure them may take minutes, so nobody begins
     /// anew before that has come to its end.
     fn measure_folders(&mut self, cx: &mut Context<Self>) {
-        let folders = Ui::global(cx).env.folders().into_iter();
+        let env = &Ui::global(cx).env;
+        let folders = env.folders().into_iter();
         self.folders = folders
             .map(|(kind, path)| (kind, path.to_owned()))
             .collect();
+        self.is_shared = !is_private(&env.roots.data);
         if std::mem::replace(&mut self.is_measuring, true) {
             return;
         }
@@ -404,7 +410,7 @@ impl SettingsScreen {
                     ))
                     .into_any_element()
             }
-            Row::Logs => folder_row(title, &Ui::global(cx).env.roots.logs(), None, cx),
+            Row::Logs => folder_row(title, &Ui::global(cx).env.roots.logs(), None, None, cx),
             Row::Report => SettingRow::new(Icon::Copy, Tone::Sky, title)
                 .child(button(
                     "copy-report",
@@ -481,7 +487,12 @@ impl SettingsScreen {
             let size = size.map(|folder| i18n::file_size(folder.bytes, cx));
             let counting = self.is_measuring;
             let counting = counting.then(|| i18n::text("settings.folder.counting", cx));
-            folder_row(i18n::text(title, cx), path, size.or(counting), cx)
+            let is_shared = self.is_shared && *kind == FolderKind::Data;
+            let shared = is_shared.then(|| {
+                let path = path.display().to_string();
+                Note::Problem(i18n::text_with("settings.folder.shared", "path", &path, cx))
+            });
+            folder_row(i18n::text(title, cx), path, shared, size.or(counting), cx)
         });
         div().children(rows).into_any_element()
     }

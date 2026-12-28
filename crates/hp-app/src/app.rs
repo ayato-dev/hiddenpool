@@ -22,6 +22,7 @@ use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
 use hp_platform::paths::{DataRoots, startup_checks};
 use hp_platform::pipe::PipeClient;
+use hp_platform::private::{is_private, make_private};
 use hp_store::Store;
 use serde_json::json;
 use tokio::runtime::Runtime;
@@ -35,6 +36,7 @@ use crate::output::err;
 use crate::paths::{control_pipe_name, resolve_root};
 use crate::start_error::{Remedy, StartError};
 use crate::ui::{self, Start, StartupNotes};
+use crate::uninstall::is_only_ours;
 use crate::{after, crash, logging};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -169,6 +171,7 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
     };
     crash::prune(&roots.crash_reports(), crash::KEPT_REPORTS);
     after::tidy(&exe);
+    keep_from_others(&roots.data);
     if let Some(folder) = roots.mode.chosen_folder(&roots.data)
         && let Err(error) = hp_platform::installed::remember_data(&exe_dir, folder)
     {
@@ -211,6 +214,22 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
         Err(error) => tracing::error!(step = "stopped", %error, "HiddenPool stopped"),
     }
     result
+}
+
+/// Somebody else at this computer has no business in the `data`. What others have beside them stays
+/// open to whom it was.
+fn keep_from_others(data: &Path) {
+    if is_private(data) {
+        return;
+    }
+    if is_only_ours(data)
+        && let Err(error) = make_private(data)
+    {
+        tracing::warn!(%error, "the folder with the data cannot be closed");
+    }
+    if !is_private(data) {
+        tracing::warn!("other accounts of this computer can open the data");
+    }
 }
 
 /// 01 §10.1: half of the logical cores, at least 2 and at most 8.

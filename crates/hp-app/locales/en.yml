@@ -186,6 +186,7 @@ settings:
     components: "Browsers and components"
     open: "Open"
     counting: "Calculating size…"
+    shared: "Other accounts on this computer can open the folder %{path}"
   copies:
     title: "Daily backup"
     hint: "Cookies, history and other browser data are not included."

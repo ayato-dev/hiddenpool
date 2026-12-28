@@ -120,7 +120,7 @@ mod tests {
         let descriptor = SecurityDescriptor::of_object(server.next.as_raw_handle()).unwrap();
         assert_eq!(descriptor.owner().unwrap(), current_user_id().unwrap());
         // Protected DACL (P) with a single allow ACE for the owner and nothing for anyone else.
-        let sddl = descriptor.to_sddl();
+        let sddl = descriptor.to_sddl().unwrap();
         let (owner, dacl) = sddl[2..].split_once("D:").unwrap();
         assert!(dacl.starts_with("P(A;;"), "{sddl}");
         assert_eq!(dacl.matches('(').count(), 1, "{sddl}");

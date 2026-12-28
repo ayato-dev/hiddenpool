@@ -1,6 +1,7 @@
 //! Thin wrappers over Win32. All `unsafe` of the workspace lives here.
 #![allow(unsafe_code, reason = "FFI to the OS")]
 
+pub mod access;
 pub mod autostart;
 pub mod browsers;
 pub mod clock;
@@ -20,15 +21,17 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::{Component, Path, Prefix};
 
-use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use ::windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree, WIN32_ERROR};
 use ::windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_KERNEL_OBJECT,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SetNamedSecurityInfoW,
 };
 use ::windows::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetSecurityDescriptorOwner, GetTokenInformation,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER, TokenUser,
+    DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+    GetTokenInformation, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use ::windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
 use ::windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -128,15 +131,34 @@ fn sid_text(sid: PSID) -> Result<String, PlatformError> {
     // SAFETY: `sid` is a valid SID and `raw` is a valid out pointer.
     unsafe { ConvertSidToStringSidW(sid, &raw mut raw) }
         .map_err(|e| os_error("ConvertSidToStringSidW", &e))?;
-    // SAFETY: on success `raw` points to a NUL-terminated string allocated by the OS.
+    // SAFETY: the call succeeded.
+    unsafe { taken_text("ConvertSidToStringSidW", raw) }
+}
+
+/// Copies and frees what the `call` has written.
+///
+/// # Safety
+///
+/// `raw` is a NUL-terminated string allocated with `LocalAlloc`, and nobody uses it afterwards.
+unsafe fn taken_text(call: &'static str, raw: PWSTR) -> Result<String, PlatformError> {
+    // SAFETY: the caller vouches for the string.
     let text = unsafe { raw.to_string() };
     // SAFETY: the string was allocated with LocalAlloc and is freed exactly once.
     let _ = unsafe { LocalFree(Some(HLOCAL(raw.0.cast()))) };
     text.map_err(|e| PlatformError::Os {
-        call: "ConvertSidToStringSidW",
+        call,
         message: e.to_string(),
     })
 }
+
+/// For the calls that answer with a number instead of leaving one behind.
+fn done(call: &'static str, status: WIN32_ERROR) -> Result<(), PlatformError> {
+    status.ok().map_err(|e| os_error(call, &e))
+}
+
+/// Who something belongs to, and who may use it.
+const TOLD: OBJECT_SECURITY_INFORMATION =
+    OBJECT_SECURITY_INFORMATION(OWNER_SECURITY_INFORMATION.0 | DACL_SECURITY_INFORMATION.0);
 
 /// A security descriptor allocated by the OS, freed on drop.
 #[derive(Debug)]
@@ -183,7 +205,7 @@ impl SecurityDescriptor {
             GetSecurityInfo(
                 HANDLE(handle),
                 SE_KERNEL_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                TOLD,
                 None,
                 None,
                 None,
@@ -191,46 +213,103 @@ impl SecurityDescriptor {
                 Some(&raw mut descriptor),
             )
         };
-        if status.0 != 0 {
-            return Err(PlatformError::Os {
-                call: "GetSecurityInfo",
-                message: format!("error {}", status.0),
-            });
-        }
+        done("GetSecurityInfo", status)?;
         Ok(Self(descriptor))
+    }
+
+    /// That of a folder or a file.
+    pub(crate) fn of_folder(path: &Path) -> Result<Self, PlatformError> {
+        let path = wide_os(path.as_os_str());
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the path is NUL-terminated and outlives the call; the out pointer is valid.
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                PCWSTR(path.as_ptr()),
+                SE_FILE_OBJECT,
+                TOLD,
+                None,
+                None,
+                None,
+                None,
+                &raw mut descriptor,
+            )
+        };
+        done("GetNamedSecurityInfoW", status)?;
+        Ok(Self(descriptor))
+    }
+
+    /// The folder has this owner from now on, and nobody but those this one lets in gets into it, nor
+    /// to what is in it and has no rights of its own. Windows begins with that and ends with the
+    /// folder, so it is open until everything is done.
+    pub(crate) fn give_to(&self, folder: &Path) -> Result<(), PlatformError> {
+        let folder = wide_os(folder.as_os_str());
+        let (mut is_there, mut is_default) = (BOOL::default(), BOOL::default());
+        let mut rights = std::ptr::null_mut();
+        // SAFETY: the descriptor is alive, and all out pointers are valid.
+        unsafe {
+            GetSecurityDescriptorDacl(
+                self.0,
+                &raw mut is_there,
+                &raw mut rights,
+                &raw mut is_default,
+            )
+        }
+        .map_err(|e| os_error("GetSecurityDescriptorDacl", &e))?;
+        let owner = self.owner_sid()?;
+        let change = |what, owner, rights| {
+            // SAFETY: the path is NUL-terminated; the owner and the rights lie inside the descriptor.
+            // All of them outlive the call.
+            let status = unsafe {
+                SetNamedSecurityInfoW(
+                    PCWSTR(folder.as_ptr()),
+                    SE_FILE_OBJECT,
+                    what,
+                    owner,
+                    None,
+                    rights,
+                    None,
+                )
+            };
+            done("SetNamedSecurityInfoW", status)
+        };
+        let closed = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        change(closed, None, Some(rights.cast_const()))?;
+        // Only the rights from above may allow this.
+        change(OWNER_SECURITY_INFORMATION, Some(owner), None)
+    }
+
+    /// Lies inside the descriptor.
+    fn owner_sid(&self) -> Result<PSID, PlatformError> {
+        let (mut sid, mut is_default) = (PSID::default(), BOOL::default());
+        // SAFETY: the descriptor is alive, and both out pointers are valid.
+        unsafe { GetSecurityDescriptorOwner(self.0, &raw mut sid, &raw mut is_default) }
+            .map_err(|e| os_error("GetSecurityDescriptorOwner", &e))?;
+        Ok(sid)
     }
 
     /// The SID of the owner in full. The text of a whole descriptor would shorten those Windows
     /// has a word for, such as `LA` for the built-in administrator.
     pub(crate) fn owner(&self) -> Result<String, PlatformError> {
-        let (mut sid, mut is_default) = (PSID::default(), BOOL::default());
-        // SAFETY: the descriptor is alive, and both out pointers are valid.
-        unsafe { GetSecurityDescriptorOwner(self.0, &raw mut sid, &raw mut is_default) }
-            .map_err(|e| os_error("GetSecurityDescriptorOwner", &e))?;
-        // The SID lies inside the descriptor.
-        sid_text(sid)
+        sid_text(self.owner_sid()?)
     }
 
-    #[cfg(test)]
-    pub(crate) fn to_sddl(&self) -> String {
-        use ::windows::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
-
-        let mut text = PWSTR::null();
-        // SAFETY: the descriptor is alive; `text` is a valid out pointer, on success a
-        // NUL-terminated string allocated with LocalAlloc, and is freed once.
+    /// `O:<SID>D:<rights>`, with the short words Windows has for some of them.
+    pub(crate) fn to_sddl(&self) -> Result<String, PlatformError> {
+        const CALL: &str = "ConvertSecurityDescriptorToStringSecurityDescriptorW";
+        let mut raw = PWSTR::null();
+        // SAFETY: the descriptor is alive; `raw` is a valid out pointer.
         unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
                 self.0,
                 SDDL_REVISION_1,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                &raw mut text,
+                TOLD,
+                &raw mut raw,
                 None,
             )
-            .unwrap();
-            let sddl = text.to_string().unwrap();
-            let _ = LocalFree(Some(HLOCAL(text.0.cast())));
-            sddl
         }
+        .map_err(|e| os_error(CALL, &e))?;
+        // SAFETY: the call succeeded.
+        unsafe { taken_text(CALL, raw) }
     }
 }
 
@@ -387,7 +466,7 @@ mod tests {
     #[test]
     fn an_owner_windows_has_a_word_for_is_told_in_full() {
         let administrators = SecurityDescriptor::from_sddl("O:S-1-5-32-544D:P").unwrap();
-        assert!(administrators.to_sddl().starts_with("O:BA"));
+        assert!(administrators.to_sddl().unwrap().starts_with("O:BA"));
         assert_eq!(administrators.owner().unwrap(), "S-1-5-32-544");
     }
 }

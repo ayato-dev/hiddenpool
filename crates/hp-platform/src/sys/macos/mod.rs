@@ -2,6 +2,7 @@
 //! the same folder for Windows.
 #![allow(unsafe_code, reason = "FFI to the OS")]
 
+pub mod access;
 pub mod autostart;
 pub mod browsers;
 pub mod clock;

@@ -221,6 +221,20 @@ fn holders(data: &Path) -> Vec<Holder> {
     holders
 }
 
+/// Whether nobody else has anything in the folder with the `data`.
+pub fn is_only_ours(data: &Path) -> bool {
+    /// The systems leave these wherever somebody has looked.
+    const OF_THE_SYSTEM: [&str; 2] = [".DS_Store", "desktop.ini"];
+    let holders = holders(data);
+    let is_known = |place: &Path| {
+        is_ours(ROOT, place)
+            || holders.iter().any(|(folder, _)| folder == place)
+            || OF_THE_SYSTEM.iter().any(|name| place.ends_with(name))
+    };
+    let mut entries = std::fs::read_dir(data).into_iter().flatten();
+    entries.all(|entry| entry.is_ok_and(|entry| is_known(&entry.path())))
+}
+
 /// Whether something in the folder of a holder is of the program. A person may have a folder of
 /// backups or downloads too.
 fn is_ours(holder: &str, place: &Path) -> bool {
@@ -354,11 +368,19 @@ mod tests {
             "tools/tor/15/firefox.exe",
             "updates/2024/drivers",
         ];
-        for name in own.iter().map(String::as_str).chain(others) {
+        let make = |name: &str| {
             let file = folder.path().join(name);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "").unwrap();
+        };
+        for name in &own {
+            make(name);
         }
+        assert!(is_only_ours(folder.path()));
+        for name in others {
+            make(name);
+        }
+        assert!(!is_only_ours(folder.path()));
         assert_eq!(delete(folder.path()), [] as [PathBuf; 0]);
         let mut left = Vec::new();
         let mut folders = vec![folder.path().to_path_buf()];

@@ -21,8 +21,7 @@ pub fn loopback_datagrams() -> io::Result<UdpSocket> {
 }
 
 /// The address this computer would send from to `to`. Sends nothing: only the system is asked.
-#[must_use]
-pub fn own_address(to: SocketAddr) -> Option<IpAddr> {
+fn own_address(to: SocketAddr) -> Option<IpAddr> {
     let any = match to {
         SocketAddr::V4(_) => IpAddr::from(Ipv4Addr::UNSPECIFIED),
         SocketAddr::V6(_) => IpAddr::from(Ipv6Addr::UNSPECIFIED),
@@ -33,13 +32,23 @@ pub fn own_address(to: SocketAddr) -> Option<IpAddr> {
     (!own.is_unspecified()).then_some(own)
 }
 
-/// The address this computer goes online from, in its own network or in that of its VPN. `None`:
-/// it is offline.
+/// The address this computer goes online from by IPv4, in its own network or in that of its VPN.
+#[must_use]
+pub fn own_ipv4() -> Option<IpAddr> {
+    own_address((Ipv4Addr::new(8, 8, 8, 8), 53).into())
+}
+
+/// The same by IPv6, which not every computer has.
+#[must_use]
+pub fn own_ipv6() -> Option<IpAddr> {
+    let somewhere = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
+    own_address((somewhere, 53).into())
+}
+
+/// The address this computer goes online from. `None`: it is offline.
 #[must_use]
 pub fn way_out() -> Option<IpAddr> {
-    let four = SocketAddr::from((Ipv4Addr::new(8, 8, 8, 8), 53));
-    let six = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
-    own_address(four).or_else(|| own_address((six, 53).into()))
+    own_ipv4().or_else(own_ipv6)
 }
 
 /// Whether both addresses of this computer belong to one network adapter. `false` when nobody

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use hp_domain::session::{Address, LaunchProblem};
 use hp_domain::{Clock, RouteId};
 use hp_fingerprint::agreed;
 use hp_ipc::worker::{CheckDepth, RouteCheck};
-use hp_platform::net::{is_virtual, way_out};
+use hp_platform::net::{is_virtual, own_ipv6, way_out};
 use hp_platform::sync::lock;
 use hp_store::Store;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore, broadcast};
@@ -301,6 +301,11 @@ impl ChecksService {
         if !report.works() || !self.is_beside(&card.way).await {
             return Bare::No;
         }
+        // Many of them carry only IPv4, and IPv6 goes past their server.
+        let six = own_ipv6().zip(report.ipv6.map(IpAddr::from));
+        if six.is_some_and(|(own, shown)| is_one(own, shown)) {
+            return Bare::Yes;
+        }
         let place = report.place.as_ref();
         let compare = |own: Option<&Address>| {
             let bare = report.ips().iter().map(|ip| is_bare(own, *ip, place));
@@ -523,6 +528,18 @@ impl ChecksService {
     }
 }
 
+/// Whether both are addresses of one computer.
+fn is_one(own: IpAddr, shown: IpAddr) -> bool {
+    match (own, shown) {
+        // It has one after another, all from the network its provider gives its home (RFC 6177).
+        (IpAddr::V6(own), IpAddr::V6(shown)) => {
+            let home = |ip: Ipv6Addr| ip.to_bits() >> (128 - 56);
+            home(own) == home(shown)
+        }
+        _ => own == shown,
+    }
+}
+
 /// Whether the address a program beside a profile shows is the `own` one of this computer. The
 /// provider of a computer may give it several of them.
 pub fn is_bare(own: Option<&Address>, shown: IpAddr, place: Option<&Place>) -> Bare {
@@ -531,7 +548,7 @@ pub fn is_bare(own: Option<&Address>, shown: IpAddr, place: Option<&Place>) -> B
         places.is_some_and(|(own, place)| own.shares_network(place))
     };
     match own {
-        Some(own) if own.ip == shown => Bare::Yes,
+        Some(own) if is_one(own.ip, shown) => Bare::Yes,
         Some(own) if !is_of_provider(own) => Bare::No,
         _ => Bare::Perhaps,
     }
@@ -598,6 +615,19 @@ mod tests {
             let bare = is_bare(Some(&own), shown.ip, shown.place.as_ref());
             assert_eq!(bare, wanted, "{shown:?}");
             assert_eq!(is_bare(None, shown.ip, shown.place.as_ref()), Bare::Perhaps);
+        }
+    }
+
+    #[test]
+    fn a_computer_has_many_addresses_of_ipv6() {
+        let own: IpAddr = "2001:db8:1:2a00:1::7".parse().unwrap();
+        for (shown, wanted) in [
+            ("2001:db8:1:2a00:9:8:7:6", true),
+            ("2001:db8:1:2a01::1", true),
+            ("2001:db8:1:2b00::1", false),
+            ("198.51.100.7", false),
+        ] {
+            assert_eq!(is_one(own, shown.parse().unwrap()), wanted, "{shown}");
         }
     }
 

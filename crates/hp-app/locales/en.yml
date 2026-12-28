@@ -476,11 +476,11 @@ broken:
     moved: "The proxy has changed country. New location: %{place}."
     own_moved: "The computer’s IP has changed: the VPN may be off. New location: %{place}."
     unsure: "The proxy’s IP has changed: it may be switched off. New location: %{place}."
-    bare: "The proxy is switched off and lets traffic through directly."
+    bare: "The proxy is switched off or lets traffic through directly."
     unclear: "The IP address the profile goes out with could not be verified."
   refused:
     way_broken: "The proxy “%{name}” is not working."
-    way_bare: "The proxy “%{name}” is switched off and lets traffic through directly."
+    way_bare: "The proxy “%{name}” is switched off or lets traffic through directly."
     way_unsure: "The proxy “%{name}” may be switched off: its IP address is in the country of this computer."
     restart: "Could not restart: the proxy is not working."
   safe: "The real IP is hidden."
@@ -1083,8 +1083,8 @@ gate:
     never_again_few: "Do not ask again for these profiles"
     never_again_many: "Do not ask again for these profiles"
   bare:
-    title: "The proxy is switched off"
-    text: "It lets traffic through directly, and sites will see the real IP address of this computer."
+    title: "The proxy does not hide the IP address"
+    text: "It is switched off or lets traffic through directly. Sites will see the real IP address of this computer."
     title_unsure: "The proxy may be switched off"
     text_unsure: "Its IP address is in the country of this computer. If the proxy is switched off, sites will see the real IP address."
   place:
@@ -1398,7 +1398,7 @@ query:
 
 refusals:
   way_broken: "This proxy is not working. Choose another one."
-  way_bare: "This proxy is switched off and lets traffic through directly."
+  way_bare: "This proxy is switched off or lets traffic through directly."
   way_unsure: "This proxy may be switched off: its IP address is in the country of this computer."
   direct_forbidden: "Going online without a proxy is blocked in Settings."
   transfer_not_one: "This file contains no HiddenPool profiles."

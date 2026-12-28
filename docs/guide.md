@@ -58,12 +58,13 @@ This happens when a local client (Happ, v2ray, Clash) loses its server but keeps
 
 Starting with 0.2.3, HiddenPool keeps one connection open through such a program. When the program is switched off or over, that connection breaks. New connections of the profile wait at that moment: if the address is the same, pages go on loading within a fraction of a second; if it isn't, the profile goes offline and HiddenPool asks what to do. It also compares the external IP address while you are using sites: every 5 seconds for local proxies and a VPN of the computer, once a minute for other proxies. For local proxies it compares the address of datagrams (UDP) as well. If they come out elsewhere, because the next server of the client doesn't carry them, no more are sent: pages go on, and calls work again when the profile is opened anew.
 
-A profile doesn't open through such a program unasked while it lets everything through: HiddenPool compares the address it comes out at with the address of your computer. Sometimes that address can't be found out, for example when the client has also made itself the proxy of the whole system. Then HiddenPool asks if the program comes out in the country of your computer, and remembers your answer for this proxy until it comes out at another provider. If you have blocked going online without a proxy in the settings, such a profile doesn't open at all.
+A profile doesn't open through such a program unasked while it lets everything through: HiddenPool compares the addresses it comes out at, IPv4 and IPv6, with those of your computer. Sometimes that address can't be found out, for example when the client has also made itself the proxy of the whole system. Then HiddenPool asks if the program comes out in the country of your computer, and remembers your answer for this proxy until it comes out at another provider. If you have blocked going online without a proxy in the settings, such a profile doesn't open at all.
 
-There are two cases HiddenPool can't close:
+There are three cases HiddenPool can't close:
 
 - **Bypass rules in the client itself.** Happ and similar programs often come with a rule such as "Russian sites go direct". Those sites see your real address although all the others see the VPN. Turn the rule off.
 - **The client starts passing traffic straight through without breaking a single connection.** A site may then see your real address until the next comparison, up to 5 seconds.
+- **The client begins to pass only IPv6 straight through while the profile is open.** HiddenPool compares IPv6 when the profile opens, not every 5 seconds.
 
 Through a local proxy, the names of the sites a profile opens are also asked of Cloudflare, Google or Quad9: a name that leads to your computer or your router is not opened. They are asked through the same proxy, so they see its address and not yours.
 

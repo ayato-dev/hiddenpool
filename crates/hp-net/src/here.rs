@@ -5,7 +5,7 @@
 //! asked about by the same way, never of the system (see [`crate::names`]).
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket as StdUdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket as StdUdpSocket};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -13,16 +13,13 @@ use futures::future::BoxFuture;
 use hp_platform::sync::lock;
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
-use hp_platform::net::own_address;
+use hp_platform::net::{own_ipv4, own_ipv6};
 
 use crate::dial::{Dialer, System, prepared};
 use crate::names::Names;
 
 /// How long an answer of Windows about our address is good for.
 const FRESH: Duration = Duration::from_millis(200);
-
-/// Any address of the internet will do: nothing is sent there.
-const SOMEWHERE: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53);
 
 #[derive(Debug)]
 pub struct Here {
@@ -46,8 +43,7 @@ enum Seen {
 impl Here {
     /// Sends nothing: Windows only tells where it would send from.
     pub fn now() -> Self {
-        let six = Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888);
-        let (four, six) = (own_address(SOMEWHERE), own_address((six, 53).into()));
+        let (four, six) = (own_ipv4(), own_ipv6());
         // Many a VPN carries only IPv4, and IPv6 goes past it from the real address.
         let goes_along =
             |six: &IpAddr| four.is_none_or(|four| hp_platform::net::share_adapter(four, *six));
@@ -72,7 +68,7 @@ impl Here {
             let bound = StdUdpSocket::bind((ip, 0));
             bound.is_err_and(|error| error.kind() == io::ErrorKind::AddrNotAvailable)
         };
-        let now = own_address(SOMEWHERE);
+        let now = own_ipv4();
         let Some(four) = self.four else {
             // Without any address the profile has begun offline, and nobody knows its place.
             return now.is_some() || self.six.is_none_or(is_lost);
@@ -134,6 +130,8 @@ impl Dialer for Here {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use tokio::net::TcpListener;
 
     use super::*;
@@ -142,7 +140,7 @@ mod tests {
 
     #[tokio::test]
     async fn everything_leaves_from_the_address_of_the_beginning() {
-        let own = own_address(SOMEWHERE).unwrap_or(LOOPBACK);
+        let own = own_ipv4().unwrap_or(LOOPBACK);
         let here = Here::at(Some(own), None);
         let listener = TcpListener::bind((own, 0)).await.unwrap();
         let (stream, accepted) = tokio::join!(

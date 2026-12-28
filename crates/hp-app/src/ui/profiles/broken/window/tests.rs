@@ -917,11 +917,11 @@ fn the_proxy_that_does_not_work_is_called_by_its_name(cx: &mut TestAppContext) {
     );
     assert_eq!(
         refused(Answer::Through(route), "way_bare"),
-        "Прокси «198.51.100.1:1080» отключён и пропускает трафик напрямую."
+        "Прокси «198.51.100.1:1080» отключён или пропускает трафик напрямую."
     );
     assert_eq!(
         refused(Answer::Restart, "way_bare"),
-        "Этот прокси отключён и пропускает трафик напрямую."
+        "Этот прокси отключён или пропускает трафик напрямую."
     );
     assert_eq!(
         refused(Answer::Bare, "direct_forbidden"),

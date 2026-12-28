@@ -7,9 +7,18 @@ use std::path::Path;
 use hp_platform::files::replace;
 use serde_json::{Map, Value};
 
-/// Sets the values at paths such as `profile.exit_type` and keeps the rest. A file nobody can
-/// read any more is put aside and begun anew.
+/// Sets the values at paths such as `profile.exit_type` and keeps the rest.
 pub fn patch_json(path: &Path, values: &[(&str, Value)]) -> io::Result<()> {
+    change_json(path, |document| {
+        for (at, value) in values {
+            let at: Vec<&str> = at.split('.').collect();
+            set(document, &at, value.clone());
+        }
+    })
+}
+
+/// A file nobody can read any more is put aside and begun anew.
+pub fn change_json(path: &Path, change: impl FnOnce(&mut Map<String, Value>)) -> io::Result<()> {
     let mut document = match fs::read(path) {
         Ok(bytes) => {
             if let Ok(Value::Object(document)) = serde_json::from_slice(&bytes) {
@@ -23,18 +32,20 @@ pub fn patch_json(path: &Path, values: &[(&str, Value)]) -> io::Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => Map::new(),
         Err(e) => return Err(e),
     };
-    for (path, value) in values {
-        set(&mut document, path, value.clone());
-    }
+    change(&mut document);
     replace(path, &serde_json::to_vec(&document)?)
 }
 
-fn set(document: &mut Map<String, Value>, path: &str, value: Value) {
-    let Some((first, rest)) = path.split_once('.') else {
-        document.insert(path.to_owned(), value);
+/// Sets the value under these names, one inside the other.
+pub fn set(document: &mut Map<String, Value>, at: &[&str], value: Value) {
+    let Some((first, rest)) = at.split_first() else {
         return;
     };
-    let inner = document.entry(first).or_insert(Value::Null);
+    if rest.is_empty() {
+        document.insert((*first).to_owned(), value);
+        return;
+    }
+    let inner = document.entry(*first).or_insert(Value::Null);
     if !inner.is_object() {
         *inner = Value::Object(Map::new());
     }

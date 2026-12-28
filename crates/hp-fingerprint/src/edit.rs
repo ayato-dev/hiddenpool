@@ -67,7 +67,7 @@ pub fn edited(
     edit: &IdentityEdit,
     computer: &Computer,
 ) -> Result<Identity, EditProblem> {
-    let mut new = identity.clone();
+    let mut new = covered(identity.clone(), computer);
     let engine = identity.engine();
     let parts = &edit.parts;
     if let Some(kind) = parts.device {
@@ -165,13 +165,13 @@ pub fn edited(
     {
         device.model.clear();
     }
-    Ok(self::whole(new, computer))
+    Ok(covered(new, computer))
 }
 
 /// Whoever has words of their own for this computer has the browser told the whole of it. Up to
 /// version 0.2.2 the fonts were not among that, and pages found all that are installed.
 #[must_use]
-pub fn whole(mut identity: Identity, computer: &Computer) -> Identity {
+pub fn covered(mut identity: Identity, computer: &Computer) -> Identity {
     let has_own_words = identity.device.is_none() && identity.user_agent.is_some();
     if let Machine::AliasMode { fonts, .. } = &mut identity.machine
         && has_own_words

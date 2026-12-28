@@ -9,8 +9,8 @@ use hp_domain::identity::{
 };
 use hp_domain::profile::EngineId;
 use hp_fingerprint::{
-    Draw, built, choices, edited, generate, grown_into, languages, outgrown, stock_fonts,
-    taken_over, whole,
+    Draw, built, choices, covered, edited, generate, grown_into, languages, outgrown, stock_fonts,
+    taken_over,
 };
 
 /// What the seed 07…07 draws for its hardware, worked out by a separate implementation of
@@ -200,7 +200,7 @@ fn a_profile_the_engine_has_drawn_stays_as_it_is() {
     };
     assert!(old.is_drawn());
     assert_eq!(outgrown(&old, &computer()), []);
-    assert_eq!(whole(old.clone(), &computer()), old);
+    assert_eq!(covered(old.clone(), &computer()), old);
     let edit = |edit: &str| {
         let edit: IdentityEdit = serde_json::from_str(edit).unwrap();
         edited(&old, &edit, &computer()).unwrap()
@@ -218,7 +218,7 @@ fn a_profile_the_engine_has_drawn_stays_as_it_is() {
         user_agent: own.user_agent.clone(),
         ..old.clone()
     };
-    assert_eq!(whole(from_before, &computer()), own);
+    assert_eq!(covered(from_before, &computer()), own);
     // The person agrees to a change after the computer has got another Windows.
     let mut updated = old;
     updated.os = windows("10");

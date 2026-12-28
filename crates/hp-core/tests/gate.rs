@@ -17,10 +17,11 @@ use common::{
 };
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::event::CoreEvent;
+use hp_domain::identity::{Machine, ReplaceReason};
 use hp_domain::profile::EngineId;
 use hp_domain::route::NetProblem;
 use hp_domain::session::{LaunchProblem, Session, SessionState};
-use hp_domain::{Clock as _, RouteId, SystemClock};
+use hp_domain::{Clock as _, ProfileId, RouteId, SystemClock};
 use hp_engines::{EngineIndex, Packages, TOOLS};
 use hp_fingerprint::sample::Entry;
 use hp_net::world::{Kind, Outside, page_with, proxy, vpn};
@@ -306,6 +307,39 @@ async fn a_new_profile_takes_the_place_of_its_proxy() {
     )
     .await;
     assert_eq!(kept["history"].as_array().unwrap().len(), 1);
+}
+
+/// Version 0.2.2 told the browser of a profile with a User-Agent of its own nothing about fonts, and
+/// pages found all that are installed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_agent_of_0_2_2_does_not_open_the_fonts_of_the_person() {
+    let shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    let id: ProfileId = serde_json::from_value(shop.profile.clone()).unwrap();
+    let identities = shop.core.store.identities();
+    let (mut old, _) = identities.get(id).await.unwrap();
+    let words = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0.0.0 Safari/537.36";
+    old.machine = Machine::ALIASMODE;
+    old.user_agent = Some(words.to_owned());
+    let stored = identities.replace(id, old, ReplaceReason::Edit).await;
+    stored.unwrap();
+
+    // The start fits the profile to its proxy, and the next one finds it fitted.
+    for _ in 0..2 {
+        shop.runs("fail").await;
+        let args = shop.args().unwrap();
+        assert!(args.contains("America/Chicago"), "{args}");
+        assert!(args.contains("enumeration_allowlist"), "{args}");
+        shop.close().await;
+    }
+    let of = json!({ "profile_id": shop.profile });
+    let shown = ask(&shop.core, "fingerprint_get", of).await;
+    assert_ne!(shown["identity"]["machine"]["fonts"], Value::Null);
+    // Without the words it is still this computer, and not the one the engine would draw.
+    let usual = json!({ "profile_id": shop.profile, "user_agent": "" });
+    ask(&shop.core, "fingerprint_update", usual).await;
+    let (now, _) = identities.get(id).await.unwrap();
+    assert!(now.user_agent.is_none() && !now.is_drawn(), "{now:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

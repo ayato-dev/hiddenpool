@@ -256,6 +256,7 @@ impl ProfilesService {
     pub async fn fingerprint(&self, id: ProfileId) -> Result<FingerprintOutput, CoreError> {
         let (identity, history) = self.store.identities().get(id).await?;
         let computer = self.read_computer().await?;
+        let identity = hp_fingerprint::covered(identity, &computer);
         let card = self.store.profiles().get(id).await?;
         let own = identity.user_agent.as_deref();
         let version = card.engine_version.as_ref().map_or("", VersionId::as_str);

@@ -269,7 +269,7 @@ impl Parts {
         let identities = self.store.identities();
         let (identity, _) = identities.get(id).await.map_err(internal(id))?;
         let computer = self.profiles.read_computer().await.map_err(internal(id))?;
-        let identity = hp_fingerprint::whole(identity, &computer);
+        let identity = hp_fingerprint::covered(identity, &computer);
         let changes = hp_fingerprint::outgrown(&identity, &computer);
         if changes.is_empty() {
             return Ok((identity, computer.monitor));
@@ -377,15 +377,15 @@ impl Parts {
         let id = ready.card.id;
         match verdict {
             Verdict::Agrees => {}
-            // The next start goes its own way again, with what the profile had.
-            Verdict::Fit(geo) if !wishes.purpose.is_seen() || ready.is_astray => {
+            Verdict::Fit(geo) => {
+                // Astray, the next start goes its own way again, with what the profile had.
+                if wishes.purpose.is_seen() && !ready.is_astray {
+                    let fitted = self.store.identities().fit(id, geo.clone()).await;
+                    fitted.map_err(internal(id))?;
+                }
                 ready.identity.geo = Some(geo);
             }
             Verdict::Accept(_) if !wishes.purpose.is_seen() => {}
-            Verdict::Fit(geo) => {
-                let fitted = self.store.identities().fit(id, geo).await;
-                ready.identity = fitted.map_err(internal(id))?;
-            }
             Verdict::Accept(place) => {
                 let place = serde_json::to_string(&place).map_err(internal(id))?;
                 let noted = self.store.profiles().accept_place(id, place).await;

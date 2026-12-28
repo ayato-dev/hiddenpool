@@ -28,7 +28,7 @@ use hp_domain::profile::EngineId;
 
 pub use devices::models;
 pub use draw::Draw;
-pub use edit::{built, edited, grown_into, outgrown, whole};
+pub use edit::{built, covered, edited, grown_into, outgrown};
 pub use fonts::stock_fonts;
 pub use geo::{GeoBase, GeoError};
 pub use languages::languages;

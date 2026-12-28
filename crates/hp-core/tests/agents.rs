@@ -615,6 +615,21 @@ async fn the_person_is_asked_about_the_tab_in_front() {
     );
     told.unwrap();
     assert_eq!(asked["site"], "https://two.example");
+
+    // Or the one it goes to.
+    let asks = Rights::default().with(Area::UsePages, Rule::Ask);
+    give(&core, &claude, asks).await;
+    let to = json!({ "profile_id": id, "url": "three.example/c?user=ada" });
+    for command in ["page_navigate", "tab_open"] {
+        let (told, asked) =
+            tokio::join!(claude.call(command, to.clone()), answers(&core, true, "no"));
+        told.unwrap();
+        assert_eq!(asked["site"], "https://three.example", "{command}");
+    }
+    let is_kept = |journal: &Value| journal[1]["command"] == "page_navigate";
+    let journal = until(&core, "agent_journal", json!({ "limit": 50 }), is_kept).await;
+    let sites = [0, 1].map(|ix| &journal[ix]["site"]);
+    assert_eq!(sites, ["https://three.example"; 2]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

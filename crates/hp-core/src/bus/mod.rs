@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use hp_domain::agent::{Area, Wish};
 use hp_domain::command::cookies::{CookieClear, CookieExport, CookieImport, CookieList};
+use hp_domain::command::pages::{PageNavigate, Place, TabOpen};
 use hp_domain::command::registry::CommandName;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute, ProfileStop};
 use hp_domain::command::{
@@ -22,6 +23,7 @@ use hp_domain::command::{
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::{OperationId, RequestId};
+use hp_domain::page;
 use hp_domain::{AgentId, Clock};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, broadcast};
 
@@ -205,9 +207,18 @@ impl Core {
         self.dispatch(envelope).await
     }
 
-    /// The site of the page a command is for.
+    /// The site a command is for: the one it goes to, or that of its page.
     pub(crate) async fn site_of(&self, command: &Command, caller: &Caller) -> Option<String> {
-        let place = command.place()?;
+        let here = self.site_at(command.place(), caller).await;
+        match command {
+            Command::PageNavigate(PageNavigate { url, .. }) => Some(page::site(url)),
+            Command::TabOpen(TabOpen { url, .. }) => url.as_deref().map(page::site),
+            _ => here,
+        }
+    }
+
+    async fn site_at(&self, place: Option<Place>, caller: &Caller) -> Option<String> {
+        let place = place?;
         let task = self.inner.sessions.pages(place.profile_id, caller).ok()?;
         task.pages.site(&task.worker, place.tab_id).await
     }

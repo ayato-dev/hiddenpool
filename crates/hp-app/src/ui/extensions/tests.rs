@@ -218,6 +218,22 @@ fn a_window_goes_with_its_extension(cx: &mut TestAppContext) {
     assert!(page.window.debug_bounds("card-close").is_some());
 }
 
+/// The button that brings the rows back goes itself, and the keyboard must not go with it.
+#[gpui_kit::test]
+fn the_keyboard_is_in_the_list_after_a_search_that_found_nothing(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let root = tempfile::tempdir().unwrap();
+    page.ask(ExtensionAdd {
+        source: folder(root.path(), "Notes", false),
+    });
+    page.go_to(Section::Extensions);
+    page.press("secondary-f");
+    page.write("nothing like it");
+    page.click("empty-action");
+    page.press("enter");
+    assert!(page.window.debug_bounds("card-close").is_some());
+}
+
 #[gpui_kit::test]
 fn every_package_that_is_dropped_is_added(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);

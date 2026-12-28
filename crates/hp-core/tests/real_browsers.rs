@@ -1287,10 +1287,11 @@ async fn are_in_the_dock(core: &TestCore, ids: &Value, browsers: &Path) {
     names.sort();
     assert_eq!(names, ["Shop 1", "Shop 2"]);
     ask(core, "profile_stop", json!({ "profile_ids": ids })).await;
-    while state(core).await.is_some() {
+    let since = Instant::now();
+    while std::fs::read_dir(&folder).unwrap().next().is_some() {
+        assert!(since.elapsed() < PATIENCE, "a copy stays");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
 }
 
 /// Each under a button of its own with its picture, and the windows its pages open are there too.

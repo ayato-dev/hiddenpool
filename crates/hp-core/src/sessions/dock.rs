@@ -80,7 +80,7 @@ fn dress(
         message: "the browser has none".to_owned(),
     })?;
     if folder.exists() {
-        clear_away(vec![folder.to_path_buf()]);
+        clear_away([folder.to_path_buf()]);
     }
     std::fs::create_dir_all(folder)?;
     if let Some(all) = folder.parent() {
@@ -90,7 +90,7 @@ fn dress(
     let copy = clone_as(&app, folder, card.name.as_str(), icns, heaviest);
     let inside = program.strip_prefix(&app).map_err(std::io::Error::other)?;
     copy.map(|copy| copy.join(inside))
-        .inspect_err(|_| clear_away(vec![folder.to_path_buf()]))
+        .inspect_err(|_| clear_away([folder.to_path_buf()]))
 }
 
 /// The copies nobody runs from.
@@ -108,15 +108,15 @@ fn left_in(folder: &Path) -> Vec<PathBuf> {
 /// The places are free at once, and what was there is deleted in the background. Nobody waits for the
 /// program that writes down the crashes of Chromium: it leaves a moment after its browser and needs
 /// nothing from there any more.
-fn clear_away(copies: Vec<PathBuf>) {
-    if copies.is_empty() {
-        return;
-    }
+fn clear_away(copies: impl IntoIterator<Item = PathBuf>) {
     let aside = copies.into_iter().map(|folder| {
         let aside = folder.with_extension(Uuid::new_v4().to_string());
         std::fs::rename(folder, &aside).map(|()| aside)
     });
     let aside: Vec<_> = aside.collect();
+    if aside.is_empty() {
+        return;
+    }
     tokio::task::spawn_blocking(move || {
         for folder in aside {
             if let Err(error) = folder.and_then(|folder| remove_folder(&folder)) {
@@ -164,7 +164,7 @@ impl SessionsService {
         let mut entries = self.entries();
         let copy = entries.get_mut(&id).and_then(|entry| entry.copy.take());
         drop(entries);
-        copy.map(|folder| clear_away(vec![folder])).is_some()
+        copy.map(|folder| clear_away([folder])).is_some()
     }
 
     /// The browser neither shows a window nor ends. Nobody waits for that twice: should it be the copy,

@@ -55,8 +55,8 @@ const DOCK: Grid = Grid {
 const LOGO: f32 = 10.;
 /// Between the picture and what stands on it.
 const RING: f32 = 1.;
-/// How light the plate is behind every picture. A lighter one would be lost on a light bar, and macOS
-/// takes it for white and makes it black in its dark style.
+/// How light the plate is behind every picture. A lighter one would be lost on a light bar, and a darker
+/// one behind the picture.
 const GROUND: f32 = 0.85;
 
 /// A pixel of the smallest icon.

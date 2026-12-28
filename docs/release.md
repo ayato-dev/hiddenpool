@@ -100,4 +100,5 @@ microphone again.
 ## Changing the key
 
 Add the new public key to `UPDATE_KEYS` as the second one and release a version signed with the old key. Sign the
-next versions with the new key. Take the old one out of the list when nearly everybody has updated.
+next versions with the new key. Take the old one out of the list when nearly everybody has updated. The `publish`
+step fails when the key in the secrets fits none in the list.

@@ -544,12 +544,12 @@ async fn a_package_the_store_has_not_signed_is_not_from_the_store() {
 
 /// Somebody answers in the place of the store. The hash is in the same answer, so it fits.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_update_is_looked_at_as_strictly_as_what_a_person_adds() {
+async fn what_comes_has_to_be_what_the_store_has_promised() {
     let shelf = Shelf::open().await;
     shelf.put_addon("1.5", &json!([]));
     let core = core_with_stores(shelf.stores()).await;
     let notes = json!({ "source": "https://addons.mozilla.org/en-US/firefox/addon/notes/" });
-    ask(&core, "extension_add", notes).await;
+    ask(&core, "extension_add", notes.clone()).await;
     // An old version with a hole in it, under a new number.
     shelf.put_addon("1.0", &json!([]));
     let page = shelf.answers.lock().unwrap()["/addon/notes/"].clone();
@@ -569,7 +569,7 @@ async fn an_update_is_looked_at_as_strictly_as_what_a_person_adds() {
     std::fs::write(&file, clock("1.0")).unwrap();
     let id = ask(&core, "extension_add", json!({ "source": file })).await["id"].take();
     let extensions = core.store.extensions();
-    let known = extensions.get(serde_json::from_value(id.clone()).unwrap());
+    let known = extensions.get(serde_json::from_value(id).unwrap());
     let mut known = known.await.unwrap();
     known.card.origin = Origin::ChromeStore;
     extensions.put(known).await.unwrap();
@@ -586,6 +586,9 @@ async fn an_update_is_looked_at_as_strictly_as_what_a_person_adds() {
 
     let updates = ask(&core, "extension_check_updates", json!({})).await;
     assert_eq!(updates, json!({ "updated": 0, "waiting": 0 }));
+    // Nor does a person get it.
+    let added = core.dispatch(ui_env("extension_add", notes)).await;
+    assert!(added.is_err(), "{added:?}");
     let library = library(&core).await;
     let told = |name: &str| {
         let mut cards = cards(&library).iter();

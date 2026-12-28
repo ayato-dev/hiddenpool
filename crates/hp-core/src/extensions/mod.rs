@@ -232,11 +232,12 @@ impl ExtensionsService {
             }
             Wanted::Mozilla(name) => {
                 let addon = self.addon(&name).await?;
-                let newest = &addon.newest;
+                let newest = addon.newest;
                 let package = self.package(&newest.address, Some(&newest.sha256)).await?;
                 let asked = Asked {
                     family: Some(Family::Firefox),
                     browser_id: Some(addon.gecko_id),
+                    version: Some(newest.version),
                     is_vouched_for: true,
                     ..Asked::default()
                 };
@@ -590,18 +591,18 @@ impl ExtensionsService {
     }
 
     async fn bring(&self, known: &Stored, newer: &Next) -> Result<Version, PackageProblem> {
-        let (package, version, key) = match newer {
+        let (package, key) = match newer {
             Next::InStore(newer) => {
                 let package = self.package(&newer.address, Some(&newer.sha256));
-                (package.await?, Some(newer.version.clone()), None)
+                (package.await?, None)
             }
-            Next::Released(package) => (self.released(package).await?, None, package.key()),
+            Next::Released(package) => (self.released(package).await?, package.key()),
         };
         let told = &known.card.description;
         let asked = Asked {
             family: Some(told.family),
             browser_id: Some(told.browser_id.clone()),
-            version,
+            version: Some(newer.version().to_owned()),
             is_vouched_for: true,
             is_signed_by_store: known.card.origin == Origin::ChromeStore,
             key,

@@ -23,6 +23,7 @@ use hp_domain::AgentId;
 use hp_domain::command::{Caller, Command, CommandBus as _, Envelope, OperationOutcome, Reply};
 use hp_domain::error::ErrorCode;
 use hp_domain::id::RequestId;
+use hp_domain::identity::{Machine, ReplaceReason};
 use hp_domain::session::{Session, SessionState};
 use hp_fingerprint::sample::Entry;
 use hp_net::world::{Kind, Outside, proxy, vpn};
@@ -190,6 +191,25 @@ async fn way(core: &TestCore, outside: &Outside, through: Through) -> (Value, im
     (route, server)
 }
 
+/// The fingerprint of a profile after a check of it.
+async fn checked(core: &TestCore, engine: &str, id: &Value) -> Value {
+    let since = Instant::now();
+    ask(core, "fingerprint_check", id.clone()).await;
+    let shown = loop {
+        let shown = ask(core, "fingerprint_get", id.clone()).await;
+        if shown["checking"]["state"] != "running" {
+            break shown;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    eprintln!("{engine}: checked in {:?}", since.elapsed());
+    assert!(shown["checking"].is_null(), "{}", shown["checking"]);
+    for finding in shown["checked"]["findings"].as_array().unwrap() {
+        eprintln!("{engine}: {finding}");
+    }
+    shown
+}
+
 /// A page sees what the fingerprint says, drawn by chance and chosen by a person.
 /// Checks the fingerprint as it was drawn and after each of the changes `by_hand`, where "most"
 /// stands for all this computer lets a person choose.
@@ -216,21 +236,8 @@ async fn shows_its_fingerprint(engine: &str, by_hand: &[Value]) {
             eprintln!("{engine}: {edit}");
             ask(&core, "fingerprint_update", edit).await;
         }
-        let since = Instant::now();
-        ask(&core, "fingerprint_check", id.clone()).await;
-        let shown = loop {
-            let shown = ask(&core, "fingerprint_get", id.clone()).await;
-            if shown["checking"]["state"] != "running" {
-                break shown;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        };
-        eprintln!("{engine}: checked in {:?}", since.elapsed());
-        assert!(shown["checking"].is_null(), "{}", shown["checking"]);
+        let shown = checked(&core, engine, &id).await;
         let findings = shown["checked"]["findings"].as_array().unwrap();
-        for finding in findings {
-            eprintln!("{engine}: {finding}");
-        }
         // Without a graphics card a browser has no WebGL. Firefox has none on a hidden desktop
         // and without a window on a Mac either.
         let may_miss = engine == "camoucat" || std::env::var_os("HIDDENPOOL_NO_CARD").is_some();
@@ -631,6 +638,34 @@ async fn aliasmode_shows_its_fingerprint() {
         "time_zone": "Europe/Paris", "geolocation": place, "webrtc": "connections",
         "screen": { "width": SCREEN.0, "height": SCREEN.1 } });
     shows_its_fingerprint("aliasmode", &[by_hand]).await;
+}
+
+/// The machine of such a profile comes from its seed, and this one draws a laptop at 125 % on Windows.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn a_profile_of_0_2_2_has_the_scale_of_the_monitor() {
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let profile = json!({ "name": "Real", "engine": "aliasmode", "route_ids": [route] });
+    let id = ask(&core, "profile_create", profile).await["profiles"][0]["id"].take();
+    let profile = serde_json::from_value(id.clone()).unwrap();
+    let identities = core.store.identities();
+    let (mut old, _) = identities.get(profile).await.unwrap();
+    old.machine = Machine::ALIASMODE;
+    old.seed = serde_json::from_value(json!("2d63d80ec872a160e1b02eb68edf0b21")).unwrap();
+    let stored = identities.replace(profile, old, ReplaceReason::Edit).await;
+    stored.unwrap();
+    let shown = checked(&core, "aliasmode", &json!({ "profile_id": id })).await;
+    let findings = shown["checked"]["findings"].as_array().unwrap();
+    let scale = findings
+        .iter()
+        .filter(|finding| finding["aspect"] == "density" || finding["aspect"] == "headers");
+    let outcomes: Vec<&Value> = scale.map(|finding| &finding["outcome"]).collect();
+    assert_eq!(outcomes, ["fine", "fine"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

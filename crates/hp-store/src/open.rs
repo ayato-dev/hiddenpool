@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use hp_domain::Clock;
 use hp_domain::backup::CopyKind;
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use crate::backup;
 use crate::error::StoreError;
@@ -54,14 +54,7 @@ pub(crate) fn open(data_root: &Path, clock: &dyn Clock) -> Result<Opened, StoreE
     if application_id != 0 && application_id != APPLICATION_ID {
         return Err(StoreError::ForeignFile(path));
     }
-    quick_check(&conn)?;
-    let version = pragma_i64(&conn, "user_version")?;
-    if version > LATEST_SCHEMA {
-        return Err(StoreError::NewerSchema {
-            found: version,
-            known: LATEST_SCHEMA,
-        });
-    }
+    let version = check(&conn)?;
     if existed && version < LATEST_SCHEMA {
         backup::make(&conn, data_root, CopyKind::PreMigrate, clock)?;
     }
@@ -111,14 +104,29 @@ fn as_corruption<T>(result: Result<T, rusqlite::Error>) -> Result<T, StoreError>
     })
 }
 
-fn quick_check(conn: &Connection) -> Result<(), StoreError> {
+/// Whether the database is whole and this program knows its schema. Answers with that.
+fn check(conn: &Connection) -> Result<i64, StoreError> {
     let verdict: String =
         as_corruption(conn.pragma_query_value(None, "quick_check", |r| r.get(0)))?;
-    if verdict == "ok" {
-        Ok(())
-    } else {
-        Err(StoreError::Corrupted(verdict))
+    if verdict != "ok" {
+        return Err(StoreError::Corrupted(verdict));
     }
+    let found = pragma_i64(conn, "user_version")?;
+    if found > LATEST_SCHEMA {
+        let known = LATEST_SCHEMA;
+        return Err(StoreError::NewerSchema { found, known });
+    }
+    Ok(found)
+}
+
+/// Whether the copy of the database could take its place.
+pub(crate) fn check_copy(copy: &Path) -> Result<(), StoreError> {
+    let conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    // An empty file would pass for a new database.
+    if as_corruption(pragma_i64(&conn, "application_id"))? != APPLICATION_ID {
+        return Err(StoreError::ForeignFile(copy.to_path_buf()));
+    }
+    check(&conn).map(|_| ())
 }
 
 #[cfg(test)]

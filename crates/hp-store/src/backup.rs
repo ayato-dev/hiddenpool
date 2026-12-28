@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::error::StoreError;
 use crate::migrations::migrations;
-use crate::open::{APPLICATION_ID, database_path};
+use crate::open::{check_copy, database_path};
 use crate::repo::{agents, extensions, identities, profiles, seals};
 
 const FOLDER: &str = "backups";
@@ -332,6 +332,17 @@ pub fn copies(data_root: &Path) -> Vec<Copy> {
     all
 }
 
+/// The latest copy that can take the place of the database.
+#[must_use]
+pub fn latest_whole(data_root: &Path) -> Option<Copy> {
+    copies(data_root).into_iter().find(|copy| {
+        let checked = check_copy(&data_root.join(FOLDER).join(&copy.name));
+        checked
+            .inspect_err(|error| tracing::warn!(%error, copy = copy.name, "a copy is of no use"))
+            .is_ok()
+    })
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Wanted {
     name: String,
@@ -379,13 +390,7 @@ fn replace(
         return Err(StoreError::CopyGone);
     }
     let copy = data_root.join(FOLDER).join(&name);
-    let conn = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let id: i64 = conn.pragma_query_value(None, "application_id", |row| row.get(0))?;
-    let verdict: String = conn.pragma_query_value(None, "quick_check", |row| row.get(0))?;
-    drop(conn);
-    if id != APPLICATION_ID || verdict != "ok" {
-        return Err(StoreError::Corrupted(verdict));
-    }
+    check_copy(&copy)?;
     let database = database_path(data_root);
     let copied = fs::copy(&copy, new).map_err(StoreError::io_at(&copy));
     copied.and_then(|_| {

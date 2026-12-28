@@ -21,7 +21,7 @@ use hp_domain::route::{Line, Password, Protocol, Way, parse_line};
 use hp_domain::settings::Settings;
 use hp_domain::{AgentId, Clock, ProfileId};
 use hp_platform::test_support::MemoryKeychain;
-use hp_store::{KeyMark, NewRoute, Store, Vault, copies, want_back};
+use hp_store::{KeyMark, NewRoute, Store, Vault, copies, latest_whole, want_back};
 use rusqlite::Connection;
 use serde_json::json;
 use tempfile::TempDir;
@@ -400,6 +400,30 @@ async fn a_copy_that_cannot_come_back_changes_nothing_and_is_told() {
     assert!(!desk.dir.path().join("hiddenpool.db.new").exists());
     store.close().await.unwrap();
     assert!(!desk.start().await.is_as_before(), "it is told once");
+}
+
+/// Whoever cannot start the program cannot choose another one either.
+#[tokio::test]
+async fn the_latest_copy_that_can_come_back_is_offered() {
+    let desk = Desk::new();
+    let store = desk.start().await;
+    for day in 0..4 {
+        desk.it_is(NOW + day * DAY);
+        desk.copy(&store, CopyKind::Daily).await;
+    }
+    store.close().await.unwrap();
+    let [empty, broken, newer, whole] = &desk.files()[..] else {
+        panic!("not four copies")
+    };
+    std::fs::write(empty, "").unwrap();
+    std::fs::write(broken, "no database at all").unwrap();
+    let conn = Connection::open(newer).unwrap();
+    conn.pragma_update(None, "user_version", 9999).unwrap();
+    drop(conn);
+    let offered = || latest_whole(desk.dir.path()).map(|copy| copy.created_at);
+    assert_eq!(offered(), Some(NOW));
+    std::fs::write(whole, "").unwrap();
+    assert_eq!(offered(), None);
 }
 
 #[tokio::test]

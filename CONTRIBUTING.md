@@ -16,6 +16,7 @@
 | `hp-extensions` | Extension packages |
 | `hp-store` | The SQLite database |
 | `hp-crypto` | Encryption of secrets, profiles and files |
+| `hp-memfs` | The process that keeps the files of a disposable profile in memory on Windows |
 | `hp-ipc` | The channel between the app and its helper processes |
 | `hp-platform` | Everything specific to Windows or macOS. The only crate that may use `unsafe` |
 
@@ -33,6 +34,9 @@ cargo deny --all-features check
 
 - Tests never use the internet. Tests that launch a real browser are marked `ignored`; the comment at the
   top of the file explains how to run them.
+- On Windows, the tests of folders in memory need [WinFsp](https://github.com/winfsp/winfsp), which
+  `.github/winfsp.sh` installs from an administrator's Git Bash. Without it they pass and check nothing.
+  Don't read the source of its `memfs` sample or of `memfs-winfsp-rs`: both are under the GPL.
 - Interface texts live in `crates/hp-app/locales`, in both `en.yml` and `ru.yml`. A test checks that the
   two files have the same keys. Write them the way a system dialog would: short, neutral, no jokes.
 - An error message says what happened and what to do about it.

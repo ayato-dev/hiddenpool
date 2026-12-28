@@ -373,9 +373,26 @@ async fn works_for_an_agent(engine: &str, device: &str) {
     let opened = call("profile_launch", launch).await.unwrap();
     assert_eq!(opened[0]["state"], "running", "{opened}");
     eprintln!("{engine}: open for the agent after {:?}", since.elapsed());
+    let look = json!({ "profile_id": id });
+    // Whoever types an address into the start page goes past the proxy. That of Firefox comes a
+    // little later than its tab, and on a slow computer there is an empty one beside it by then.
+    let since = Instant::now();
+    let start = loop {
+        let mut tabs = call("tab_list", look.clone()).await.unwrap();
+        let tabs = tabs.as_array_mut().unwrap();
+        let is_empty = |tab: &Value| ["", "about:blank"].contains(&tab["url"].as_str().unwrap());
+        if let Some(start) = tabs.iter_mut().find(|tab| !is_empty(tab)) {
+            break start.take();
+        }
+        assert!(since.elapsed() < PATIENCE, "no start page");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    eprintln!("{engine}: {} after {:?}", start["url"], since.elapsed());
+    let there = json!({ "profile_id": id, "tab_id": start["tab_id"] });
+    let refused = call("page_snapshot", there).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::PageProblem);
     let go = json!({ "profile_id": id, "url": "http://site.test/" });
     call("page_navigate", go).await.unwrap();
-    let look = json!({ "profile_id": id });
     let seen = call("page_snapshot", look.clone()).await.unwrap();
     let elements = seen["elements"].as_str().unwrap().to_owned();
     let of = |words: &str| {

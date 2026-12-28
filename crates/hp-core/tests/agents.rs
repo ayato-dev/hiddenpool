@@ -338,8 +338,8 @@ async fn a_browser_of_the_person_stays_theirs_when_agents_may_use_it() {
     ask(&core, "profile_update", managed).await;
     let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
     ask(&core, "profile_launch", launch).await;
-    let page = json!({ "profile_id": id });
-    claude.call("page_snapshot", page).await.unwrap();
+    let page = json!({ "profile_id": id, "url": "https://shop.example" });
+    claude.call("page_navigate", page).await.unwrap();
     let stop = json!({ "profile_ids": [id] });
     let (told, asked) = tokio::join!(
         claude.call("profile_stop", stop.clone()),
@@ -409,10 +409,11 @@ async fn what_the_person_has_taken_stays_theirs_with_another_proxy() {
     let list = until(&core, "session_list", json!({}), is_open_again).await;
     assert_eq!(list[0]["hold"], json!({ "who": "person" }));
     let press = json!({ "profile_id": id, "keys": "Enter" });
-    let refused = claude.call("page_press_key", press.clone()).await;
+    let refused = claude.call("page_press_key", press).await;
     assert_eq!(code(&refused), "PROFILE_WITH_PERSON");
     ask(&core, "profile_take", take(false)).await;
-    claude.call("page_press_key", press).await.unwrap();
+    let page = json!({ "profile_id": id, "url": "https://shop.example" });
+    claude.call("page_navigate", page).await.unwrap();
 }
 
 /// What a yes is for is written into the question, even when it is nothing yet.

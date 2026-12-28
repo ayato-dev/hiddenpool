@@ -178,6 +178,55 @@ async fn an_agent_works_with_the_pages_of_a_profile() {
     }
 }
 
+/// Whoever types an address into the start page goes to files of the computer and past the proxy.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pages_of_the_browser_itself_are_not_for_agents() {
+    let (core, id) = with_profile().await;
+    let claude = agent("Claude");
+    launch(&core, &claude, &id).await;
+    let call = async |name: &str, mut params: Value| {
+        params["profile_id"] = id.clone();
+        send(&core, &claude, name, params).await
+    };
+    let types = json!({ "x": 9, "y": 9, "text": "file:///C:/a.txt", "submit": true });
+    for (name, params) in [
+        ("page_type", types.clone()),
+        ("page_press_key", json!({ "keys": "a" })),
+        ("page_click", json!({ "ref": "e2" })),
+        ("page_scroll", json!({ "to": "bottom" })),
+        ("page_evaluate", json!({ "script": "return 1" })),
+        ("page_text", json!({})),
+        ("page_snapshot", json!({})),
+        ("page_screenshot", json!({})),
+        ("page_wait_for", json!({ "text": "a" })),
+    ] {
+        assert_eq!(
+            call(name, params).await,
+            Err(ErrorCode::PageProblem),
+            "{name}"
+        );
+    }
+    let is_untouched = async || {
+        let tab = call("tab_list", json!({})).await.unwrap()[0].take();
+        assert_eq!(
+            (&tab["url"], &tab["title"]),
+            (&json!("chrome://newtab/"), &json!(""))
+        );
+    };
+    is_untouched().await;
+
+    // It goes elsewhere from there.
+    call("page_go", json!({ "direction": "reload" }))
+        .await
+        .unwrap();
+    let site = json!({ "url": "https://back.example/" });
+    call("page_navigate", site).await.unwrap();
+    call("page_snapshot", json!({})).await.unwrap();
+    // This site leads back while the mouse is on its way.
+    assert_eq!(call("page_type", types).await, Err(ErrorCode::PageProblem));
+    is_untouched().await;
+}
+
 /// Agents send several calls at once, and none of them knows of the others.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_tab_stays_however_many_are_closed_at_once() {
@@ -203,6 +252,8 @@ async fn a_profile_has_one_master_and_the_person_comes_first() {
     let (claude, cursor) = (agent("Claude"), agent("Cursor"));
     launch(&core, &claude, &id).await;
     let on = json!({ "profile_id": id });
+    let shop = json!({ "profile_id": id, "url": "https://shop.example" });
+    send(&core, &claude, "page_navigate", shop).await.unwrap();
     let press = json!({ "profile_id": id, "keys": "Enter" });
     send(&core, &claude, "page_press_key", press.clone())
         .await
@@ -297,9 +348,7 @@ async fn a_profile_opened_by_a_person_is_theirs() {
     ask(&core, "profile_update", managed).await;
     let session = launch(&core, &Caller::Ui, &id).await;
     assert_eq!(session["hold"], json!({ "who": "nobody" }));
-    send(&core, &agent("Claude"), "page_snapshot", on)
-        .await
-        .unwrap();
+    send(&core, &agent("Claude"), "tab_list", on).await.unwrap();
 }
 
 /// A browser with a channel ends with the program, so it is closed as a person would do it.

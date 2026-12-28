@@ -225,6 +225,13 @@ impl Tab {
         self.state.borrow().address.clone()
     }
 
+    /// Waits until the page is at an address like that.
+    pub async fn until_at(&self, is_wanted: impl Fn(&str) -> bool) {
+        let mut state = self.state.subscribe();
+        // The other end lives as long as this tab.
+        let _ = state.wait_for(|state| is_wanted(&state.address)).await;
+    }
+
     pub(crate) fn note(&self, change: impl FnOnce(&mut State)) {
         self.state.send_modify(change);
     }

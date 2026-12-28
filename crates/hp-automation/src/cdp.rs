@@ -597,14 +597,21 @@ fn begin(
 /// A tab is shown to others when it can be worked with.
 async fn settle_in(tab: Arc<Tab>, link: Arc<Link>, tabs: Arc<Tabs>) {
     let Link::Cdp(page) = &*link else { return };
+    let before = tab.state.borrow().documents;
     let ready = async {
         // It tells when a tab that has crashed is there again.
         page.ask("Inspector.enable", json!({})).await?;
         page.ask("Page.enable", json!({})).await?;
-        page.enable(&page.session).await
+        page.enable(&page.session).await?;
+        page.frames().await
     };
     match ready.await {
-        Ok(()) => {
+        Ok(frames) => {
+            // What a page opens in a new tab has come before the tab begins to tell.
+            tab.note(|state| match frames.into_iter().next() {
+                Some(main) if state.documents == before => state.address = main.address,
+                _ => {}
+            });
             tab.look_at_stage().await;
             tabs.show(tab);
         }

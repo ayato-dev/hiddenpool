@@ -385,7 +385,11 @@ async fn works_like_a_person(driver: &Driver) {
     let opened = driver.tab(went.opened_tab.expect("a new tab")).unwrap();
     let second = Condition::Text("Two".to_owned());
     opened.wait(&second, patience).await.unwrap();
-    assert!(opened.about().await.is_active);
+    let about = opened.about().await;
+    assert!(
+        about.is_active && about.url.ends_with("/second"),
+        "{about:?}"
+    );
     let count = driver.tabs().len();
     opened.close().await.unwrap();
     assert_eq!(driver.tabs().len(), count - 1);

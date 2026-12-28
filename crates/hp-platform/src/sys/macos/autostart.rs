@@ -13,6 +13,7 @@ use objc2_foundation::{
 };
 
 use crate::PlatformError;
+use crate::files::remove;
 
 /// `SMAppServiceStatusRequiresApproval`.
 const REFUSED: NSInteger = 2;
@@ -92,10 +93,7 @@ fn command_of(bytes: &[u8]) -> Option<Vec<String>> {
 fn write_in(folder: &Path, name: &str, command: Option<&[String]>) -> Result<(), PlatformError> {
     let file = file(folder, name);
     let Some(command) = command else {
-        return match std::fs::remove_file(file) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
-            _ => Ok(()),
-        };
+        return Ok(remove(&file)?);
     };
     let command: Vec<_> = command
         .iter()

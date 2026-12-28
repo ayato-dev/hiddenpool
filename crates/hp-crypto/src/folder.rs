@@ -1,7 +1,7 @@
 //! Folders inside a stream (09 §4.5): what is packed, and what may come out of it again.
 
 use std::borrow::Cow;
-use std::fs::{self, File};
+use std::fs::{self, DirEntry, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -50,8 +50,9 @@ pub type Progress<'a> = &'a mut dyn FnMut(u64) -> bool;
 /// What a folder weighs without what is left out.
 pub fn weigh(folder: &Path, is_left_out: &dyn Fn(&str) -> bool) -> Result<u64, FolderProblem> {
     let mut size = 0;
-    walk(folder, is_left_out, &mut |_, path| {
-        let about = path.metadata()?;
+    walk(folder, is_left_out, &mut |_, entry| {
+        // Windows has told this together with the name, so no file is opened for it.
+        let about = entry.metadata()?;
         size += if about.is_file() { about.len() } else { 0 };
         Ok(())
     })?;
@@ -63,7 +64,7 @@ pub fn weigh(folder: &Path, is_left_out: &dyn Fn(&str) -> bool) -> Result<u64, F
 fn walk(
     folder: &Path,
     is_left_out: &dyn Fn(&str) -> bool,
-    visit: &mut dyn FnMut(&str, &Path) -> Result<(), FolderProblem>,
+    visit: &mut dyn FnMut(&str, &DirEntry) -> Result<(), FolderProblem>,
 ) -> Result<(), FolderProblem> {
     let mut rest = Vec::new();
     if folder.exists() {
@@ -71,7 +72,7 @@ fn walk(
     }
     while let Some((folder, prefix)) = rest.pop() {
         let mut entries: Vec<_> = fs::read_dir(&folder)?.collect::<Result<_, _>>()?;
-        entries.sort_by_key(fs::DirEntry::file_name);
+        entries.sort_by_key(DirEntry::file_name);
         for entry in entries {
             let name = entry.file_name();
             let name = name.to_str().ok_or(FolderProblem::Name)?;
@@ -80,7 +81,7 @@ fn walk(
             if is_left_out(&name) || !(kind.is_file() || kind.is_dir()) {
                 continue;
             }
-            visit(&name, &entry.path())?;
+            visit(&name, &entry)?;
             if kind.is_dir() {
                 rest.push((entry.path(), format!("{name}/")));
             }
@@ -176,14 +177,14 @@ impl<W: Write> Packer<W> {
         progress: Progress<'_>,
     ) -> Result<(), FolderProblem> {
         let mut done = 0;
-        walk(folder, is_left_out, &mut |name, path| {
+        walk(folder, is_left_out, &mut |name, entry| {
             let name: Vec<_> = name.split('/').map(escaped).collect();
             let inside = format!("{under}/{}", name.join("/"));
-            if path.is_dir() {
+            if entry.file_type()?.is_dir() {
                 let mut header = plain(EntryType::Directory, 0);
                 self.0.append_data(&mut header, inside, io::empty())?;
             } else {
-                done += self.put_after(&inside, path, done, progress)?;
+                done += self.put_after(&inside, &entry.path(), done, progress)?;
             }
             Ok(())
         })

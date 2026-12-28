@@ -420,7 +420,8 @@ impl Placed {
                 }
                 std::fs::create_dir_all(aside.archives(id))?;
                 files::mark_foreign(&aside, id, generation)?;
-                std::fs::rename(from, aside.archive(id, generation, files::WHOLE))?;
+                let archive = aside.archive(id, generation, files::WHOLE);
+                patiently(|| std::fs::rename(&from, &archive))?;
                 let found = files::find(&aside, id, sealed.envelope.key_id);
                 if found != Some(generation) {
                     return Err(TransferProblem::Damaged);
@@ -434,7 +435,7 @@ impl Placed {
             if let Some(key) = &data.cookie_key {
                 hp_engines::bind_cookie_key(&from, key)?;
             }
-            std::fs::rename(from, aside.path(id))?;
+            patiently(|| std::fs::rename(&from, aside.path(id)))?;
         }
         Ok(())
     }

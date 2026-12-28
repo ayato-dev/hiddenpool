@@ -10,6 +10,7 @@ use flate2::bufread::GzDecoder;
 use hp_domain::clock::format_utc_date;
 use hp_domain::engine::InstallProblem;
 use hp_domain::geo::GeoBaseState;
+use hp_platform::files::patiently;
 use hp_platform::sync::lock;
 use reqwest::StatusCode;
 use tokio_util::sync::CancellationToken;
@@ -283,8 +284,8 @@ fn put_in_place(folder: &Path, month: &str, is_good: fn(&GeoPaths) -> bool) -> R
     }
     let place = paths(folder, month, file);
     // The cities come last: the base is here as soon as they are.
-    std::fs::rename(&new.networks, &place.networks)?;
-    std::fs::rename(&new.cities, &place.cities)?;
+    patiently(|| std::fs::rename(&new.networks, &place.networks))?;
+    patiently(|| std::fs::rename(&new.cities, &place.cities))?;
     for entry in std::fs::read_dir(folder)?.filter_map(Result::ok) {
         let path = entry.path();
         let is_ours = entry.file_name().to_str().is_some_and(is_geo_file);

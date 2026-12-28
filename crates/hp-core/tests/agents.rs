@@ -313,6 +313,31 @@ async fn the_browser_of_the_person_is_closed_only_with_their_word() {
     assert_eq!(sessions[0]["state"], "running");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extension_of_the_person_leaves_their_browser_only_with_their_word() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let id = profile(&core).await;
+    for (more, wanted) in [
+        (json!({}), "profile_launch_delete"),
+        (
+            json!({ "allow_direct": true }),
+            "profile_launch_direct_delete",
+        ),
+    ] {
+        let mut launch = json!({ "profile_ids": [id], "remove_foreign": true });
+        let all = launch.as_object_mut().unwrap();
+        all.extend(more.as_object().unwrap().clone());
+        let (told, asked) = tokio::join!(
+            claude.call("profile_launch", launch),
+            answers(&core, false, "no")
+        );
+        assert_eq!(code(&told), "CONSENT_REFUSED");
+        assert_eq!(asked["command"], wanted);
+    }
+    assert_eq!(ask(&core, "session_list", json!({})).await, json!([]));
+}
+
 /// A profile that goes without a proxy.
 async fn profile(core: &TestCore) -> Value {
     let new = json!({ "name": "Mine", "engine": "aliasmode", "route_ids": [RouteId::DIRECT] });

@@ -228,9 +228,17 @@ impl Core {
         let mut wish = command.wish()?;
         let sessions = &self.inner.sessions;
         match command {
-            Command::ProfileLaunch(ProfileLaunch { profile_ids, .. }) => {
+            Command::ProfileLaunch(ProfileLaunch {
+                profile_ids,
+                remove_foreign,
+                ..
+            }) => {
                 if sessions.goes_direct(profile_ids, Purpose::Work).await {
                     wish.add(Area::Direct);
+                }
+                // The person has put those extensions there, with whatever they keep.
+                if *remove_foreign {
+                    wish.add(Area::Delete);
                 }
             }
             Command::ProfileStop(ProfileStop { profile_ids, .. })

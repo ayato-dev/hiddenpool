@@ -1988,6 +1988,8 @@ agents:
     session_list: "View open profiles"
     profile_launch: "Open profiles"
     profile_launch_direct: "Open profiles without a proxy"
+    profile_launch_delete: "Open profiles and remove the extensions you installed that can change the proxy"
+    profile_launch_direct_delete: "Open profiles without a proxy and remove the extensions you installed that can change the proxy"
     profile_update_direct: "Turn off the question about opening without a proxy"
     profile_stop: "Close profiles"
     profile_stop_delete: "Close profiles you are using"

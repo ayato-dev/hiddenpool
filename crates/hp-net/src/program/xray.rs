@@ -142,6 +142,7 @@ fn cover(server: &Server, stream: &mut Map<String, Value>) {
             alpn,
             ech,
             pin,
+            checked_name,
         } => {
             let mut settings = json!({ "serverName": or_host(name) });
             if matches!(server.speech, Speech::Hysteria2 { .. }) {
@@ -152,11 +153,14 @@ fn cover(server: &Server, stream: &mut Map<String, Value>) {
                     settings["alpn"] = json!(alpn);
                 }
             }
-            if !ech.is_empty() {
-                settings["echConfigList"] = json!(ech);
-            }
-            if !pin.is_empty() {
-                settings["pinnedPeerCertSha256"] = json!(pin);
+            for (key, told) in [
+                ("echConfigList", ech),
+                ("pinnedPeerCertSha256", pin),
+                ("verifyPeerCertByName", checked_name),
+            ] {
+                if !told.is_empty() {
+                    settings[key] = json!(told);
+                }
             }
             ("tls", Some(("tlsSettings", settings)))
         }
@@ -258,7 +262,15 @@ mod tests {
             format!("vless://{ID}@h.example:443?type=grpc&security=tls&serviceName=a&mode=multi"),
             format!("vless://{ID}@h.example:443?type=httpupgrade&security=tls&alpn=http%2F1.1"),
             format!("vless://{ID}@h.example:443?type=xhttp&security=reality&pbk={PBK}&fp=safari"),
-            format!("vless://{ID}@1.2.3.4:443?security=tls&pcs={pin}&fp=edge"),
+            format!("vless://{ID}@1.2.3.4:443?security=tls&pcs={pin},{pin}&fp=edge"),
+            format!("vless://{ID}@1.2.3.4:443?security=tls&sni=a.b&vcn=b.c,d.e&allowInsecure=1"),
+            format!("vless://{ID}@192.168.1.2:80?encryption=none&security=none&type=ws&path=/a"),
+            format!(
+                "vless://{ID}@h.example:443?type=xhttp&security=tls&ech=AEX%2BDQ&extra=\
+                 %7B%22noGRPCHeader%22%3Atrue%2C%22xmux%22%3A%7B%22maxConcurrency%22%3A\
+                 %2216-32%22%2C%22hKeepAlivePeriod%22%3A30%7D%7D"
+            ),
+            "trojan://a@h.example:443?ech=https%3A%2F%2F1.1.1.1%2Fdns-query".into(),
             format!("vmess://{ID}@h.example:443?encryption=zero"),
             "trojan://a@[2001:db8::1]:443?fp=ios".into(),
             format!(
@@ -266,6 +278,7 @@ mod tests {
                  &down=100&pinSHA256={pin}"
             ),
             "hy2://a@h.example".into(),
+            "hy2://a@h.example:443?mport=20000-30000".into(),
         ] {
             let mut test = Command::new(&xray)
                 .args(["run", "-test", "-config", "stdin:"])

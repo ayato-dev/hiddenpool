@@ -17,6 +17,7 @@ use common::{TestCore, core_in, core_with_catalogue, core_with_stores, test_core
 use hp_core::TestHooks;
 use hp_domain::command::{CommandBus as _, Reply};
 use hp_domain::error::ErrorCode;
+use hp_domain::extension::Origin;
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use hp_extensions::ChromeId;
@@ -47,6 +48,8 @@ struct Shelf {
     address: String,
     answers: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     is_broken: Arc<AtomicBool>,
+    /// Whoever asks hears nothing for as long as somebody has this.
+    pause: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Shelf {
@@ -55,13 +58,16 @@ impl Shelf {
         let address = format!("http://{}", listener.local_addr().unwrap());
         let answers: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
         let is_broken = Arc::<AtomicBool>::default();
+        let pause = Arc::<tokio::sync::Mutex<()>>::default();
         let (shelf, broken) = (Arc::clone(&answers), Arc::clone(&is_broken));
+        let paused = Arc::clone(&pause);
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut request = vec![0; 8192];
                 let length = stream.read(&mut request).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
                 let path = request.split(' ').nth(1).unwrap_or_default();
+                drop(paused.lock().await);
                 let answer = {
                     let shelf = shelf.lock().unwrap();
                     let found = shelf.iter().find(|(part, _)| path.contains(part.as_str()));
@@ -87,6 +93,7 @@ impl Shelf {
             address,
             answers,
             is_broken,
+            pause,
         }
     }
 
@@ -132,6 +139,31 @@ fn unpacked(folder: &Path, version: &str) -> PathBuf {
     std::fs::create_dir_all(folder).unwrap();
     std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
     folder.to_path_buf()
+}
+
+/// The window shows its name in the language of the person, and an agent may know another one.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_extension_is_found_by_its_name_in_any_language() {
+    let core = test_core().await;
+    let folder = core.dir.path().join("clock");
+    let manifest = json!({ "manifest_version": 3, "name": "__MSG_name__", "version": "1.0",
+        "default_locale": "en" });
+    unpacked(&folder, "1.0");
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    for (language, name) in [("en", "Clock"), ("ru", "Часы")] {
+        let texts = folder.join("_locales").join(language);
+        std::fs::create_dir_all(&texts).unwrap();
+        let name = json!({ "name": { "message": name } }).to_string();
+        std::fs::write(texts.join("messages.json"), name).unwrap();
+    }
+    let card = ask(&core, "extension_add", json!({ "source": folder })).await;
+    let id = profile(&core, "aliasmode", json!({ "added": [card["id"]] })).await;
+    for (query, found) in [("ext:=Clock", 1), ("ext:=часы", 1), ("-ext:=Часы", 0)] {
+        let list = ask(&core, "profile_list", json!({ "query": query })).await;
+        let items = list["items"].as_array().unwrap();
+        assert_eq!(items.len(), found, "{query}");
+        assert!(items.iter().all(|card| card["id"] == id));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -196,6 +228,29 @@ async fn an_addon_of_firefox_is_added_and_brought_up_to_date() {
             .await
             .contains("extension_not_found")
     );
+}
+
+/// A store may take its time. What the person does meanwhile is newer than its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_library_changes_while_a_store_is_asked() {
+    let shelf = Shelf::open().await;
+    shelf.put_addon("1.0", &json!(["storage"]));
+    let core = core_with_stores(shelf.stores()).await;
+    let source = json!({ "source": "https://addons.mozilla.org/en-US/firefox/addon/notes/" });
+    let id = ask(&core, "extension_add", source).await["id"].take();
+    shelf.put_addon("2.0", &json!(["storage"]));
+    let paused = shelf.pause.lock().await;
+    let delete = async {
+        while library(&core).await["is_checking"] != true {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        ask(&core, "extension_delete", json!({ "extension_ids": [id] })).await;
+        drop(paused);
+    };
+    let look = ask(&core, "extension_check_updates", json!({}));
+    let (updates, ()) = tokio::join!(look, delete);
+    assert_eq!(updates, json!({ "updated": 0, "waiting": 0 }));
+    assert_eq!(cards(&library(&core).await).len(), 0);
 }
 
 /// The folder of an extension in the library.
@@ -266,6 +321,20 @@ async fn a_profile_tells_which_of_its_extensions_has_no_files() {
         opened.contains("no_extension") && opened.contains("Clock"),
         "{opened}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_extension_is_remembered_until_it_comes_back() {
+    let core = test_core().await;
+    let source = unpacked(&core.dir.path().join("work"), "1.0");
+    let id = ask(&core, "extension_add", json!({ "source": source })).await["id"].take();
+    let extensions = core.store.extensions();
+    let stored = extensions.list().await.unwrap().remove(0);
+    ask(&core, "extension_delete", json!({ "extension_ids": [id] })).await;
+    let told = stored.card.description.browser_id.clone();
+    assert_eq!(extensions.deleted().await.unwrap(), [told]);
+    extensions.put(stored).await.unwrap();
+    assert_eq!(extensions.deleted().await.unwrap(), [] as [&str; 0]);
 }
 
 /// Whoever puts the copy back finds everything it names.
@@ -531,6 +600,28 @@ async fn a_package_the_store_has_not_signed_is_not_from_the_store() {
     std::fs::write(&file, package).unwrap();
     let added = ask(&core, "extension_add", json!({ "source": file })).await;
     assert_eq!(added["browser_id"], author.id().to_string());
+
+    // A newer version of what is from the store has to be from there as well.
+    let extensions = core.store.extensions();
+    let mut of_store = extensions.list().await.unwrap().remove(0);
+    of_store.card.origin = Origin::ChromeStore;
+    extensions.put(of_store).await.unwrap();
+    let newer = r#"{ "manifest_version": 3, "name": "A", "version": "2" }"#;
+    let newer = author.crx(&zip(&[("manifest.json", newer)]));
+    let app = format!(
+        r#"<gupdate><app appid="{}"><updatecheck status="ok" version="2" codebase="{}/newer"
+        hash_sha256="{}"/></app></gupdate>"#,
+        author.id(),
+        shelf.address,
+        hash(&newer)
+    );
+    shelf.put("/crx?response=updatecheck", app);
+    shelf.put("/newer", newer);
+    ask(&core, "extension_check_updates", json!({})).await;
+    let same = library(&core).await["extensions"][0].take();
+    let told = (&same["version"], &same["problem"]);
+    assert_eq!(told, (&json!("1"), &json!("signature")));
+
     for source in ["", "what is this", "https://example.com/a.crx"] {
         let answer = refused(&core, "extension_add", json!({ "source": source })).await;
         assert!(answer.contains("extension_unclear"), "{source}: {answer}");
@@ -539,6 +630,63 @@ async fn a_package_the_store_has_not_signed_is_not_from_the_store() {
         library(&core).await["extensions"].as_array().unwrap().len(),
         1
     );
+}
+
+/// Somebody answers in the place of the store. The hash is in the same answer, so it fits.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_comes_has_to_be_what_the_store_has_promised() {
+    let shelf = Shelf::open().await;
+    shelf.put_addon("1.5", &json!([]));
+    let core = core_with_stores(shelf.stores()).await;
+    let notes = json!({ "source": "https://addons.mozilla.org/en-US/firefox/addon/notes/" });
+    ask(&core, "extension_add", notes.clone()).await;
+    // An old version with a hole in it, under a new number.
+    shelf.put_addon("1.0", &json!([]));
+    let page = shelf.answers.lock().unwrap()["/addon/notes/"].clone();
+    let page = String::from_utf8(page).unwrap();
+    shelf.put(
+        "/addon/notes/",
+        page.replace(r#""version":"1.0""#, r#""version":"9.0""#),
+    );
+
+    // One of the Chrome Web Store whose newer version only its author has signed.
+    let author = Author::new();
+    let clock = |version: &str| {
+        let manifest = json!({ "manifest_version": 3, "name": "Clock", "version": version });
+        author.crx(&package(&manifest))
+    };
+    let file = core.dir.path().join("clock.crx");
+    std::fs::write(&file, clock("1.0")).unwrap();
+    let id = ask(&core, "extension_add", json!({ "source": file })).await["id"].take();
+    let extensions = core.store.extensions();
+    let known = extensions.get(serde_json::from_value(id).unwrap());
+    let mut known = known.await.unwrap();
+    known.card.origin = Origin::ChromeStore;
+    extensions.put(known).await.unwrap();
+    let newer = clock("2.0");
+    let answer = format!(
+        r#"<gupdate><app appid="{}"><updatecheck status="ok" version="2.0"
+        codebase="{}/files/clock.crx" hash_sha256="{}"/></app></gupdate>"#,
+        author.id(),
+        shelf.address,
+        hash(&newer)
+    );
+    shelf.put("response=updatecheck", answer);
+    shelf.put("/files/clock.crx", newer);
+
+    let updates = ask(&core, "extension_check_updates", json!({})).await;
+    assert_eq!(updates, json!({ "updated": 0, "waiting": 0 }));
+    // Nor does a person get it.
+    let added = core.dispatch(ui_env("extension_add", notes)).await;
+    assert!(added.is_err(), "{added:?}");
+    let library = library(&core).await;
+    let told = |name: &str| {
+        let mut cards = cards(&library).iter();
+        let card = cards.find(|card| card["name"]["first"] == name).unwrap();
+        (card["version"].clone(), card["problem"].clone())
+    };
+    assert_eq!(told("Notes"), (json!("1.5"), json!("another_one")));
+    assert_eq!(told("Clock"), (json!("1.0"), json!("signature")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -563,6 +711,17 @@ async fn sets_reach_the_browsers_and_follow_the_library() {
     let given = json!({ "profile_ids": [id], "add": [notes] });
     ask(&core, "profile_extensions", given).await;
     let folder = core.dir.path().join("profiles").join(id.as_str().unwrap());
+    let known = library(&core).await;
+    // What an extension has kept in the profile.
+    let kept_by = |id: &Value| {
+        let card = cards(&known).iter().find(|card| card["id"] == *id);
+        let settings = folder.join("browser/Default/Local Extension Settings");
+        settings.join(card.unwrap()["browser_id"].as_str().unwrap())
+    };
+    let kept = [&clock, &notes].map(kept_by);
+    for place in &kept {
+        std::fs::create_dir_all(place).unwrap();
+    }
     let runs = async || {
         let launch = json!({ "profile_ids": [id], "allow_direct": true });
         ask(&core, "profile_launch", launch).await;
@@ -615,6 +774,8 @@ async fn sets_reach_the_browsers_and_follow_the_library() {
     );
     assert_eq!(loaded(&runs().await), 0);
     close().await;
+    // Only one of them is gone from the library as well.
+    assert_eq!(kept.map(|place| place.exists()), [true, false]);
 
     // One that the person has put there and that may change the proxy.
     let default = folder.join("browser").join("Default");

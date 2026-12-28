@@ -130,8 +130,9 @@ A preset works only in the browser it was made for: Chrome and Firefox name the 
    | What | If you turn it off |
    | --- | --- |
    | Cookies, history and sign-ins | You have to sign in to the accounts again on the other computer |
+   | Downloaded files | They stay on this computer |
    | Proxies | The profile arrives without a proxy, and the file has neither its address nor its password |
-   | Extensions | The profile arrives without extensions |
+   | Extensions | The profile arrives without extensions and without what they have saved, such as the vault of a wallet |
    | Notes, tags, groups and stages | Whoever gets the file doesn't see them |
 
 3. Choose a password. With cookies it is required. Without them you can leave it out, but then anybody can read the file, so proxy passwords are not saved in it.
@@ -139,13 +140,15 @@ A preset works only in the browser it was made for: Chrome and Firefox name the 
 
 When importing, you can take the proxies from the file, take none or choose your own. If you paste several, the profiles get them in turn.
 
-Cookies, sign-ins, saved passwords, history, bookmarks and site data come along. Browser settings, site permissions and open tabs don't: in a file from a stranger they could make the browser start programs or go around the proxy.
+Cookies, sign-ins, saved passwords, history, bookmarks and site data come along. Browser settings, site permissions and open tabs don't: in a file from a stranger they could make the browser start programs or go around the proxy. Extensions you added inside Chrome itself, not through HiddenPool, have to be installed again: HiddenPool names them after the export.
 
-A profile with its own password moves encrypted. Its proxy can stay behind, but notes and tags remain inside, under the profile password. You give such a profile a proxy of your own after unlocking it.
+A profile with its own password moves encrypted. Its proxy can stay behind, but notes, tags, downloaded files and the data of extensions remain inside, under the profile password. You give such a profile a proxy of your own after unlocking it.
 
 A profile that already exists there is not added again: sites could link two profiles with the same fingerprint.
 
-Profiles move between Windows and macOS too, and stay signed in. Windows, Mac, Linux, Android and iPhone profiles remain the same device to sites. A profile with the **Real** device takes on the hardware of the new computer; HiddenPool offers to update its fingerprint the first time you open it.
+Profiles move between Windows and macOS too, and stay signed in. Only a site that tied a sign-in to the old computer, as Google could in Chrome profiles up to version 0.2.2, asks for the password again.
+
+Windows, Mac, Linux, Android and iPhone profiles remain the same device to sites. A profile with the **Real** device shows the graphics card and screen of the new computer. HiddenPool asks about that only when the new computer has less than the old one or runs another system.
 
 ## Extensions
 
@@ -158,6 +161,8 @@ Extensions are kept in one library on the **Extensions** page and installed in t
 **Install** next to an extension gives it to one profile, a group or all profiles. In a profile, the **Extensions** field shows what it has. An open profile gets the change the next time it opens.
 
 **Sets** go to profiles as a whole. An extension added to a set later appears in every profile that has the set.
+
+Deleting an extension removes it from all profiles the next time they open, together with what it has saved. Only what it kept in the storage it shares with sites stays in Chrome profiles, and in a file exported without extensions too.
 
 Extensions update by themselves. A version that asks for new permissions waits until you allow it. Extensions from files are not updated, and new versions of ready-made ones come with new versions of HiddenPool.
 
@@ -201,7 +206,7 @@ hiddenpool-console cli profile_list
 hiddenpool-console cli profile_launch --json '{"profile_ids":["…"]}'
 ```
 
-Dangerous commands need the `--yes` flag. In PowerShell 5, escape quotes inside JSON as `\"`.
+Dangerous commands need the `--yes` flag. With `--wait`, `engine_install` answers when the browser is installed. In PowerShell 5, escape quotes inside JSON as `\"`.
 
 On a Mac, the program itself takes the commands:
 
@@ -217,7 +222,7 @@ On a Mac, the program itself takes the commands:
 | Portable version | `data` next to the program |
 | macOS | `~/Library/Application Support/HiddenPool` |
 
-You can open the folder from the settings, under **Storage**. To use a different one, name it at launch: `hiddenpool --data-dir D:\HiddenPool`.
+You can open the folder from the settings, under **Storage**. To use a different one, name it at launch: `hiddenpool --data-dir D:\HiddenPool`. If the folder has other things in it, HiddenPool leaves them alone.
 
 Once a day HiddenPool backs up its database: profiles, proxies and settings, but not browser data such as cookies and history. Restore a backup from the same **Storage** page. If the database is damaged, HiddenPool offers the latest backup at startup.
 
@@ -227,7 +232,7 @@ Whoever gets the folder can open the rest: the cookies of Chrome profiles on a M
 
 ## Updating and uninstalling
 
-When a new version is out, a bar with an **Update** button appears at the top of the window. HiddenPool downloads the update, verifies its signature and installs it once all browsers are closed.
+When a new version is out, a bar with an **Update** button appears at the top of the window. HiddenPool downloads the update, verifies its signature and installs it once all browsers are closed and agents have finished their work. If you quit first, the update is installed then.
 
 **Uninstalling on Windows.** Remove HiddenPool in Windows Settings. Your profiles and settings stay on the disk unless you choose to delete them. For the portable version, run `hiddenpool uninstall-cleanup --remove-data` in its folder and then delete the folder. If you only delete the folder, the key of the proxy passwords stays in Credential Manager.
 

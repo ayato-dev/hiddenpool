@@ -3,15 +3,17 @@
 
 use gpui_kit::TestAppContext;
 use hp_domain::ProfileId;
+use hp_domain::command::profiles::StageCreate;
 use hp_domain::command::seals::{ProfileLock, ProfileSeal};
-use hp_domain::profile::ProfileCard;
+use hp_domain::profile::{LabelColor, ProfileCard, StageName};
 use hp_domain::route::Password;
-use hp_domain::session::SessionState;
+use hp_domain::session::{LaunchProblem, SealProblem, SessionState};
 
+use super::labels;
 use super::opening::{Press, press};
 use super::password::{self, Work};
-use crate::ui::Ui;
 use crate::ui::testing::Page;
+use crate::ui::{self, Ui};
 
 const PASSWORD: &str = "seven quiet lamps under water";
 
@@ -136,6 +138,24 @@ fn a_password_is_taken_away_only_by_whoever_knows_it(cx: &mut TestAppContext) {
     page.until(id, |card| card.seal.is_none());
 }
 
+/// Nobody can see whether they are at it.
+#[gpui_kit::test]
+fn a_stage_is_not_taken_from_locked_profiles_without_a_question(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let stage = page.ask(StageCreate {
+        name: StageName::new("Warm up").unwrap(),
+        color: LabelColor::Blue,
+    });
+    page.sealed("Shop");
+    page.ask(ProfileLock::default());
+    page.window
+        .update(|window, cx| labels::open(labels::List::Stages, window, cx));
+    page.settle();
+    page.click(format!("stage-{}-delete", stage.id).leak());
+    assert_eq!(page.lists().stages.len(), 1);
+    assert!(page.window.debug_bounds("confirm-yes").is_some());
+}
+
 #[gpui_kit::test]
 fn of_a_locked_profile_there_is_only_a_name_to_see(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
@@ -160,4 +180,20 @@ fn of_a_locked_profile_there_is_only_a_name_to_see(cx: &mut TestAppContext) {
         .window
         .update(|_, cx| Ui::global(cx).profiles.read(cx).lists().open_count());
     assert_eq!((locked, page.card(id).is_locked()), (0, true));
+}
+
+/// Data that are not encrypted would lie there without the program.
+#[gpui_kit::test]
+fn whoever_quits_is_asked_about_data_that_lie_open(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.sealed("Shop");
+    let not_sealed = LaunchProblem::NotSealed(SealProblem::NoRoom);
+    for (problem, is_asked) in [(LaunchProblem::Blocked, false), (not_sealed, true)] {
+        let question = page.window.update(|_, cx| {
+            let store = Ui::global(cx).profiles.clone();
+            store.update(cx, |store, cx| store.pretend_failed(problem, cx));
+            ui::ends_with_the_program(cx)
+        });
+        assert_eq!(question.is_some(), is_asked);
+    }
 }

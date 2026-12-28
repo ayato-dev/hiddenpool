@@ -8,16 +8,18 @@
 mod common;
 
 use std::io::{Cursor, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{TestCore, core_after, core_with_updates, test_core, ui_env};
-use hp_core::{AfterQuit, UpdateSource};
+use common::{TestCore, come_in, core_after, core_with_updates, free_port, test_core, ui_env};
+use hp_core::{AfterQuit, NewVersion, UpdateSource, quit};
 use hp_domain::command::{Caller, CommandBus as _, OperationOutcome, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
+use hp_platform::process::Process;
 use minisign::KeyPair;
+use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -196,13 +198,21 @@ fn archive(name: &str, content: &str) -> Vec<u8> {
 }
 
 /// What of the newer version is ready to take the place of this one.
-async fn brought(core: &TestCore) -> std::path::PathBuf {
+async fn brought(core: &TestCore) -> PathBuf {
     match ends(core).await {
-        Some(AfterQuit::Install(installer)) if cfg!(windows) => installer,
-        Some(AfterQuit::Replace(folder)) if !cfg!(windows) => {
-            folder.join("Contents/MacOS/hiddenpool")
-        }
+        Some(AfterQuit::Update {
+            version,
+            starts: true,
+        }) => program_of(version),
         after => panic!("this follows: {after:?}"),
+    }
+}
+
+fn program_of(version: NewVersion) -> PathBuf {
+    match version {
+        NewVersion::Installer(installer) if cfg!(windows) => installer,
+        NewVersion::Files(folder) if !cfg!(windows) => folder.join("Contents/MacOS/hiddenpool"),
+        version => panic!("it is not for this system: {version:?}"),
     }
 }
 
@@ -218,13 +228,25 @@ async fn until(core: &TestCore, wanted: &str) -> Value {
     panic!("{wanted} was wanted, it is {state}");
 }
 
+async fn open_profile(core: &TestCore) -> Value {
+    let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
+    let engines = core.dir.path().join(hp_engines::ENGINES);
+    Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
+    let new = json!({ "name": "Shop", "engine": "aliasmode" });
+    let id = ask(core, "profile_create", new).await["profiles"][0]["id"].take();
+    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
+    assert_eq!(
+        ask(core, "profile_launch", launch).await[0]["state"],
+        "running"
+    );
+    id
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_newer_version_comes_when_the_browsers_are_closed() {
     let author = Author::new().await;
     let core = core_with_updates(author.source(), "uninstall.exe").await;
-    let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
-    let engines = core.dir.path().join(hp_engines::ENGINES);
-    Packages::pretend_installed(&engines, &EngineId::ALIASMODE, "159.0", browser).unwrap();
+    let id = open_profile(&core).await;
     author.publish("0.0.1", &package("installer"), &author.keys);
     // The present one is newer.
     assert_eq!(
@@ -238,13 +260,6 @@ async fn a_newer_version_comes_when_the_browsers_are_closed() {
         (&json!("available"), &json!("99.0.0"))
     );
 
-    let new = json!({ "name": "Shop", "engine": "aliasmode" });
-    let id = ask(&core, "profile_create", new).await["profiles"][0]["id"].take();
-    let launch = json!({ "profile_ids": [id], "allow_direct": true, "wait_s": 30 });
-    assert_eq!(
-        ask(&core, "profile_launch", launch).await[0]["state"],
-        "running"
-    );
     ask(&core, "update_install", json!({})).await;
     until(&core, "waiting").await;
     // The person needs the browser longer, and then changes their mind again.
@@ -266,6 +281,76 @@ async fn a_newer_version_comes_when_the_browsers_are_closed() {
     assert_eq!(copies[0].kind.as_str(), "pre-update");
 }
 
+/// The person has agreed to it and closes the program with everything that is open. Whoever ends
+/// their day like that would never get it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_that_waits_comes_when_the_person_quits() {
+    for (caller, keeps_browsers, comes) in [
+        (Caller::Ui, false, true),
+        // The computer goes, and nobody may write over the program now.
+        (Caller::System, false, false),
+        // The browsers stay, and they need this version.
+        (Caller::Ui, true, false),
+    ] {
+        let author = Author::new().await;
+        let core = core_with_updates(author.source(), "uninstall.exe").await;
+        let keeps = json!({ "file": { "app": { "keep_browsers_on_exit": keeps_browsers } } });
+        ask(&core, "settings_general_set", keeps).await;
+        open_profile(&core).await;
+        author.publish("99.0.0", &package("installer"), &author.keys);
+        ask(&core, "update_check", json!({})).await;
+        ask(&core, "update_install", json!({})).await;
+        assert_eq!(until(&core, "waiting").await["needed_by"], "browsers");
+        quit(&*core, core.shutdown_signal(), caller.clone()).await;
+        let after = ends(&core).await;
+        if comes {
+            let Some(AfterQuit::Update {
+                version,
+                starts: false,
+            }) = after
+            else {
+                panic!("this follows: {after:?}")
+            };
+            assert_eq!(std::fs::read(program_of(version)).unwrap(), b"installer");
+            let copies = hp_store::copies(core.dir.path());
+            assert_eq!(copies[0].kind.as_str(), "pre-update");
+        } else {
+            assert_eq!(after, None, "{caller:?}");
+        }
+        let left = std::fs::read(core.dir.path().join("run/state.json")).unwrap();
+        let left: Value = serde_json::from_slice(&left).unwrap();
+        let left = left["sessions"].as_array().unwrap();
+        assert_eq!(left.len(), usize::from(keeps_browsers));
+        for browser in left {
+            let pid = browser["process"]["pid"].as_u64().unwrap();
+            let browser = Process::open(pid.try_into().unwrap()).unwrap();
+            browser.terminate().unwrap();
+        }
+    }
+}
+
+/// An agent goes from one profile to the next, and no browser is open in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_version_waits_for_an_agent_at_work() {
+    let author = Author::new().await;
+    let core = core_with_updates(author.source(), "uninstall.exe").await;
+    let door = json!({ "db": { "mcp.port": free_port().await, "mcp.enabled": true } });
+    ask(&core, "settings_general_set", door).await;
+    let new = json!({ "name": "Claude Code" });
+    let key = ask(&core, "agent_create", new).await["key"].take();
+    let agent = come_in(&core, key.as_str().unwrap()).await.unwrap();
+    author.publish("99.0.0", &package("installer"), &author.keys);
+    ask(&core, "update_check", json!({})).await;
+    let looks = CallToolRequestParams::new("profile_list");
+    agent.call_tool(looks).await.unwrap();
+    ask(&core, "update_install", json!({})).await;
+    assert_eq!(until(&core, "waiting").await["needed_by"], "agents");
+    // The person does not want to wait for it.
+    let shut = json!({ "db": { "mcp.enabled": false } });
+    ask(&core, "settings_general_set", shut).await;
+    brought(&core).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_portable_copy_gets_its_files() {
     let author = Author::new().await;
@@ -283,7 +368,11 @@ async fn a_portable_copy_gets_its_files() {
     core.registry()
         .finish(export, OperationOutcome::Cancelled)
         .await;
-    let Some(AfterQuit::Replace(folder)) = ends(&core).await else {
+    let Some(AfterQuit::Update {
+        version: NewVersion::Files(folder),
+        starts: true,
+    }) = ends(&core).await
+    else {
         panic!("nothing follows")
     };
     assert_eq!(

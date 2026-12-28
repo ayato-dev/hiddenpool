@@ -1,7 +1,7 @@
 //! The fields of a window whose texts the core keeps: each is saved when the person leaves it.
 
 use gpui_kit::component::input::{AnyInputState, InputEvent};
-use gpui_kit::{App, AsyncApp, Context, EventEmitter, SharedString, Subscription, Task, Window};
+use gpui_kit::{App, Context, EventEmitter, SharedString, Subscription, Task, Window};
 use hp_domain::error::CommandError;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
@@ -87,23 +87,14 @@ pub trait SavesFields: Sized + 'static {
     ) {
         let text = self.written().send(field, cx);
         let answer = self.change(change, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let heard = this.update_in(cx, |this, window, cx| {
-                let written = this.written();
-                written.arrived(field, &text);
-                match &answer {
-                    Ok(()) => written.settle(field, &text, window, cx),
-                    Err(error) => written.refuse(field, window::explain(error, cx)),
-                }
-                cx.notify();
-            });
-            // The person has closed the window and does not know that it is not saved.
-            if let (Err(_), Err(error)) = (heard, answer) {
-                AsyncApp::update(cx, |cx| exchange::refuse(&error, cx));
+        exchange::hear(answer, window, cx, move |this, answer, window, cx| {
+            let written = this.written();
+            written.arrived(field, &text);
+            match answer {
+                Ok(()) => written.settle(field, &text, window, cx),
+                Err(error) => written.refuse(field, window::explain(&error, cx)),
             }
-        })
-        .detach();
+        });
     }
 
     /// Saves what has been written when the fields go away with their window and when the program

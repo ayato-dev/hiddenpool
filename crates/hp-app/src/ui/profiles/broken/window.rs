@@ -11,7 +11,7 @@ use gpui_kit::{
     App, Bounds, Context, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
     Styled as _, Window, canvas, div, px, size,
 };
-use hp_domain::command::sessions::{ProfileReroute, ProfileStop};
+use hp_domain::command::sessions::ProfileStop;
 use hp_domain::error::CommandError;
 #[cfg(feature = "test-support")]
 use hp_domain::error::ErrorCode;
@@ -28,6 +28,8 @@ use super::stopped::{self, Stopped};
 use super::{Taken, come_to_nothing, dismiss};
 use crate::ui::core_link::CoreLink;
 use crate::ui::profiles::entries;
+use crate::ui::profiles::gate::{Way, reroute};
+use crate::ui::profiles::undo;
 use crate::ui::proxies::{self, pick, words};
 use crate::ui::sounds::{self, Sound};
 use crate::ui::window::explain;
@@ -419,6 +421,7 @@ impl Broken {
             cx.defer(move |cx| dismiss(&this, cx));
             return;
         }
+        let is_change = matches!(answer, Answer::Through(_)) || !wishes.is_empty();
         let work = Work { answer, ids };
         self.step = Step::Works(work.clone());
         cx.notify();
@@ -431,6 +434,9 @@ impl Broken {
                 carry_out(answer, by_way, &core).await
             };
             let done = done.await;
+            if is_change {
+                cx.update(undo::forget);
+            }
             cx.update(|cx| match done {
                 Ok(()) if answer == Answer::Leave => {
                     if this.read(cx).work() == Some(&work) {
@@ -485,33 +491,17 @@ impl Broken {
     }
 }
 
-/// Everything is asked for at once, and what is refused for one proxy stops nothing for the others.
-async fn carry_out(
-    answer: Answer,
-    by_way: Vec<(RouteId, Vec<ProfileId>)>,
-    core: &CoreLink,
-) -> Result<(), CommandError> {
-    let reroute = |profile_ids, route_id, only_now| {
-        core.call(ProfileReroute {
-            profile_ids,
-            route_id,
-            only_now,
-        })
-    };
-    let all = |by_way: Vec<(RouteId, Vec<ProfileId>)>| {
+async fn carry_out(answer: Answer, by_way: Vec<Way>, core: &CoreLink) -> Result<(), CommandError> {
+    let all = |by_way: Vec<Way>| {
         let ids = by_way.into_iter().flat_map(|(_, ids)| ids);
         ids.collect::<Vec<_>>()
     };
-    let work = match answer {
+    let (by_way, only_now) = match answer {
         Answer::Leave => return Ok(()),
         // The profiles keep the proxies they have, whichever way they go now.
-        Answer::Restart => {
-            let ways = by_way.into_iter();
-            let ways = ways.map(|(route_id, ids)| reroute(ids, route_id, true));
-            ways.collect()
-        }
-        Answer::Bare => vec![reroute(all(by_way), RouteId::DIRECT, true)],
-        Answer::Through(route_id) => vec![reroute(all(by_way), route_id, false)],
+        Answer::Restart => (by_way, true),
+        Answer::Bare => (vec![(RouteId::DIRECT, all(by_way))], true),
+        Answer::Through(route_id) => (vec![(route_id, all(by_way))], false),
         Answer::Stop => {
             let request = ProfileStop {
                 profile_ids: all(by_way),
@@ -520,11 +510,8 @@ async fn carry_out(
             return core.call(request).await.map(|_| ());
         }
     };
-    let mut done = Ok(());
-    for answer in work {
-        done = done.and(answer.await.map(|_| ()));
-    }
-    done
+    let mut refused = reroute(by_way, only_now, core).await.into_iter();
+    refused.next().map_or(Ok(()), |(_, error)| Err(error))
 }
 
 impl Broken {

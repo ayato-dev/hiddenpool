@@ -32,12 +32,13 @@ pub struct SubscriptionCard {
     /// When it was asked the last time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tried_at: Option<i64>,
-    /// Why it could not be read since.
+    /// What was wrong the last time: why it could not be read, or that not all of its servers can
+    /// be used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<FetchProblem>,
     #[serde(default)]
     pub usage: Usage,
-    /// The servers that came with it, and how many of them it does not name any more.
+    /// The servers that came with it, and how many of them did not come the last time.
     pub routes: u32,
     pub gone: u32,
 }
@@ -73,6 +74,9 @@ pub enum FetchProblem {
     TooLarge,
     #[error("there are no servers in the answer")]
     Nothing,
+    /// They are of kinds this version does not know, or are not safe.
+    #[error("{count} servers of the subscription cannot be used")]
+    Unsupported { count: u32 },
 }
 
 /// The address of a subscription, if the text is one. A proxy written as `https://host:port`
@@ -95,6 +99,8 @@ pub struct Answer {
     pub refresh_hours: Option<u32>,
     pub usage: Usage,
     pub servers: Vec<Listed>,
+    /// How many more there are that cannot be used.
+    pub unsupported: u32,
 }
 
 impl Answer {
@@ -102,15 +108,22 @@ impl Answer {
     pub fn read(body: &str, header: impl Fn(&str) -> Option<String>) -> Result<Self, FetchProblem> {
         let lines =
             parse_any(body, &Protocol::Unknown, MOST_SERVERS).ok_or(FetchProblem::TooLarge)?;
+        let mut unsupported = 0;
         let servers = lines.into_iter().filter_map(|(_, line)| match line {
             Line::Other(listed) => Some(listed),
             Line::Proxy(listed) => Some(listed.into()),
             Line::Unclear { address_first, .. } => Some(address_first.into()),
-            Line::Bad(_) => None,
+            Line::Bad(problem) => {
+                unsupported += u32::from(problem.is_about_a_server());
+                None
+            }
         });
         let servers: Vec<_> = servers.filter(leads_somewhere).collect();
         if servers.is_empty() {
-            return Err(FetchProblem::Nothing);
+            return Err(match unsupported {
+                0 => FetchProblem::Nothing,
+                count => FetchProblem::Unsupported { count },
+            });
         }
         let hours = header("profile-update-interval").and_then(|text| text.trim().parse().ok());
         Ok(Self {
@@ -118,6 +131,7 @@ impl Answer {
             refresh_hours: hours.filter(|hours| HOURS.contains(hours)),
             usage: header("subscription-userinfo").map_or_default(|text| usage_of(&text)),
             servers,
+            unsupported,
         })
     }
 }
@@ -205,6 +219,7 @@ mod tests {
             .map(|listed| listed.name.as_deref())
             .collect();
         assert_eq!(names, [Some("A"), Some("B")]);
+        assert_eq!(answer.unsupported, 0, "rubbish is no server");
         assert_eq!(answer.name.as_deref(), Some("Моя подписка"));
         assert_eq!(answer.refresh_hours, Some(12));
         let usage = Usage {
@@ -219,7 +234,7 @@ mod tests {
     fn an_answer_without_servers_is_told_about() {
         for body in [
             "",
-            "<html><body>403</body></html>",
+            "<html>\n<link href=\"https://h.example/a.css\">\n<a href=\"tg://a\">b</a></html>",
             "trojan://a@0.0.0.0:1#expired",
         ] {
             assert_eq!(
@@ -228,6 +243,13 @@ mod tests {
                 "{body}"
             );
         }
+        let unknown = "tuic://a:b@h.example:443#A\ntrojan://a@h.example:443?allowInsecure=1#B";
+        assert_eq!(
+            Answer::read(unknown, |_| None),
+            Err(FetchProblem::Unsupported { count: 2 })
+        );
+        let some = Answer::read(&format!("{LIST}\n{unknown}"), |_| None).unwrap();
+        assert_eq!((some.servers.len(), some.unsupported), (2, 2));
         let endless = "1.2.3.4:80\n".repeat(MOST_SERVERS + 1);
         let refused = Answer::read(&endless, |_| None);
         assert_eq!(refused, Err(FetchProblem::TooLarge));

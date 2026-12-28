@@ -3,11 +3,13 @@
 use std::time::Duration;
 
 use hp_domain::subscription::FetchProblem;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use crate::way_out::{Line, NoLine, WayOut};
 
 const ANSWERS_IN: Duration = Duration::from_secs(30);
+/// So many bytes a second are the least, or whatever comes a byte at a time would come for ever.
+const SLOWEST: usize = 8 << 10;
 /// Tens of thousands of servers take less.
 const LARGEST: usize = 10 << 20;
 
@@ -57,14 +59,26 @@ pub async fn load(
     largest: usize,
 ) -> Result<Loaded, FetchProblem> {
     loop {
-        let line = way_out.open().await.map_err(|NoLine(cause)| {
-            tracing::warn!(cause, "no way to a server");
-            FetchProblem::Proxy
-        })?;
+        let line = way_out
+            .open()
+            .await
+            .map_err(|NoLine { cause, is_proxied }| {
+                tracing::warn!(cause, "no way to a server");
+                silence(is_proxied)
+            })?;
         tokio::select! {
             loaded = load_along(&line, url, agent, largest) => return loaded,
             () = line.left.cancelled() => {}
         }
+    }
+}
+
+/// See [`NoLine::is_proxied`].
+fn silence(is_proxied: bool) -> FetchProblem {
+    if is_proxied {
+        FetchProblem::Proxy
+    } else {
+        FetchProblem::Network
     }
 }
 
@@ -74,14 +88,12 @@ async fn load_along(
     agent: &str,
     largest: usize,
 ) -> Result<Loaded, FetchProblem> {
+    let silence = silence(line.is_proxied);
     let broken = |error: reqwest::Error| {
         tracing::warn!(error = %error.without_url(), "a page is not read");
-        if line.is_proxied {
-            FetchProblem::Proxy
-        } else {
-            FetchProblem::Network
-        }
+        silence
     };
+    let since = Instant::now();
     let request = line.client.get(url).header("User-Agent", agent);
     let mut answer = request.send().await.map_err(broken)?;
     let status = answer.status();
@@ -95,6 +107,10 @@ async fn load_along(
             return Err(FetchProblem::TooLarge);
         }
         body.extend_from_slice(&chunk);
+        if since.elapsed() > ANSWERS_IN + Duration::from_secs((body.len() / SLOWEST) as u64) {
+            tracing::warn!("a page comes too slowly");
+            return Err(silence);
+        }
     }
     Ok(Loaded {
         address: answer.url().clone(),

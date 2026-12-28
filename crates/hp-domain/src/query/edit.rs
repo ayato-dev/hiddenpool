@@ -1,6 +1,7 @@
 //! Changing the text of a query without typing: what the menu of filters does (07 §3.4).
 
 use super::parse;
+use crate::text::search_key;
 
 /// `field:=value` as a person would type it.
 #[must_use]
@@ -15,24 +16,36 @@ pub fn filter(field: &str, value: &str) -> String {
 
 #[must_use]
 pub fn has_filter(query: &str, filter: &str) -> bool {
-    words(query).any(|word| word == filter)
+    let filter = meaning(filter);
+    words(query).any(|word| meaning(word) == filter)
 }
 
 /// Puts the filter into the query in the place of another one about the same field, or takes
 /// it out if it is there.
 #[must_use]
 pub fn toggle_filter(query: &str, filter: &str) -> String {
-    let field = field_of(filter);
-    let removed = has_filter(query, filter);
-    let kept = words(query).filter(|word| field.is_none() || field_of(word) != field);
-    let added = (!removed).then_some(filter);
+    let is_there = has_filter(query, filter);
+    let wanted = meaning(filter);
+    let is_in_the_way = |word: &str| {
+        let own = meaning(word);
+        own == wanted || (!is_there && own.0.is_some() && own.0 == wanted.0)
+    };
+    let kept = words(query).filter(|word| !is_in_the_way(word));
+    let added = (!is_there).then_some(filter);
     kept.chain(added).collect::<Vec<_>>().join(" ")
 }
 
-/// The main name of the field a word is about.
-fn field_of(word: &str) -> Option<&'static str> {
-    let (name, _) = word.split_once(':')?;
-    parse::field(name).map(|field| field.name)
+/// The main name of the field a word is about, and the value as the search compares it: a person may
+/// have typed both in another way than the menu does.
+fn meaning(word: &str) -> (Option<&'static str>, String) {
+    let field = word.split_once(':').and_then(|(name, value)| {
+        let field = parse::field(name)?;
+        Some((field.name, value))
+    });
+    match field {
+        Some((name, value)) => (Some(name), search_key(value)),
+        None => (None, search_key(word)),
+    }
 }
 
 /// The words of a query with their quotes.
@@ -73,6 +86,26 @@ mod tests {
             "\"two words\" tag:a stage:=New"
         );
         assert_eq!(toggle_filter(&query, &warm), "\"two words\" tag:a");
+    }
+
+    #[test]
+    fn a_filter_is_known_however_it_was_typed() {
+        for (typed, filter) in [
+            ("State:=Running", filter("state", "running")),
+            ("этап:=новый", filter("stage", "Новый")),
+            ("тег:=\"warm up\"", filter("tag", "Warm up")),
+        ] {
+            assert!(has_filter(typed, &filter), "{typed}");
+            assert_eq!(toggle_filter(&format!("shop {typed}"), &filter), "shop");
+        }
+        assert!(!has_filter("tag:ads", &filter("tag", "ads")));
+    }
+
+    #[test]
+    fn a_filter_goes_alone() {
+        let query = "tag:=ads tag:=warm -tag:old";
+        let rest = toggle_filter(query, &filter("tag", "ads"));
+        assert_eq!(rest, "tag:=warm -tag:old");
     }
 
     #[test]

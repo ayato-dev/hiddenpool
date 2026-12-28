@@ -1,8 +1,7 @@
 //! Fingerprints of profiles and those they had before.
 
 use hp_domain::identity::{
-    Geo, IDENTITY_SCHEMA, Identity, IdentitySeed, MAX_HISTORY, ReplaceReason, ReplacedIdentity,
-    SelfCheck,
+    Geo, IDENTITY_SCHEMA, Identity, MAX_HISTORY, ReplaceReason, ReplacedIdentity, SelfCheck,
 };
 use hp_domain::profile::ProfileKind;
 use hp_domain::{HistoryId, ProfileId};
@@ -56,14 +55,7 @@ type Everything = (
 
 /// Of a profile that is about to get a password.
 pub(super) fn everything(conn: &Connection, profile: ProfileId) -> Result<Everything, StoreError> {
-    let mut old = Vec::new();
-    for entry in open_history(conn, profile)? {
-        let payload: String = conn
-            .prepare_cached("SELECT payload FROM identity_history WHERE id = ?1")?
-            .query_row([entry.id.to_string()], |row| row.get(0))?;
-        old.push((entry, serde_json::from_str(&payload)?));
-    }
-    let identity = open_identity(conn, profile)?;
+    let (identity, old) = (open_identity(conn, profile)?, open_history(conn, profile)?);
     Ok((identity, open_check(conn, profile)?, old))
 }
 
@@ -115,13 +107,6 @@ pub(super) fn read(
     }
 }
 
-/// Whether a profile without a password has this seed.
-pub(super) fn has_seed(conn: &Connection, seed: IdentitySeed) -> Result<bool, StoreError> {
-    let sql = "SELECT EXISTS (SELECT 1 FROM identity WHERE seed = ?1)";
-    let mut statement = conn.prepare_cached(sql)?;
-    Ok(statement.query_row([seed.to_hex()], |row| row.get(0))?)
-}
-
 fn open_identity(conn: &Connection, profile: ProfileId) -> Result<Identity, StoreError> {
     let payload: Option<String> = conn
         .prepare_cached("SELECT payload FROM identity WHERE profile_id = ?1")?
@@ -134,20 +119,22 @@ fn open_identity(conn: &Connection, profile: ProfileId) -> Result<Identity, Stor
 fn open_history(
     conn: &Connection,
     profile: ProfileId,
-) -> Result<Vec<ReplacedIdentity>, StoreError> {
+) -> Result<Vec<(ReplacedIdentity, Identity)>, StoreError> {
     let mut statement = conn.prepare_cached(
-        "SELECT id, reason, replaced_at FROM identity_history WHERE profile_id = ?1 \
+        "SELECT id, reason, replaced_at, payload FROM identity_history WHERE profile_id = ?1 \
          ORDER BY rowid DESC",
     )?;
     let entries = statement.query_and_then([profile.to_string()], |row| {
-        Ok(ReplacedIdentity {
+        let entry = ReplacedIdentity {
             id: row
                 .get::<_, String>(0)?
                 .parse()
                 .map_err(|e| StoreError::bad_row(TABLE, e))?,
             reason: from_text(TABLE, row.get(1)?)?,
             replaced_at: row.get(2)?,
-        })
+            device: None,
+        };
+        Ok((entry, serde_json::from_str(&row.get::<_, String>(3)?)?))
     })?;
     entries.collect()
 }
@@ -174,6 +161,26 @@ fn note(conn: &Connection, profile: ProfileId, check: &SelfCheck) -> Result<(), 
     Ok(())
 }
 
+/// Whether a person may want the `old` identity back. The history is short, and small changes must not
+/// push out of it what sites know the profile by. `latest`: the last one that got there. `opened`:
+/// when sites have last seen the profile.
+fn is_kept(
+    reason: ReplaceReason,
+    old: &Identity,
+    latest: Option<&ReplacedIdentity>,
+    opened: Option<i64>,
+) -> bool {
+    match reason {
+        // A place that has come from the proxy comes from there again.
+        ReplaceReason::Fit => old.has_own_place,
+        ReplaceReason::Edit => latest.is_none_or(|latest| {
+            // One that was restored is in the history no more, and sites may know it from before.
+            latest.reason == ReplaceReason::Restore || opened > Some(latest.replaced_at)
+        }),
+        ReplaceReason::Regenerate | ReplaceReason::Restore | ReplaceReason::Computer => true,
+    }
+}
+
 /// Puts `identity` in the place of the present one, which goes to the history. A disposable
 /// profile has none: nobody is to know later what it has passed for.
 fn replace(
@@ -184,25 +191,30 @@ fn replace(
     reason: ReplaceReason,
     now: i64,
 ) -> Result<(), StoreError> {
-    let has_history = profiles::get(conn, keys, profile)?.kind == ProfileKind::Persistent;
+    let card = profiles::get(conn, keys, profile)?;
+    let has_history = card.kind == ProfileKind::Persistent;
     if let Some(mut hidden) = seals::hidden(conn, keys, profile)? {
         let old = std::mem::replace(&mut hidden.identity, identity.clone());
-        if has_history {
+        let latest = hidden.history.first().map(|(entry, _)| entry);
+        if !has_history {
+            hidden.history.clear();
+        } else if is_kept(reason, &old, latest, card.last_launch_at) {
             let entry = ReplacedIdentity {
                 id: HistoryId::new(),
                 reason,
                 replaced_at: now,
+                device: None,
             };
             hidden.history.insert(0, (entry, old));
             hidden.history.truncate(MAX_HISTORY as usize);
-        } else {
-            hidden.history.clear();
         }
         hidden.checked = None;
         return seals::hide(conn, keys, profile, &hidden);
     }
     let id = profile.to_string();
-    if has_history {
+    let (old, history) = (open_identity(conn, profile)?, open_history(conn, profile)?);
+    let latest = history.first().map(|(entry, _)| entry);
+    if has_history && is_kept(reason, &old, latest, card.last_launch_at) {
         conn.prepare_cached(
             "INSERT INTO identity_history (id, profile_id, schema, payload, reason, replaced_at) \
              SELECT ?1, profile_id, schema, payload, ?2, ?3 FROM identity WHERE profile_id = ?4",
@@ -241,12 +253,16 @@ impl IdentitiesRepo {
     ) -> Result<(Identity, Vec<ReplacedIdentity>), StoreError> {
         let keys = self.store.keys().clone();
         self.store
-            .read(move |conn| match seals::hidden(conn, &keys, profile)? {
-                Some(hidden) => {
-                    let history = hidden.history.into_iter().map(|(entry, _)| entry);
-                    Ok((hidden.identity, history.collect()))
-                }
-                None => Ok((open_identity(conn, profile)?, open_history(conn, profile)?)),
+            .read(move |conn| {
+                let (identity, history) = match seals::hidden(conn, &keys, profile)? {
+                    Some(hidden) => (hidden.identity, hidden.history),
+                    None => (open_identity(conn, profile)?, open_history(conn, profile)?),
+                };
+                let shown = |(entry, old): (ReplacedIdentity, Identity)| ReplacedIdentity {
+                    device: old.device,
+                    ..entry
+                };
+                Ok((identity, history.into_iter().map(shown).collect()))
             })
             .await
     }

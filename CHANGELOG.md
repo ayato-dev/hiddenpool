@@ -14,6 +14,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - "Ignore IP changes within the country" in that window, for this session, this profile or this proxy. "IP changes" in the windows of the profile and the proxy brings the messages back.
 - A proxy that has moved to another country: "Continue with the new IP address" restarts the browser with the settings of the new place.
 - On a Mac, cookies, history and downloads of a disposable profile are kept only in memory. They were never on the disk, so nothing can be recovered.
+- "Downloaded files" is a choice of its own when you export or import profiles. They went along with the cookies before, and nothing said so.
+- After an export, HiddenPool names the extensions you installed inside Chrome itself: they have to be installed again on the other computer.
+- "Restore previous" shows the device of each fingerprint beside its time.
 
 ### Changed
 
@@ -28,6 +31,15 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - For the cookies of a closed profile an agent needs the permission to open profiles, and without a proxy also the one to go online without it. You may be asked once more where you had answered "Always".
 - In the command line a misspelled parameter is an error, deleting extensions or their sets needs `--yes`, and `tab_close` leaves the last tab open.
 - Profiles deleted for good are removed from backups as well.
+- Sites can no longer tie a sign-in of a Chrome profile to your computer, so such sign-ins survive a move. Those that are tied already go on here and ask for the password once on another computer.
+- Small edits and a proxy that moves no longer push older fingerprints out of the five you can restore.
+- Quitting asks first when a profile with a password could not be encrypted, and while an import or export is running.
+- An update you have agreed to is installed when you quit, if it was still waiting for browsers to close. Before, it was forgotten and offered again.
+- An update waits until agents have finished their work, and the bar says what it is waiting for.
+- A subscription tells how many of its servers are not supported. Before, they were left out without a word, and those you used were called "no longer in the subscription".
+- A new file of a VPN you have already added replaces its settings: obfuscation, DNS, MTU. Before, the answer was "already added", and nothing changed.
+- HiddenPool no longer uses a proxy that is named only in the `HTTPS_PROXY` variable. It goes by the proxy of the system or the one chosen in Settings.
+- In the command line, `engine_install --wait` and `engine_check --wait` answer when the browser is installed or checked. `hiddenpool mcp` ends with code 5 when HiddenPool is not running or did not start in time.
 
 ### Fixed
 
@@ -63,6 +75,9 @@ Extensions:
 - The icon of an extension could make HiddenPool connect to another computer from the real IP address.
 - Old extensions of the Chrome Web Store were refused with the message that the file had been modified.
 - Extensions stopped working after a backup was restored. If files of an extension are missing, the profile says which one.
+- Updates from the Chrome Web Store are taken only with the signature of the store, and an extension from any store has to be the version the store has promised.
+- Deleting an extension left its data in the profiles. They go the next time a profile opens.
+- The Extensions page waited for the stores before it added or deleted anything.
 
 Fingerprints:
 
@@ -102,6 +117,19 @@ Proxies and subscriptions:
 - The list shows the proxy an open profile really uses, also when it has been given another one for the next start.
 - The question about changing the proxy of an open profile spoke of an old proxy even when there was none. It says now that sites see the real IP address.
 - Checking and editing proxies, searching among them and the traffic of open profiles no longer slow down the window with thousands of proxies.
+- With a system proxy of the SOCKS kind, HiddenPool downloaded browsers, updates and subscriptions from the real IP address. With separate HTTP and HTTPS entries nothing could be downloaded.
+- A server that a Clash, sing-box or Xray file reaches through another server was added as an ordinary one and would have seen your real IP address. It is refused now, and the message names the other server.
+- The login and password of an HTTPS proxy from an Xray file were sent unencrypted.
+- An HTTPS proxy that a file knows by the fingerprint of its certificate was added without it, and nobody checked the certificate. It is refused now.
+- A whole line pasted into the address of a saved proxy changed only the address, and the old password went to the new server.
+- Links lost the name to check in the certificate, several certificate fingerprints, the port range of Hysteria 2 and masks, so correct links did not connect.
+- Clash, sing-box and Xray files lost ECH, the post-quantum check of Reality and most XHTTP settings. WireGuard and Hysteria 2 are read from Xray files too.
+- VLESS without TLS or Reality was accepted and never worked. HiddenPool says so when you add it.
+- VMess and Trojan servers behind a CDN that were typed in by hand needed the SNI field. It is taken from Host now.
+- The form did not take links with spaces in the name, AmneziaVPN keys and files with one server. What is wrong with a text stands right under it now.
+- Lines with an @ in the login or password and SOCKS links from v2rayN were read wrongly.
+- Several proxies given to open profiles changed nothing until the profiles were closed, and nobody said so. HiddenPool asks whether to change them now and says when a proxy does not work.
+- A new profile whose chosen proxy had been deleted was created without any proxy. It is not created now, and the window says why.
 
 Passwords and data:
 
@@ -117,6 +145,13 @@ Passwords and data:
 - What you were typing about a profile or a proxy was lost when an update, an agent or Windows ended the program.
 - If the system does not give the key to the proxy passwords, HiddenPool offers to try again instead of deleting them.
 - After a restart, HiddenPool did not find its data if the folder was given as a relative path.
+- If you had chosen a folder with other things in it for the data, HiddenPool deleted files of yours at the start, such as old ones in its "downloads" folder, and the uninstaller took folders such as "tools\tor". Both delete only what HiddenPool has made itself.
+- With "Extensions" off, an exported file still had everything the extensions had saved, such as the vault of a wallet.
+- Clearing or replacing the cookies of one site damaged cookies of other sites that belong to frames such as chats and payment forms.
+- Saved IBANs and security codes of cards were lost between Windows and macOS.
+- A profile could go into a file without its data and be called exported.
+- Closing a profile that could not be encrypted hid the warning about it.
+- An import asked for room for the whole file, even for a single small profile.
 
 Open profiles:
 
@@ -137,6 +172,10 @@ Agents:
 - A request nobody answered stayed in the window after it had expired.
 - Pages with form fields called "name" or "title" broke the list of page elements, and a page could add made-up elements to it.
 - Clicks by coordinates from a screenshot missed on scaled screens and in wide windows.
+- After HiddenPool was moved to another folder, Claude Desktop and Codex went on starting it from the old one. HiddenPool corrects their settings at its next start.
+- "Disconnect" said nothing when HiddenPool stayed in the settings of the program, for example in a file with comments. It names the file now.
+- "New key" and "Copy settings" named only one of the two settings files of Claude Desktop when both the usual version and the one from the Microsoft Store were there.
+- Uninstalling with all data left HiddenPool in the settings of the programs with agents.
 
 Window and installer:
 
@@ -146,6 +185,20 @@ Window and installer:
 - On a new computer the installer could put the program into the folder of its own data, and a removal with the data then stopped halfway.
 - The switch for starting with the system did not know when you had turned HiddenPool off in the Task Manager or in the login items.
 - The window opens on the monitor it was on, and a start in the background no longer brings the window of the running program forward.
+- An update that was cut off by a shutdown or a power failure could leave no working program. The new version is written to the disk first now, and the old one stays in its place until then.
+- When an update could not be installed, the message said that HiddenPool could not start.
+- On a Mac that sleeps a lot, updates of HiddenPool and of extensions were looked for only every few days. After a failed attempt the next one comes in an hour.
+- On Windows, the uninstaller said that all data were deleted although a folder given with `--data-dir` was still there. It deletes such folders too and names every folder.
+- Many profiles created with the suggested name were called "Profile 1 1", "Profile 1 2". They are numbered on from the suggested one now.
+- Ctrl+Z after a new fingerprint, a preset, a copy, a new profile or another proxy for a broken one took back the change before it.
+- When one of many profiles stops a change, the message names it. Agents and the command line get its identifier.
+- What goes wrong while the window is closed is shown when it opens again.
+- A group or a stage was deleted without a question when only profiles in the Trash or locked profiles had it.
+- On a busy disk a change could be reported as failed although it was made, and trying again made it twice.
+- Emptying the Trash failed while the data of deleted profiles were still being erased.
+- The search found extensions by one of their names only, minded capitals in values such as `state:Running`, and missed profiles created around midnight in the other half of the year. Removing one filter took every condition about the same field away.
+- The list of profiles could fail to load at the moment a profile was being locked.
+- The import window tells when a profile from the file is in the Trash.
 
 ## 0.2.2 - 2026-12-27
 

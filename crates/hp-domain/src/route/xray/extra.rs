@@ -97,7 +97,8 @@ fn known_of(told: Map<String, Value>) -> Map<String, Value> {
     let known = told.into_iter().filter_map(|(key, value)| {
         // Xray reads its settings without looking at the case.
         let mut names = KNOWN.into_iter();
-        let value = match names.find(|name| key.eq_ignore_ascii_case(name))? {
+        let name = names.find(|name| key.eq_ignore_ascii_case(name))?;
+        let value = match name {
             // Their names are up to the server.
             "headers" => value,
             // Xray would look for some of what is no host among its variables.
@@ -107,7 +108,7 @@ fn known_of(told: Map<String, Value>) -> Map<String, Value> {
                 .then_some(value)?,
             _ => known_in(value),
         };
-        Some((key, value))
+        Some((name.to_owned(), value))
     });
     known.collect()
 }

@@ -119,12 +119,6 @@ impl ProxiesStore {
         self.route(id)?.last_check.as_ref()?.place.as_ref()
     }
 
-    /// What the proxies are called, for the search among profiles.
-    pub fn names(&self) -> HashMap<RouteId, String> {
-        let names = self.cards.iter();
-        names.map(|card| (card.id, card.name.to_string())).collect()
-    }
-
     pub fn is_checking(&self, id: RouteId) -> bool {
         self.checking.contains(&id)
     }
@@ -310,6 +304,7 @@ impl ProxiesStore {
         let subscription = serde_json::json!({
             "id": SubscriptionId::new(), "name": "Быстрый VPN", "host": "sub.example.net",
             "refresh_hours": 24, "fetched_at": 1_797_930_000_000_i64, "routes": 24, "gone": 1,
+            "problem": { "problem": "unsupported", "count": 5 },
             "usage": { "used": 6_630_043_024_u64, "total": 107_374_182_400_u64,
                        "ends_at": 1_798_675_200_000_i64 }
         });

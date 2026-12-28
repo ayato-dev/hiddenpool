@@ -155,13 +155,12 @@ async fn a_profile_opens_and_closes() {
     let found = ask(&core, "profile_list", json!({ "query": "state:running" })).await;
     assert_eq!(found.unwrap()["items"].as_array().unwrap().len(), 1);
 
+    let closed = one(&core, "Closed").await;
     for name in ["profile_trash", "fingerprint_regenerate"] {
-        let refused = ask(&core, name, json!({ "profile_ids": [card.id] })).await;
-        assert_eq!(
-            refused.unwrap_err().code,
-            ErrorCode::ProfileRunning,
-            "{name}"
-        );
+        let ids = json!({ "profile_ids": [closed.id, card.id] });
+        let refused = ask(&core, name, ids).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::ProfileRunning, "{name}");
+        assert_eq!(refused.message.args["profile_id"], card.id.to_string());
     }
 
     stop(&core, &card, false).await;

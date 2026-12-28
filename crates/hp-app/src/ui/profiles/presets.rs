@@ -21,7 +21,7 @@ use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 use super::fingerprint::{self, words};
 use super::models::{Pick, presets_section};
 use super::store::{Changed, ProfilesStore};
-use super::{device, entries, explain_text, send};
+use super::{device, entries, explain_text, send, undo};
 use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::confirm::{self, Question};
 use crate::ui::{Ui, card, choose, i18n};
@@ -147,6 +147,7 @@ impl Naming {
                 return;
             }
             let _ = cx.update(|window, cx| {
+                undo::forget(cx);
                 let _ = this.update(cx, |this, cx| this.awaited.close(window, cx));
                 if is_new {
                     toast::show(ToastKind::Info, text("saved", cx), None, window, cx);
@@ -261,7 +262,9 @@ fn ask_to_delete(id: PresetId, name: &str, window: &mut Window, cx: &mut App) {
         yes: i18n::text("form.delete", cx),
     };
     let delete = move |_: &mut Window, cx: &mut App| {
-        send(PresetDelete { preset_id: id }, cx, |_, _, _| {});
+        send(PresetDelete { preset_id: id }, cx, |_, _, cx| {
+            undo::forget(cx);
+        });
     };
     confirm::ask(question, delete, window, cx);
 }

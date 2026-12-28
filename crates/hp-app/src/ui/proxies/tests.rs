@@ -5,9 +5,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::{App, Modifiers, Pixels, TestAppContext, Window, px, size};
+use gpui_kit::{App, ClipboardItem, Modifiers, Pixels, TestAppContext, Window, px, size};
 use hp_domain::command::profiles::ProfileUpdate;
-use hp_domain::command::routes::{RouteDelete, RouteImport, RouteUpdate};
+use hp_domain::command::routes::{RouteDelete, RouteImport, RouteLink, RouteUpdate};
 use hp_domain::command::sessions::ProfileStop;
 use hp_domain::profile::{ProfileCard, RouteName};
 use hp_domain::route::tor::Bridges;
@@ -128,6 +128,15 @@ fn the_file_of_a_vpn_is_taken_in_the_same_place(cx: &mut TestAppContext) {
     page.click("add-pasted");
     assert_eq!(page.proxy_names(), ["vpn.example.com"]);
 
+    // The same server with other settings is no second one.
+    page.paste(&file.replace("[Peer]", "DNS = 10.0.0.1\n\n[Peer]"));
+    page.click("add-pasted");
+    let dns = page.proxies().into_iter().map(|card| match card.way {
+        Way::Tunnel(tunnel) => tunnel.dns.len(),
+        _ => 0,
+    });
+    assert_eq!(dns.collect::<Vec<_>>(), [1]);
+
     // Files are added at once and called after themselves.
     let folder = tempfile::tempdir().unwrap();
     let paths = [
@@ -198,6 +207,22 @@ fn a_link_falls_into_the_fields_and_a_list_goes_to_the_list(cx: &mut TestAppCont
     paste(&mut page, THREE);
     page.click("add-pasted");
     assert_eq!(page.proxy_names(), ["Oslo", "Paris", "Rome", "Work"]);
+}
+
+#[gpui_kit::test]
+fn a_link_that_is_refused_does_not_stay_in_the_address(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.click("add-proxies");
+    let refused = "vless://id@h.example:443?type=kcp#NL Server";
+    for text in [refused, "proxy.example.com"] {
+        let copied = ClipboardItem::new_string(text.to_owned());
+        page.window.update(|_, cx| cx.write_to_clipboard(copied));
+        page.press("secondary-v");
+    }
+    page.press("tab");
+    page.write("1080");
+    page.press("enter");
+    assert_eq!(page.proxy_names(), ["proxy.example.com:1080"]);
 }
 
 /// The kit puts every dialog higher than all dialogs before it.
@@ -423,6 +448,44 @@ fn a_new_name_and_address_are_saved_when_the_person_leaves_the_field(cx: &mut Te
     page.write("proxy.example.com");
     page.press("enter");
     assert_eq!(address(&mut page), "proxy.example.com:1091");
+}
+
+#[gpui_kit::test]
+fn a_whole_proxy_may_be_pasted_as_the_address(cx: &mut TestAppContext) {
+    let mut page = Page::on_proxies(cx);
+    page.import("socks5://alice:old@198.51.100.1:1080#Paris");
+    page.press("home");
+    page.press("enter");
+    page.press("tab");
+    page.press("tab");
+    for (pasted, wanted) in [
+        (
+            "http://bob:new@198.51.100.9:3128",
+            "http://bob:new@198.51.100.9:3128#Paris",
+        ),
+        // An address alone changes nothing else.
+        (
+            "198.51.100.8:3129",
+            "http://bob:new@198.51.100.8:3129#Paris",
+        ),
+        (
+            "198.51.100.7:3130:carol:s3cret",
+            "http://carol:s3cret@198.51.100.7:3130#Paris",
+        ),
+        (
+            "socks5://198.51.100.6:1080",
+            "socks5://198.51.100.6:1080#Paris",
+        ),
+    ] {
+        page.press("secondary-a");
+        page.write(pasted);
+        page.press("enter");
+        let request = RouteLink {
+            route_id: page.proxies()[0].id,
+            with_password: true,
+        };
+        assert_eq!(page.ask(request).link, wanted, "{pasted}");
+    }
 }
 
 /// The core has not answered to the first change yet when the second one is made.

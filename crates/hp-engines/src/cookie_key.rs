@@ -147,11 +147,12 @@ fn is_ruined(error: &rusqlite::Error) -> bool {
     )
 }
 
-/// Chromium names the columns differently in every version, but marks each value.
+/// Chromium names the columns differently in every version and does not always declare them as what
+/// they hold, but it marks each value.
 fn rewrite_database(path: &Path, from: &Lock, to: &Lock) -> rusqlite::Result<()> {
     let mut database = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     let transaction = database.transaction()?;
-    for (table, column) in blobs(&transaction)? {
+    for (table, column) in columns(&transaction)? {
         let (table, column) = (quoted(&table), quoted(&column));
         let marked = format!(
             "SELECT rowid, {column} FROM {table} \
@@ -171,12 +172,12 @@ fn rewrite_database(path: &Path, from: &Lock, to: &Lock) -> rusqlite::Result<()>
     transaction.commit()
 }
 
-/// The columns that may hold such values, with their tables.
-fn blobs(database: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+/// All there are, with their tables.
+fn columns(database: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
     let mut select = database.prepare(
         "SELECT t.name, c.name FROM pragma_table_list AS t, pragma_table_info(t.name) AS c \
          WHERE t.schema = 'main' AND t.type = 'table' AND t.wr = 0 \
-         AND t.name NOT LIKE 'sqlite_%' AND upper(c.type) = 'BLOB'",
+         AND t.name NOT LIKE 'sqlite_%'",
     )?;
     let found = select.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     found.collect()
@@ -238,6 +239,31 @@ mod tests {
         rewrite(folder.path(), &Lock::Mac, &windows).unwrap();
         let back = read(&cookies(folder.path()));
         assert_eq!(windows.open(&back[0]).unwrap().as_slice(), b"one");
+    }
+
+    /// As Chromium has the codes of cards.
+    #[test]
+    fn a_value_in_a_column_for_text_goes_along() {
+        let folder = profile();
+        let file = folder.path().join("browser/Default/Web Data");
+        let windows = Lock::of(&WINDOWS).unwrap();
+        let database = Connection::open(&file).unwrap();
+        database
+            .execute_batch(
+                "CREATE TABLE local_stored_cvc (guid VARCHAR PRIMARY KEY, value_encrypted VARCHAR);
+                 INSERT INTO local_stored_cvc VALUES ('v10 as text', NULL)",
+            )
+            .unwrap();
+        let value = windows.close(b"123").unwrap();
+        let insert = "INSERT INTO local_stored_cvc VALUES ('one', ?1)";
+        database.execute(insert, [value]).unwrap();
+        rewrite(folder.path(), &windows, &Lock::Mac).unwrap();
+        let read = "SELECT value_encrypted FROM local_stored_cvc WHERE guid = 'one'";
+        let there: Vec<u8> = database.query_row(read, [], |row| row.get(0)).unwrap();
+        assert_eq!(Lock::Mac.open(&there).unwrap().as_slice(), b"123");
+        let others = "SELECT count(*) FROM local_stored_cvc WHERE guid = 'v10 as text'";
+        let others: i64 = database.query_row(others, [], |row| row.get(0)).unwrap();
+        assert_eq!(others, 1);
     }
 
     #[cfg(windows)]

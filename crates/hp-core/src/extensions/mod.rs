@@ -3,7 +3,6 @@
 
 mod ready;
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,9 +27,9 @@ use hp_extensions::store::{Newer, Stores, Wanted, read_chrome_versions, read_moz
 use hp_extensions::{Asked, Files, Installed, Prepared, UNPACKED, XPI, is_picture, prepare};
 use hp_store::{Store, Stored, Version};
 use tokio::sync::{Mutex, broadcast};
-use tokio::time::{MissedTickBehavior, interval_at};
 use uuid::Uuid;
 
+use crate::again::again;
 use crate::error::CoreError;
 use crate::updates::is_hash;
 
@@ -65,8 +64,10 @@ struct Inner {
     sources: Sources,
     /// With a folder for each version.
     root: PathBuf,
-    /// Whoever changes the library does it alone.
+    /// Whoever changes the library does it alone, and nobody waits for a store meanwhile.
     turn: Mutex<()>,
+    /// Newer versions are looked for once at a time.
+    look: Mutex<()>,
     is_checking: AtomicBool,
 }
 
@@ -150,6 +151,7 @@ impl ExtensionsService {
                 sources,
                 root,
                 turn: Mutex::default(),
+                look: Mutex::default(),
                 is_checking: AtomicBool::new(false),
             }),
         }
@@ -157,18 +159,19 @@ impl ExtensionsService {
 
     /// Looks for newer versions from time to time, and takes away what a crash has left.
     pub fn keep_fresh(&self) {
-        let this = self.clone();
+        let (this, clock) = (self.clone(), Arc::clone(&self.inner.clock));
+        // Those of now: whatever somebody brings later is known only when it is ready.
+        let versions = versions_in(&self.inner.root);
         tokio::spawn(async move {
-            this.tidy().await;
-            let first = tokio::time::Instant::now() + FIRST_LOOK_IN;
-            let mut ticks = interval_at(first, LOOK_EVERY);
-            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-            loop {
-                ticks.tick().await;
-                if let Err(error) = this.check_updates().await {
+            this.tidy(versions).await;
+            let look = || async {
+                let looked = this.check_updates().await;
+                let looked = looked.inspect_err(|error| {
                     tracing::warn!(%error, "extensions were not brought up to date");
-                }
-            }
+                });
+                looked.is_ok()
+            };
+            again(clock, FIRST_LOOK_IN, LOOK_EVERY, look).await;
         });
     }
 
@@ -206,12 +209,10 @@ impl ExtensionsService {
 
     /// Nothing is kept of what does not get into the library.
     pub async fn add(&self, source: &str) -> Result<ExtensionCard, CoreError> {
-        let wanted = Wanted::read(source).ok_or(PackageProblem::Unclear)?;
-        let _turn = self.inner.turn.lock().await;
-        self.add_wanted(wanted).await
+        self.add_wanted(Wanted::read(source).ok_or(PackageProblem::Unclear)?)
+            .await
     }
 
-    /// For whoever has the turn.
     async fn add_wanted(&self, wanted: Wanted) -> Result<ExtensionCard, CoreError> {
         let (files, asked, origin) = match wanted {
             Wanted::Chrome(id) => {
@@ -224,6 +225,7 @@ impl ExtensionsService {
                 let asked = Asked {
                     family: Some(Family::Chromium),
                     browser_id: Some(browser_id),
+                    is_signed_by_store: true,
                     ..Asked::default()
                 };
                 let package = self.package(&address, None).await?;
@@ -231,11 +233,12 @@ impl ExtensionsService {
             }
             Wanted::Mozilla(name) => {
                 let addon = self.addon(&name).await?;
-                let newest = &addon.newest;
+                let newest = addon.newest;
                 let package = self.package(&newest.address, Some(&newest.sha256)).await?;
                 let asked = Asked {
                     family: Some(Family::Firefox),
                     browser_id: Some(addon.gecko_id),
+                    version: Some(newest.version),
                     is_vouched_for: true,
                     ..Asked::default()
                 };
@@ -261,9 +264,6 @@ impl ExtensionsService {
         // A file from the store is as good as the store itself.
         let origin = if prepared.is_from_store {
             Origin::ChromeStore
-        } else if origin == Origin::ChromeStore {
-            self.throw_away(folder);
-            return Err(PackageProblem::Signature.into());
         } else {
             origin
         };
@@ -276,6 +276,7 @@ impl ExtensionsService {
         (folder, prepared): (Uuid, Prepared),
         origin: Origin,
     ) -> Result<ExtensionCard, CoreError> {
+        let _turn = self.inner.turn.lock().await;
         let known = self.inner.store.extensions().list().await?;
         let known = known.into_iter().find(|known| {
             let (one, other) = (&known.card.description, &prepared.description);
@@ -464,7 +465,7 @@ impl ExtensionsService {
 
     /// Looks for newer versions and tells what has come of it.
     pub async fn check_updates(&self) -> Result<ExtensionUpdates, CoreError> {
-        let _turn = self.inner.turn.lock().await;
+        let _look = self.inner.look.lock().await;
         let _checking = Checking::begin(self);
         let mut round = Round::default();
         // Downloads and packages make it too large for the future of every command.
@@ -548,6 +549,14 @@ impl ExtensionsService {
             },
             Err(problem) => Err(problem),
         };
+        let _turn = self.inner.turn.lock().await;
+        if !self.is_as_it_was(&known).await? {
+            // The person has done something with it meanwhile, and that is newer than the answer.
+            if let Ok(Some(version)) = brought {
+                self.throw_away(version.folder);
+            }
+            return Ok(());
+        }
         let mut new = known.clone();
         match brought {
             Ok(None) if known.card.problem.is_none() => return Ok(()),
@@ -579,6 +588,11 @@ impl ExtensionsService {
         self.put(new, Some(known)).await
     }
 
+    async fn is_as_it_was(&self, known: &Stored) -> Result<bool, CoreError> {
+        let now = self.inner.store.extensions().list().await?;
+        Ok(now.contains(known))
+    }
+
     /// The newest version whose files are here. One that waits for the person is newer than the
     /// other, and every version is newer than none.
     fn version_here<'a>(&self, known: &'a Stored) -> &'a str {
@@ -603,7 +617,9 @@ impl ExtensionsService {
         let asked = Asked {
             family: Some(told.family),
             browser_id: Some(told.browser_id.clone()),
+            version: Some(newer.version().to_owned()),
             is_vouched_for: true,
+            is_signed_by_store: known.card.origin == Origin::ChromeStore,
             key,
         };
         let (folder, prepared) = self.prepare(Files::Package(package), asked).await?;
@@ -702,6 +718,11 @@ impl ExtensionsService {
         })
     }
 
+    /// See [`hp_engines::forget_extensions`].
+    pub async fn deleted(&self) -> Result<Vec<String>, CoreError> {
+        Ok(self.inner.store.extensions().deleted().await?)
+    }
+
     /// What the browser of the profile gets, with the names of all that. An extension it does not
     /// take is left out, and the list where the person ticks them tells why.
     pub async fn of_profile(
@@ -732,9 +753,8 @@ impl ExtensionsService {
             .collect())
     }
 
-    /// Folders of versions nobody knows of any more.
-    async fn tidy(&self) {
-        let _turn = self.inner.turn.lock().await;
+    /// Deletes those of the `versions` nobody knows of any more.
+    async fn tidy(&self, mut versions: Vec<Uuid>) {
         let known = match self.inner.store.extensions().folders().await {
             Ok(known) => known,
             Err(error) => {
@@ -742,22 +762,20 @@ impl ExtensionsService {
                 return;
             }
         };
-        let root = self.inner.root.clone();
-        let _ = tokio::task::spawn_blocking(move || delete_others(&root, &known)).await;
+        versions.retain(|version| !known.contains(version));
+        for version in versions {
+            if let Err(error) = tokio::fs::remove_dir_all(self.folder(version)).await {
+                tracing::warn!(%error, "an old version of an extension is not deleted");
+            }
+        }
     }
 }
 
 /// A folder with a name of another kind is of the person, who may have chosen where all this lies.
-fn delete_others(root: &Path, known: &HashSet<Uuid>) {
+fn versions_in(root: &Path) -> Vec<Uuid> {
     let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
-    for entry in entries {
-        let version = entry.file_name().to_string_lossy().parse::<Uuid>();
-        if version.is_ok_and(|version| !known.contains(&version))
-            && let Err(error) = std::fs::remove_dir_all(entry.path())
-        {
-            tracing::warn!(%error, "an old version of an extension is not deleted");
-        }
-    }
+    let version = |entry: std::fs::DirEntry| entry.file_name().to_str()?.parse().ok();
+    entries.filter_map(version).collect()
 }
 
 #[cfg(test)]
@@ -765,15 +783,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_versions_nobody_knows_of_are_deleted() {
+    fn a_folder_of_the_person_is_no_version() {
         let root = tempfile::tempdir().unwrap();
-        let (known, old) = (Uuid::new_v4(), Uuid::new_v4());
-        let names = [known.to_string(), old.to_string(), "Mine".to_owned()];
-        for name in &names {
+        let version = Uuid::new_v4();
+        for name in [version.to_string(), "Mine".to_owned()] {
             std::fs::create_dir(root.path().join(name)).unwrap();
         }
-        delete_others(root.path(), &HashSet::from([known]));
-        let is_there = names.map(|name| root.path().join(name).exists());
-        assert_eq!(is_there, [true, false, true]);
+        assert_eq!(versions_in(root.path()), [version]);
+        assert_eq!(versions_in(&root.path().join("missing")), [] as [Uuid; 0]);
     }
 }

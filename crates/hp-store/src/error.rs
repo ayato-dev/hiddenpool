@@ -70,8 +70,9 @@ pub enum StoreError {
     NameTaken(String),
     #[error("there may be at most {MAX_STAGES} stages")]
     TooManyStages,
+    /// One that is there already, or a new one.
     #[error("a profile may have at most {MAX_TAGS} tags")]
-    TooManyTags,
+    TooManyTags(Option<ProfileId>),
     #[error("a persistent profile cannot become disposable")]
     KindIsFinal,
     #[error("this fingerprint is not in the history any more")]
@@ -162,7 +163,7 @@ impl HasErrorCode for StoreError {
             Self::Settings(_)
             | Self::NameTaken(_)
             | Self::TooManyStages
-            | Self::TooManyTags
+            | Self::TooManyTags(_)
             | Self::KindIsFinal
             | Self::RouteIsBuiltIn
             | Self::BadChain
@@ -192,13 +193,21 @@ impl HasErrorCode for StoreError {
         match self {
             Self::NameTaken(_) => Some("name_taken"),
             Self::TooManyStages => Some("too_many_stages"),
-            Self::TooManyTags => Some("too_many_tags"),
+            Self::TooManyTags(_) => Some("too_many_tags"),
             Self::KindIsFinal => Some("kind_is_final"),
             Self::HistoryGone => Some("history_gone"),
             Self::PresetGone => Some("preset_gone"),
             Self::BadChain => Some("bad_chain"),
             Self::Way(problem) => Some(reason_of(*problem)),
             Self::ProgramGoesThrough => Some("program_goes_through"),
+            _ => None,
+        }
+    }
+
+    fn profile(&self) -> Option<ProfileId> {
+        match self {
+            Self::ProfileNotFound(id) | Self::ProfileInTrash(id) | Self::Locked(id) => Some(*id),
+            Self::TooManyTags(whose) => *whose,
             _ => None,
         }
     }

@@ -24,6 +24,19 @@ pub struct Cookie {
     pub http_only: bool,
     pub secure: bool,
     pub same_site: Option<SameSite>,
+    /// `None`: it is the same whatever page it is asked for in.
+    pub partition: Option<Partition>,
+}
+
+/// A frame inside other sites, such as a chat, has cookies of its own in each of them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Partition {
+    /// The site of the page: `https://example.com`.
+    pub top_level_site: String,
+    /// There is a third site between the two.
+    #[serde(default)]
+    pub has_cross_site_ancestor: bool,
 }
 
 /// A value is as good as a password: it never gets into a log.
@@ -60,6 +73,15 @@ pub enum CookieFormat {
     Json,
     /// `cookies.txt`: one a line.
     Netscape,
+}
+
+impl CookieFormat {
+    /// `cookies.txt` has no word for the page a cookie belongs to, and without it one would take the
+    /// place of another.
+    #[must_use]
+    pub fn can_tell(self, cookie: &Cookie) -> bool {
+        self == Self::Json || cookie.partition.is_none()
+    }
 }
 
 /// What a text has turned out to be.
@@ -134,6 +156,14 @@ fn from_object(entry: &Map<String, Value>) -> Option<Cookie> {
         Value::String(text) => text.parse().ok(),
         value => value.as_f64(),
     });
+    let partition = match find(&["partitionkey"]) {
+        Some(Value::String(site)) => Some(Partition {
+            top_level_site: site.clone(),
+            has_cross_site_ancestor: flag(&["crhascrosssiteancestor"]),
+        }),
+        Some(told) => Some(Partition::deserialize(told).ok()?),
+        None => None,
+    };
     let is_of_session = flag(&["session"]);
     let cookie = Cookie {
         name: word(&["name"])?,
@@ -147,6 +177,7 @@ fn from_object(entry: &Map<String, Value>) -> Option<Cookie> {
         http_only: flag(&["httponly"]),
         secure: flag(&["secure"]),
         same_site: word(&["samesite"]).and_then(|word| SameSite::read(&word)),
+        partition,
     };
     cookie.checked()
 }
@@ -207,6 +238,7 @@ fn from_line(line: &str, http_only: bool) -> Option<Cookie> {
         http_only,
         secure: is(secure),
         same_site: None,
+        partition: None,
     };
     cookie.checked()
 }
@@ -297,6 +329,9 @@ fn to_object(cookie: &Cookie) -> Value {
     if let Some(expires) = cookie.expires {
         entry["expirationDate"] = json!(expires);
     }
+    if let Some(partition) = &cookie.partition {
+        entry["partitionKey"] = json!(partition);
+    }
     entry
 }
 
@@ -314,12 +349,22 @@ mod tests {
             http_only: true,
             secure: true,
             same_site: Some(SameSite::None),
+            partition: None,
         }
     }
 
     #[test]
     fn what_is_written_is_read_again() {
         let cookies = [cookie("a", ".example.com"), cookie("b", "example.com")];
+        let mut in_a_frame = cookies.clone();
+        in_a_frame[1].partition = Some(Partition {
+            top_level_site: "https://shop.example".to_owned(),
+            has_cross_site_ancestor: true,
+        });
+        let json = write_cookies(&in_a_frame, CookieFormat::Json);
+        assert_eq!(parse_cookies(&json).cookies, in_a_frame);
+        assert!(CookieFormat::Json.can_tell(&in_a_frame[1]));
+        assert!(!CookieFormat::Netscape.can_tell(&in_a_frame[1]));
         let json = write_cookies(&cookies, CookieFormat::Json);
         assert_eq!(parse_cookies(&json).cookies, cookies);
         let mut plain = cookies;
@@ -339,11 +384,13 @@ mod tests {
             { "Name": "b", "Value": 7, "Host": "example.com", "expires": -1, "HttpOnly": true },
             { "name": "c", "value": "", "url": "https://shop.example.com:8443/x?y",
               "expiry": 1900000000000 },
-            { "name": "d", "value": "1", "domain": ".x.com", "session": true, "expires": 5 },
+            { "name": "d", "value": "1", "domain": ".x.com", "session": true, "expires": 5,
+              "partitionKey": "https://a.example", "_crHasCrossSiteAncestor": true },
+            { "name": "e", "value": "1", "domain": ".x.com", "partitionKey": 5 },
             { "value": "nameless" }, 5
         ]"#;
         let read = parse_cookies(text);
-        assert_eq!(read.skipped, 2);
+        assert_eq!(read.skipped, 3);
         let [a, b, c, d] = &read.cookies[..] else {
             unreachable_in_a_test()
         };
@@ -358,6 +405,9 @@ mod tests {
             ("shop.example.com", Some(1_900_000_000))
         );
         assert_eq!(d.expires, None);
+        let partition = d.partition.as_ref().unwrap();
+        assert_eq!(partition.top_level_site, "https://a.example");
+        assert!(partition.has_cross_site_ancestor && a.partition.is_none());
         // Playwright keeps them in an object; a single one may come without a list.
         let one = r#"{ "cookies": [{ "name": "a", "value": "1", "domain": "x.com" }] }"#;
         assert_eq!(parse_cookies(one).cookies.len(), 1);

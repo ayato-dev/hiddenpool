@@ -42,16 +42,9 @@ jobs:
           target/debug/hiddenpool --background &
           for _ in {1..60}; do cli system_status > /dev/null 2>&1 && break; sleep 1; done
           cli engine_list | jq -c '.[] | select(.recommended) | {engine, version}' | while read -r wanted; do
-            cli engine_install --yes --json "$wanted"
+            cli engine_install --yes --wait --json "$wanted"
           done
-          for _ in {1..240}; do
-            states=$(cli engine_list | jq -r '.[] | select(.recommended) | .state' | sort -u | xargs)
-            [[ "$states" =~ ^installed$|failed ]] && break
-            sleep 5
-          done
-          cli engine_list
           cli app_quit
-          [ "$states" = installed ]
       # The machines begin with 1024 × 768, and nobody buys such a monitor.
       - if: runner.os == 'Windows'
         shell: pwsh

@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hp_platform::files::{self, is_safe_name};
+use hp_platform::files::is_safe_name;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use tar::{Archive, Builder, EntryType, Header};
 use zeroize::Zeroizing;
@@ -56,18 +56,6 @@ pub fn weigh(folder: &Path, is_left_out: &dyn Fn(&str) -> bool) -> Result<u64, F
         Ok(())
     })?;
     Ok(size)
-}
-
-/// Waits until every file in the folder is on the disk.
-pub fn flush(folder: &Path) -> Result<(), FolderProblem> {
-    let mut files = Vec::new();
-    walk(folder, &|_| false, &mut |_, path| {
-        if path.is_file() {
-            files.push(path.to_path_buf());
-        }
-        Ok(())
-    })?;
-    Ok(files::flush(&files)?)
 }
 
 /// Visits folders and files, a folder before what is in it. The names have `/` in them. Links
@@ -441,7 +429,6 @@ mod tests {
         assert_eq!(&**settings(&archive[..]).unwrap(), b"{}");
         let settings = unpack(&archive[..], to.path(), &mut |_| true).unwrap();
         assert_eq!(&**settings, b"{}");
-        flush(to.path()).unwrap();
         let there = |name: &str| to.path().join(name);
         assert_eq!(
             fs::read(there("browser/Default/Cookies")).unwrap(),

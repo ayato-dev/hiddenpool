@@ -19,6 +19,7 @@ use hp_domain::command::profiles::{
     GroupCreate, ProfileClone, ProfilePatch, ProfileTrash, ProfileUpdate, StageCreate,
 };
 use hp_domain::engine::EngineState;
+use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::identity::{Computer, DeviceKind, DeviceParts, Monitor, Os, OsFamily};
 use hp_domain::profile::{
     EngineId, GroupName, LabelColor, ProfileKind, ProfileName, Shape, StageName,
@@ -28,12 +29,13 @@ use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
 
 use super::screen::{ProfilesScreen, Work};
-use super::{Changed, ProfilesStore, gate, labels, opening};
+use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening, presets};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
 use crate::ui::engines;
 use crate::ui::proxies::pick;
 use crate::ui::testing::Page;
+use crate::ui::window;
 
 #[gpui_kit::test]
 fn a_profile_is_made_from_the_keyboard_alone(cx: &mut TestAppContext) {
@@ -355,6 +357,54 @@ fn the_keys_take_back_the_last_change_alone(cx: &mut TestAppContext) {
     );
 }
 
+/// The person wants the last change back, and not the one before it.
+#[gpui_kit::test]
+fn the_keys_do_nothing_after_what_cannot_be_taken_back(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 2);
+    let pinned = |page: &mut Page| {
+        let cards = page.lists().profiles;
+        let pinned = cards.iter().filter(|card| card.pinned);
+        pinned.map(|card| card.id).collect::<Vec<_>>()
+    };
+    let acts: [fn(&mut Page); 4] = [
+        |page| {
+            page.press("secondary-n");
+            page.press("enter");
+            // Its browser is not here yet.
+            page.press("escape");
+        },
+        |page| {
+            page.press("secondary-d");
+            page.press("escape");
+            page.press("escape");
+        },
+        |page| {
+            let id = page.lists().profiles[0].id;
+            page.window
+                .update(|window, cx| fingerprint::renew(&[id], window, cx));
+            page.settle();
+        },
+        |page| {
+            let device = presets::Source::Profile(page.lists().profiles[0].id);
+            page.window
+                .update(|window, cx| presets::save(device, window, cx));
+            page.settle();
+            page.write("Office");
+            page.press("enter");
+            assert_eq!(page.lists().presets.len(), 1);
+        },
+    ];
+    for act in acts {
+        page.press("home");
+        page.press("secondary-p");
+        let before = pinned(&mut page);
+        act(&mut page);
+        page.press("secondary-z");
+        assert_eq!(pinned(&mut page), before);
+    }
+}
+
 #[gpui_kit::test]
 fn an_old_change_is_not_taken_back_by_the_keys(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
@@ -524,6 +574,69 @@ fn an_open_profile_is_asked_about_another_proxy_only(cx: &mut TestAppContext) {
         page.press("escape");
         assert_eq!(page.lists().profiles[0].route_id, route);
     }
+}
+
+/// Each of them gets a proxy of its own, and none of the open ones goes through it yet.
+#[gpui_kit::test]
+fn open_profiles_are_asked_about_several_proxies_too(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let ids: Vec<_> = page.create("Shop", 3).iter().map(|card| card.id).collect();
+    let goes_bare = |id: &ProfileId| Session {
+        route_id: Some(RouteId::DIRECT),
+        ..session(*id, SessionState::Running { since: 0 })
+    };
+    page.hear(ids[..2].iter().map(goes_bare).collect());
+    page.window
+        .update(move |window, cx| pick::open(None, gate::give(ids, |_, _| {}), window, cx));
+    page.settle();
+    // Nobody listens there.
+    page.write("socks5://127.0.0.1:1 socks5://127.0.0.1:2 socks5://127.0.0.1:3");
+    page.press("enter");
+    assert!(page.has_dialog());
+    page.click("proxy-now");
+    assert!(page.has_dialog(), "it says which of them do not work");
+}
+
+/// Nothing has been given, so there is nothing to ask about.
+#[gpui_kit::test]
+fn a_proxy_that_was_refused_is_not_asked_about(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    page.hear(vec![session(id, SessionState::Running { since: 0 })]);
+    page.window.update(|window, cx| {
+        gate::give(vec![id], |_, _| {})(vec![RouteId::new()], window, cx);
+    });
+    page.settle();
+    assert_eq!((page.has_dialog(), page.toasts()), (false, 1));
+}
+
+#[gpui_kit::test]
+fn what_goes_wrong_without_the_window_is_told_when_it_opens_again(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.reopen_after(|cx| {
+        for text in ["one", "two", "one"] {
+            window::tell_error(&text.into(), cx);
+        }
+    });
+    assert_eq!(page.toasts(), 2);
+    page.reopen();
+    assert_eq!(page.toasts(), 0);
+}
+
+#[gpui_kit::test]
+fn a_refusal_names_the_profile_that_is_in_the_way(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let shop = page.create("Shop", 2)[1].id;
+    let mut told = |id: ProfileId| {
+        let id = id.to_string();
+        let error = CommandError::new(ErrorCode::ProfileRunning, [("profile_id", &*id)]);
+        page.window
+            .update(|_, cx| window::explain(&error, cx).to_string())
+    };
+    let one = "Ничего не изменено. «Shop 2»: Сначала закройте этот профиль.";
+    assert_eq!(told(shop), one);
+    let unknown = "Сначала закройте этот профиль.";
+    assert_eq!(told(ProfileId::new()), unknown);
 }
 
 /// Whoever is in the name of a profile has not changed it by that.
@@ -781,6 +894,34 @@ fn a_double_click_on_the_bin_deletes_one_group(cx: &mut TestAppContext) {
     assert_eq!(page.lists().groups[..], groups[1..]);
 }
 
+/// The row of the group tells of none.
+#[gpui_kit::test]
+fn a_group_is_not_taken_from_profiles_in_the_bin_without_a_question(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let group = page.ask(GroupCreate {
+        name: GroupName::new("Shop").unwrap(),
+        color: LabelColor::Blue,
+    });
+    let profile_id = page.create("Shop", 1)[0].id;
+    page.ask(ProfileUpdate {
+        profile_id,
+        patch: ProfilePatch {
+            group_id: Some(Some(group.id)),
+            ..ProfilePatch::default()
+        },
+    });
+    page.ask(ProfileTrash {
+        profile_ids: vec![profile_id],
+    });
+    page.window
+        .update(|window, cx| labels::open(labels::List::Groups, window, cx));
+    page.settle();
+    page.click(format!("group-{}-delete", group.id).leak());
+    assert_eq!(page.lists().groups.len(), 1);
+    page.click("confirm-yes");
+    assert_eq!(page.lists().groups.len(), 0);
+}
+
 /// Many people open everything with a double click.
 #[gpui_kit::test]
 fn a_double_click_on_a_row_opens_its_window(cx: &mut TestAppContext) {
@@ -845,7 +986,7 @@ fn an_answer_closes_only_its_own_dialog(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     let id = page.create("Shop", 1)[0].id;
     page.window.update(|window, cx| {
-        super::presets::save(super::presets::Source::Profile(id), window, cx);
+        presets::save(presets::Source::Profile(id), window, cx);
     });
     page.settle();
     page.write("Old one");
@@ -867,7 +1008,7 @@ fn a_refusal_is_told_even_when_its_window_is_closed(cx: &mut TestAppContext) {
     page.ask(serde_json::from_value::<PresetCreate>(taken).unwrap());
     let save = |page: &mut Page| {
         page.window.update(|window, cx| {
-            super::presets::save(super::presets::Source::Profile(id), window, cx);
+            presets::save(presets::Source::Profile(id), window, cx);
         });
         page.settle();
         page.write("Old one");
@@ -1130,7 +1271,8 @@ fn a_place_of_the_person_can_be_given_back(cx: &mut TestAppContext) {
     page.click("fingerprint-follow");
     let shown = page.ask(FingerprintGet { profile_id: id });
     assert!(!shown.identity.has_own_place);
-    assert_eq!(shown.history.len(), 2);
+    // No site has seen the one in between.
+    assert_eq!(shown.history.len(), 1);
 }
 
 #[gpui_kit::test]
@@ -1270,7 +1412,7 @@ fn a_preset_is_given_renamed_and_deleted(cx: &mut TestAppContext) {
         assert_eq!(gpu_of(&mut page, id), gpu.name());
     }
 
-    page.window.update(super::presets::edit);
+    page.window.update(presets::edit);
     page.settle();
     page.click(format!("rename-{}", preset.id).leak());
     page.write("Old phone");

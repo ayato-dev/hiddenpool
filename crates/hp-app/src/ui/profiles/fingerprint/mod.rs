@@ -20,7 +20,7 @@ use hp_domain::command::fingerprints::{
 };
 use hp_domain::command::profiles::{Changed as Count, ProfilePatch};
 use hp_domain::command::{Command, Request};
-use hp_domain::identity::{Choices, DeviceKind, IdentitySeed};
+use hp_domain::identity::{Choices, Device, DeviceKind, IdentitySeed, Model};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind};
 use hp_domain::session::SessionState;
 use hp_ui::Icon;
@@ -33,7 +33,7 @@ use hp_ui::components::toast::{self, ToastKind};
 use super::models::{self, Pick};
 use super::presets::Source;
 use super::store::Changed;
-use super::{device, entries, presets, send};
+use super::{device, entries, presets, send, undo};
 use crate::ui::confirm::{self, Question};
 use crate::ui::exchange::{self, Reads};
 use crate::ui::{Ui, card, format, i18n};
@@ -111,23 +111,21 @@ impl Fingerprint {
     /// The device in a few words, for the row that leads here.
     pub fn summary(&self, card: &ProfileCard, cx: &App) -> SharedString {
         let kind = device::name(card.device, cx);
-        let device = self.shown.as_ref().and_then(|shown| {
-            let device = shown.output.identity.device.as_ref()?;
-            let model = Pick::Model(device.model.clone());
-            let model = models::name(&model, &shown.choices.models, cx);
-            let name = model.unwrap_or_else(|| device.gpu.name().to_owned().into());
-            Some(format!("{kind}, {name}").into())
-        });
         if card.has_new_fingerprint_each_time() {
             return i18n::text_with("profiles.fingerprint.each_time", "device", &kind, cx);
         }
-        device.unwrap_or(kind)
+        let shown = self.shown.as_ref().map(|shown| {
+            let device = shown.output.identity.device.as_ref();
+            in_words(device, &shown.choices.models, cx)
+        });
+        shown.unwrap_or(kind)
     }
 
-    /// The old fingerprints by the moments they were replaced at.
+    /// The old fingerprints: what they were and when they were replaced.
     fn history(&self, output: &FingerprintOutput) -> Entries {
         let profile_id = self.id;
         let history = output.history.clone();
+        let models = output.choices.models.clone();
         Rc::new(move |cx| {
             history
                 .iter()
@@ -136,8 +134,11 @@ impl Fingerprint {
                         profile_id,
                         history_id: old.id,
                     };
-                    MenuEntry::item(format::moment(old.replaced_at, cx), move |_, cx| {
+                    let device = in_words(old.device.as_ref(), &models, cx);
+                    let moment = format::moment(old.replaced_at, cx);
+                    MenuEntry::item(format!("{moment}, {device}"), move |_, cx| {
                         send(request.clone(), cx, |_, window, cx| {
+                            undo::forget(cx);
                             tell("profiles.fingerprint.restored", window, cx);
                         });
                     })
@@ -253,6 +254,7 @@ impl Fingerprint {
             let this = this.clone();
             let request = FingerprintUpdate { profile_id, edit };
             send(request, cx, move |shown, _, cx| {
+                undo::forget(cx);
                 let _ = this.update(cx, |this, cx| {
                     this.shown = Some(shown.into());
                     this.reads.learn();
@@ -284,6 +286,16 @@ fn copy_of(output: &FingerprintOutput) -> String {
         "identity": identity,
     });
     format!("{whole:#}")
+}
+
+/// A device in a few words. `None`: this computer.
+fn in_words(device: Option<&Device>, models: &[Model], cx: &App) -> SharedString {
+    let Some(device) = device else {
+        return device::name(DeviceKind::This, cx);
+    };
+    let model = models::name(&Pick::Model(device.model.clone()), models, cx);
+    let name = model.unwrap_or_else(|| device.gpu.name().to_owned().into());
+    format!("{}, {name}", device::name(device.kind, cx)).into()
 }
 
 fn tell(key: &str, window: &mut Window, cx: &mut App) {
@@ -320,6 +332,7 @@ where
     let count = ids.len();
     let run = move |_: &mut Window, cx: &mut App| {
         send(request.clone(), cx, |changed, window, cx| {
+            undo::forget(cx);
             let text = i18n::text_counted("profiles.fingerprint.changed", changed.count, cx);
             toast::show(ToastKind::Info, text, None, window, cx);
         });

@@ -79,7 +79,6 @@ impl ExtensionsService {
         family: Family,
         source: &Source,
     ) -> Result<ExtensionCard, CoreError> {
-        let _turn = self.inner.turn.lock().await;
         let library = self.inner.store.extensions().list().await?;
         if let Some(known) = known(&library, family, source) {
             return Ok(self.shown(known.clone()));
@@ -95,6 +94,7 @@ impl ExtensionsService {
                     browser_id: Some(package.browser_id.clone()),
                     is_vouched_for: true,
                     key: package.key(),
+                    ..Asked::default()
                 };
                 let files = Files::Package(self.released(package).await?);
                 let prepared = self.prepare(files, asked).await?;

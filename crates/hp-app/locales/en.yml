@@ -114,7 +114,7 @@ removal:
   asks:
     title: "Uninstall HiddenPool"
     text: "Your profiles, proxies and settings will stay on this computer."
-    text_with_data: "The program and all its data will be permanently deleted."
+    text_with_data: "The program and its data will be permanently deleted:\n%{folder}"
     "yes": "Uninstall"
   with_data: "Also delete profiles, proxies, settings and browsers"
   for_good: "They cannot be recovered"
@@ -126,7 +126,7 @@ removal:
   done:
     title: "HiddenPool has been uninstalled"
     text: "Your profiles, proxies and settings are still on this computer."
-    text_with_data: "Profiles, proxies, settings and browsers have been deleted too."
+    text_with_data: "Profiles, proxies, settings and browsers have been deleted too:\n%{folder}"
   partly:
     title: "Uninstalled, but some data is left"
     text: "A browser may still be open. Close it and delete manually:\n%{folder}"
@@ -235,6 +235,16 @@ closing:
   open_many: "Close %{count}\u00a0open profiles and quit?"
   open_text: "The browsers will close together with the program. Tabs and sign-ins are kept in the profiles."
   open_text_disposable: "The browsers will close together with the program. The data of disposable profiles will be deleted, downloaded files too. Tabs and sign-ins of the other profiles are kept."
+  really: "Quit HiddenPool?"
+  unsealed_one: "The data of %{count}\u00a0profile is not encrypted and may stay readable on the disk."
+  unsealed_few: "The data of %{count}\u00a0profiles is not encrypted and may stay readable on the disk."
+  unsealed_many: "The data of %{count}\u00a0profiles is not encrypted and may stay readable on the disk."
+  import:
+    title: "Stop the import and quit?"
+    text: "The imported data will be deleted, the file with the profiles stays."
+  export:
+    title: "Stop the export and quit?"
+    text: "The file will not be created."
   title: "Minimize to tray or quit?"
   about: "In the tray, HiddenPool keeps running: profiles stay open and agents stay connected. Your choice is saved and can be changed in Settings."
   keep: "Minimize to tray"
@@ -294,6 +304,7 @@ unit:
   milliseconds: "%{count}\u00a0ms"
 
 errors:
+  of_profile: "Nothing was changed. “%{name}”: %{problem}"
   AGENT_NOT_FOUND: "Agent not found."
   NOT_ALLOWED: "The agent is not allowed to do this."
   PROFILE_NOT_RUNNING: "The profile is not open."
@@ -336,6 +347,7 @@ form:
   too_long_one: "No more than %{count}\u00a0character."
   too_long_few: "No more than %{count}\u00a0characters."
   too_long_many: "No more than %{count}\u00a0characters."
+  used_in_bin: "Of these, in Trash: %{count}."
 
 view:
   title: "Sort and filter"
@@ -454,6 +466,7 @@ stages:
   delete_text_one: "%{count}\u00a0profile will be left without a stage."
   delete_text_few: "%{count}\u00a0profiles will be left without a stage."
   delete_text_many: "%{count}\u00a0profiles will be left without a stage."
+  delete_locked: "The stage of locked profiles is hidden: they may have it too."
   delete_yes: "Delete stage"
   default:
     new: "New"
@@ -872,6 +885,10 @@ proxies:
   already_here_one: "%{count}\u00a0proxy was already added."
   already_here_few: "%{count}\u00a0proxies were already added."
   already_here_many: "%{count}\u00a0proxies were already added."
+  renewed_one: "%{count}\u00a0VPN was already added. Its settings will be replaced."
+  renewed_few: "%{count}\u00a0VPNs were already added. Their settings will be replaced."
+  renewed_many: "%{count}\u00a0VPNs were already added. Their settings will be replaced."
+  renew: "Update settings"
   check: "Check"
   check_all: "Check all"
   checking: "Checking"
@@ -989,10 +1006,12 @@ proxies:
     cipher: "The cipher %{name} is insecure or unknown."
     plugin: "Shadowsocks plugins are not supported."
     carrier: "The transport %{name} is not supported."
+    behind: "This server is reached through another one, %{name}. Chains are not imported."
     server_key: "The key in the link is missing or damaged."
     server_settings: "The settings in the link are not compatible with each other."
     server_old: "The old VMess format with alterId is not supported."
     server_insecure: "The server requires certificate verification to be turned off, which is not safe. Ask for a link with the certificate fingerprint."
+    server_open: "VLESS without TLS or Reality works only with servers on the local network."
   vpn:
     server: "Server"
     own: "Address"
@@ -1029,13 +1048,16 @@ proxies:
     add: "Add subscription"
     is: "This is a subscription. Its server list is updated automatically."
     open: "The address does not use HTTPS: the keys are sent in plain text and can be intercepted."
-    is_gone: "The server is no longer in the subscription. It may stop working soon."
+    is_gone: "The server is no longer in the subscription or is not supported. It may stop working soon."
     servers_one: "%{count}\u00a0server"
     servers_few: "%{count}\u00a0servers"
     servers_many: "%{count}\u00a0servers"
-    gone_one: "%{count}\u00a0of them is no longer in the subscription"
-    gone_few: "%{count}\u00a0of them are no longer in the subscription"
-    gone_many: "%{count}\u00a0of them are no longer in the subscription"
+    gone_one: "%{count}\u00a0of them is no longer in the subscription or is not supported"
+    gone_few: "%{count}\u00a0of them are no longer in the subscription or are not supported"
+    gone_many: "%{count}\u00a0of them are no longer in the subscription or are not supported"
+    unsupported_one: "%{count}\u00a0more server is not supported"
+    unsupported_few: "%{count}\u00a0more servers are not supported"
+    unsupported_many: "%{count}\u00a0more servers are not supported"
     used: "%{used} used"
     used_of: "%{used} of %{total} used"
     ends: "Valid until: %{at}"
@@ -1397,7 +1419,7 @@ refusals:
   transfer_busy: "The profile’s data is in use by another program. Try again."
   transfer_name: "The profile’s data contains a file with an invalid name."
   transfer_disk: "Disk error. Try again."
-  transfer_nothing: "All profiles from this file already exist here."
+  transfer_nothing: "All profiles from this file already exist here or are in Trash."
   transfer_stopped: "The operation was stopped."
   cookies_disposable: "A disposable profile does not keep cookies."
   cookies_not_opened: "The profile’s browser could not be started. The reason is shown in its row."
@@ -1472,6 +1494,7 @@ refusals:
   subscription_refused: "The subscription server refused the request. Check whether the subscription has expired."
   subscription_too_large: "The response of the subscription server is too large."
   subscription_nothing: "The subscription contains no servers."
+  subscription_unsupported: "None of the servers in the subscription are supported."
   too_many_lines: "You can paste up to 10,000 lines at once."
   preset_gone: "This preset has been deleted."
   fingerprint_browser: "This preset was made for another browser."
@@ -1493,6 +1516,7 @@ start:
   channel: "The control channel could not be opened: %{error}. Its name is in use by another program or session."
   window: "The HiddenPool window could not be opened. Update the graphics card driver.\nSee the log for details: %{logs}"
   removal: "HiddenPool was not removed completely: %{error}. Drag it from Applications to the Trash manually."
+  update: "The update was not installed: %{error}"
   other: "HiddenPool could not start: %{error}"
 
 cli:
@@ -1505,6 +1529,7 @@ cli:
 
 mcp:
   no_key: "No agent key given. Create one on the Agents page of HiddenPool and pass it in the HIDDENPOOL_MCP_KEY variable."
+  not_running: "HiddenPool is not running or did not start in time. Start it and try again."
   closed: "Agent access is off. Turn it on on the Agents page of HiddenPool."
   unknown_key: "Unknown agent key. Create a new one on the Agents page of HiddenPool."
 
@@ -1678,9 +1703,11 @@ password:
 transfer:
   parts:
     browser_data: "Cookies, history and sign-ins"
+    downloads: "Downloaded files"
     proxies: "Proxies"
     extensions: "Extensions"
     labels: "Notes, tags, groups and stages"
+  stay_sealed: "What you turn off may stay inside password-protected profiles, but only the profile password reveals it."
   open: "Import profiles"
   save: "Export to file"
   stop: "Stop"
@@ -1699,6 +1726,7 @@ transfer:
   without_data_one: "%{count}\u00a0of them without cookies and sign-ins."
   without_data_few: "%{count}\u00a0of them without cookies and sign-ins."
   without_data_many: "%{count}\u00a0of them without cookies and sign-ins."
+  lost_extensions: "Install again on the other computer: %{names}."
   imported_one: "%{count}\u00a0profile imported."
   imported_few: "%{count}\u00a0profiles imported."
   imported_many: "%{count}\u00a0profiles imported."
@@ -1712,7 +1740,6 @@ transfer:
     remember: "Nobody can open the file without the password, and it cannot be recovered."
     unlocked: "The password is optional. Without it anybody can read the file."
     unlocked_proxies: "The password is optional. Without it anybody can read the file, so proxy passwords are left out."
-    sealed_labels: "Notes and tags of password-protected profiles stay in the file, but only the profile password reveals them."
     open_one: "%{count}\u00a0profile is open. Close it, otherwise it will be saved without its sign-ins."
     open_few: "%{count}\u00a0profiles are open. Close them, otherwise they will be saved without their sign-ins."
     open_many: "%{count}\u00a0profiles are open. Close them, otherwise they will be saved without their sign-ins."
@@ -1722,6 +1749,7 @@ transfer:
     reading: "Reading the file…"
     unlock: "Open"
     is_here: "Already exists"
+    is_in_trash: "In Trash"
     sealed: "Has its own password"
     extensions: "New extensions: %{names}"
     from_file: "From the file"
@@ -1768,7 +1796,7 @@ cookies:
   saved_many: "%{count}\u00a0cookies exported. This file gives access to your accounts, keep it like a password."
 
 copies:
-  none: "No backups yet. The first one will be created today."
+  none: "No backups yet."
   which: "Choose a backup"
   title: "Restore from the backup?"
   text: "Profiles, proxies and settings will return to this state: %{copy}. HiddenPool will restart. The current state will be kept as a backup too. Browser data of profiles created later stays on the disk."
@@ -1780,7 +1808,10 @@ copies:
 updates:
   available: "Version %{version} is available"
   downloading: "Downloading version %{version}"
-  waiting: "Version %{version} will be installed when all browsers are closed"
+  waiting:
+    browsers: "Version %{version} will be installed when all browsers are closed"
+    work: "Version %{version} will be installed when the current operation is finished"
+    agents: "Version %{version} will be installed when the agents have finished their work"
   restarting: "Installing version %{version}, HiddenPool will restart"
   notes: "What’s new"
   skip: "Skip"
@@ -1831,6 +1862,7 @@ agents:
   delete: "Disconnect"
   delete_title: "Disconnect “%{name}”?"
   delete_text: "The agent loses access immediately. Open profiles stay open."
+  stays: "HiddenPool is still in the program’s settings. If you no longer need it there, delete the hiddenpool entry manually:\n%{files}"
   connect: "Connect %{name}"
   copy: "Copy"
   copied: "Copied"

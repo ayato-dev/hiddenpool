@@ -90,11 +90,12 @@ impl Ready {
         let answer = Ui::global(cx).core.call(request);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
+            let problem = cx.update(|cx| problem_of(&answer, cx));
             // It lives as long as the page.
-            let _ = this.update(cx, |this, cx| {
+            let heard = this.update(cx, |this, cx| {
                 this.adding.remove(&entry);
-                if let Some(problem) = problem_of(&answer, cx) {
-                    this.problems.insert(entry.clone(), problem);
+                if let Some(problem) = &problem {
+                    this.problems.insert(entry.clone(), problem.clone());
                 }
                 if let Ok(ExtensionCatalogueAdded { added, .. }) = answer {
                     this.store
@@ -102,6 +103,9 @@ impl Ready {
                 }
                 cx.notify();
             });
+            if let (Err(_), Some(problem)) = (heard, problem) {
+                cx.update(|cx| window::tell_error(&problem, cx));
+            }
         })
         .detach();
     }

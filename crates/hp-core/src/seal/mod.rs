@@ -165,7 +165,7 @@ impl SealService {
 
     /// The files of a new profile may still lie beside their place: a crash came in between, or
     /// something has held them.
-    async fn bring_in(&self, id: ProfileId) -> Result<(), SealProblem> {
+    pub async fn bring_in(&self, id: ProfileId) -> Result<(), SealProblem> {
         let folders = &self.inner.folders;
         if !folders.is_aside(id) {
             return Ok(());

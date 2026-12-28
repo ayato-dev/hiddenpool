@@ -185,6 +185,20 @@ pub fn merge(text: &str, ours: &Map<String, Value>) -> Result<String, Unreadable
     Layout::of(text)?.merge(text, ours, Some(""))
 }
 
+/// What is written at the end of the `path`.
+pub fn text_at(text: &str, path: &[&str]) -> Result<Option<String>, Unreadable> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let whole: Value = serde_json::from_str(text).map_err(|_| Unreadable)?;
+    let mut path = path.iter();
+    let found = path.try_fold(&whole, |inside, name| inside.get(name));
+    Ok(found.map(|found| match found {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }))
+}
+
 /// Takes out what is at the end of the `path`, and whatever has held nothing else.
 pub fn remove(text: &str, path: &[&str]) -> Result<String, Unreadable> {
     let Some((name, rest)) = path.split_first() else {

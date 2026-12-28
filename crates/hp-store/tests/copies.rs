@@ -193,7 +193,7 @@ async fn a_profile_without_its_password_brings_its_proxies_into_the_copy() {
             password: Password::new(password.to_owned()),
         };
         let routes = store.routes();
-        let added = routes.add(vec![new], Some(own.clone()), true).await;
+        let added = routes.add(vec![new], Some(own.clone())).await;
         added.unwrap()[0].id
     };
     let proxy = |line| match parse_line(line, &Protocol::Unknown) {
@@ -284,8 +284,8 @@ async fn no_copy_tells_where_agents_were_and_what_a_disposable_profile_has_been(
     agent_was_here(&store, id).await;
     let identities = store.identities();
     let other = identity("Asia/Tokyo");
-    let fitted = identities.replace(id, other, ReplaceReason::Fit);
-    fitted.await.unwrap();
+    let replaced = identities.replace(id, other, ReplaceReason::Regenerate);
+    replaced.await.unwrap();
     desk.copy(&store, CopyKind::Daily).await;
     let [file] = &desk.files()[..] else {
         panic!("not one copy")

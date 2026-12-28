@@ -85,6 +85,18 @@ pub fn merge(text: &str, ours: &Map<String, Json>) -> Result<String, Unreadable>
     change(text, |whole| merge_into(whole, ours))
 }
 
+/// What is written at the end of the `path`.
+pub fn text_at(text: &str, path: &[&str]) -> Result<Option<String>, Unreadable> {
+    let whole: DocumentMut = text.parse().map_err(|_| Unreadable)?;
+    let mut path = path.iter();
+    let found = path.try_fold(whole.as_item(), |inside, name| inside.get(name));
+    Ok(found.map(|found| match found.as_str() {
+        Some(text) => text.to_owned(),
+        // A table alone does not tell of those inside it.
+        None => DocumentMut::from(Table::from_iter([("it", found.clone())])).to_string(),
+    }))
+}
+
 /// Takes out what is at the end of the `path`.
 pub fn remove(text: &str, path: &[&str]) -> Result<String, Unreadable> {
     change(text, |whole| {

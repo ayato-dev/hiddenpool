@@ -482,7 +482,9 @@ impl SessionsService {
                 continue;
             };
             if !entry.state.is_active() {
-                entries.remove(id);
+                if !self.tells_of_open_data(*id, &entry.state) {
+                    entries.remove(id);
+                }
                 continue;
             }
             entry.next = None;
@@ -498,8 +500,8 @@ impl SessionsService {
     /// Refuses when a browser works with one of the profiles.
     pub fn make_sure_closed(&self, ids: &[ProfileId]) -> Result<(), CoreError> {
         let entries = self.entries();
-        if ids.iter().any(|id| is_active(&entries, *id)) {
-            return Err(CoreError::ProfileRunning);
+        if let Some(open) = ids.iter().find(|id| is_active(&entries, **id)) {
+            return Err(CoreError::ProfileRunning(*open));
         }
         Ok(())
     }

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use hp_domain::engine::{EngineState, EngineVersion, InstallProblem};
 use hp_domain::extension::compare_versions;
 use hp_domain::profile::{EngineId, VersionId};
-use hp_platform::files::remove_folder;
+use hp_platform::files::{flush, remove};
 use hp_platform::os::free_space;
 use hp_platform::process::is_run_from;
 use hp_platform::sync::lock;
@@ -26,8 +26,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::index::{EngineIndex, IndexEntry, IndexFile};
+use crate::ours::{PART, STAGING, TRASH, is_download};
 use crate::way_out::{Line, NoLine, WayOut};
 use receipt::Receipt;
+pub use receipt::is_installation;
 use unpack::{Contents, Unpacked};
 
 /// The folder of the browsers. With such an ending a Mac does not offer the programs inside when
@@ -93,8 +95,12 @@ impl From<reqwest::Error> for Failure {
 }
 
 impl From<NoLine> for Failure {
-    fn from(NoLine(cause): NoLine) -> Self {
-        Self::Proxy(cause)
+    fn from(NoLine { cause, is_proxied }: NoLine) -> Self {
+        if is_proxied {
+            Self::Proxy(cause)
+        } else {
+            Self::Network(cause)
+        }
     }
 }
 
@@ -519,7 +525,7 @@ impl Packages {
             }
         };
         if !running {
-            delete_file(&self.part(&key));
+            delete(&self.part(&key));
             self.tell();
         }
     }
@@ -556,7 +562,7 @@ impl Packages {
         if self.receipt(&key).is_none() {
             return Err(not_installed(&key));
         }
-        let trash = self.beside(&key, "trash");
+        let trash = self.beside(&key, TRASH);
         if let Err(e) = move_away(&self.folder(&key), &trash).await {
             let (engine, version) = key;
             tracing::info!(error = %e, %engine, %version, "a browser is in use");
@@ -564,7 +570,7 @@ impl Packages {
         }
         self.jobs().remove(&key);
         self.tell();
-        tokio::task::spawn_blocking(move || delete_folder(&trash));
+        tokio::task::spawn_blocking(move || delete(&trash));
         Ok(())
     }
 
@@ -572,16 +578,17 @@ impl Packages {
     /// Call once, before anything is installed. Works with the disk.
     pub fn tidy(&self) {
         for folder in receipt::leftovers(&self.inner.engines) {
-            delete_folder(&folder);
+            delete(&folder);
         }
         let parts = std::fs::read_dir(&self.inner.downloads);
-        for part in parts.into_iter().flatten().filter_map(Result::ok) {
+        let parts = parts.into_iter().flatten().filter_map(Result::ok);
+        for part in parts.filter(|part| part.file_name().to_str().is_some_and(is_download)) {
             let age = part
                 .metadata()
                 .and_then(|file| file.modified())
                 .map(|changed| SystemTime::now().duration_since(changed));
             if matches!(age, Ok(Ok(age)) if age > FORGOTTEN) {
-                delete_file(&part.path());
+                delete(&part.path());
             }
         }
     }
@@ -625,7 +632,7 @@ impl Packages {
             return Err(Failure::WrongFile);
         }
         self.set(key, EngineState::Unpacking { done: 0 });
-        let staging = self.beside(key, "staging");
+        let staging = self.beside(key, STAGING);
         let unpacked = {
             let (this, about, entry) = (self.clone(), key.clone(), entry.clone());
             let (part, staging, stop) = (part.clone(), staging.clone(), stop.clone());
@@ -641,9 +648,9 @@ impl Packages {
             Err(e) => Err(e),
         };
         if finished.is_err() {
-            tokio::task::spawn_blocking(move || delete_folder(&staging)).await?;
+            tokio::task::spawn_blocking(move || delete(&staging)).await?;
         } else {
-            delete_file(&part);
+            delete(&part);
         }
         finished
     }
@@ -653,9 +660,9 @@ impl Packages {
         let folder = self.folder(key);
         // A damaged installation makes room for the new one.
         if folder.exists() {
-            let trash = self.beside(key, "trash");
+            let trash = self.beside(key, TRASH);
             move_away(&folder, &trash).await?;
-            tokio::task::spawn_blocking(move || delete_folder(&trash));
+            tokio::task::spawn_blocking(move || delete(&trash));
         }
         let mut attempt = 0;
         loop {
@@ -707,7 +714,7 @@ impl Packages {
             let discard = jobs.get(key).is_some_and(|job| job.discard);
             if spoiled || discard {
                 // Until the lock is given back nobody begins to download anew.
-                delete_file(&self.part(key));
+                delete(&self.part(key));
             }
             match problem.filter(|_| !discard) {
                 // The disk tells the rest: installed, half downloaded or neither.
@@ -771,13 +778,13 @@ impl Packages {
         self.inner
             .engines
             .join(engine.as_str())
-            .join(format!(".{what}-{version}-{one}"))
+            .join(format!("{what}{version}-{one}"))
     }
 
     fn part(&self, (engine, version): &Key) -> PathBuf {
         self.inner
             .downloads
-            .join(format!("{engine}-{version}.zip.part"))
+            .join(format!("{engine}-{version}.zip{PART}"))
     }
 }
 
@@ -860,7 +867,9 @@ fn put_together(
         files,
         links,
     }
-    .write(staging)
+    .write(staging)?;
+    // From here on the version counts by its name alone.
+    Ok(flush(staging)?)
 }
 
 fn unknown((engine, version): &Key) -> PackagesError {
@@ -877,19 +886,10 @@ fn not_installed((engine, version): &Key) -> PackagesError {
     }
 }
 
-fn delete_file(path: &Path) {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => {
-            tracing::warn!(error = %e, "cannot delete a download");
-        }
-        _ => {}
-    }
-}
-
 /// What cannot be deleted now is deleted by [`Packages::tidy`] at the next start.
-fn delete_folder(path: &Path) {
-    if let Err(error) = remove_folder(path) {
-        tracing::warn!(%error, "cannot delete a folder of a browser");
+fn delete(path: &Path) {
+    if let Err(error) = remove(path) {
+        tracing::warn!(%error, "something of a browser is not deleted");
     }
 }
 

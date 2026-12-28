@@ -71,8 +71,6 @@ request!(AgentCreate, "agent_create", WRITE, NewKey);
 pub struct AgentUpdate {
     pub agent_id: AgentId,
     #[serde(default)]
-    pub name: Option<AgentName>,
-    #[serde(default)]
     pub rights: Option<Rights>,
     /// Ask about this again.
     #[serde(default)]

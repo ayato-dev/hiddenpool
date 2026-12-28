@@ -14,7 +14,7 @@ use hp_crypto::envelope::{DataKey, Envelope, KeyId};
 use hp_crypto::folder::{self, FolderProblem};
 use hp_domain::ProfileId;
 use hp_domain::session::SealProblem;
-use hp_platform::files::{patiently, remove_folder};
+use hp_platform::files::{flush, patiently, remove, remove_folder};
 use hp_platform::held::tells_of_holder;
 use hp_store::Written;
 use serde_json::Value;
@@ -205,7 +205,7 @@ fn write_new(
     make_sure_of_room(&archives, expected + expected / 64)?;
     let path = folders.archive(id, contents.generation, NEW);
     // Of another archive that had this number.
-    remove_file(&folders.archive(id, contents.generation, FOREIGN)).map_err(|e| problem(&e))?;
+    remove(&folders.archive(id, contents.generation, FOREIGN)).map_err(|e| problem(&e))?;
     let written = (|| {
         let file = File::create(&path).map_err(|e| problem(&e))?;
         let header = Header {
@@ -261,7 +261,7 @@ fn settle(
     let settled = check(&new, key, progress).and_then(|()| {
         patiently(|| fs::rename(&new, &whole))
             // The name has to reach the disk as well, before the database speaks of it.
-            .and_then(|()| patiently(|| File::options().write(true).open(&whole)?.sync_all()))
+            .and_then(|()| flush(&whole))
             .map_err(|e| problem(&e))
     });
     if settled.is_err() {
@@ -298,7 +298,7 @@ pub fn unpack(
             }
             bind_cookies(&settings, &half).map_err(|e| problem(&e))?;
             // From now on they count instead of the archive, even when the power fails.
-            patiently(|| folder::flush(&half)).map_err(of_folder)?;
+            flush(&half).map_err(|e| problem(&e))?;
         }
         patiently(|| fs::rename(&half, folders.path(id))).map_err(|e| problem(&e))
     })();
@@ -312,7 +312,7 @@ pub fn unpack(
 
 /// Waits until what lies in the open is on the disk, whatever it is that has written it.
 pub fn flush_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
-    patiently(|| folder::flush(&folders.path(id))).map_err(of_folder)
+    flush(&folders.path(id)).map_err(|e| problem(&e))
 }
 
 /// What an archive says of itself, and its size.
@@ -450,13 +450,6 @@ pub fn drop_open(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProb
 /// Takes away what was not unpacked to its end. All of it is in the archive.
 pub fn drop_half(folders: &ProfileFolders, id: ProfileId) -> Result<(), SealProblem> {
     patiently(|| remove_folder(&folders.opening(id))).map_err(|e| problem(&e))
-}
-
-fn remove_file(file: &Path) -> io::Result<()> {
-    match fs::remove_file(file) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
 }
 
 /// All archives of a profile whose data lie in the open for good.

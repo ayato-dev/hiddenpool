@@ -2,22 +2,26 @@
 //! traces away before it goes. On a Mac there is no installer: the program does it itself.
 
 use std::ffi::OsStr;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
-use hp_domain::ProfileId;
+use anyhow::Context as _;
 use hp_domain::backup::CopyKind;
 use hp_domain::profile::EngineId;
-use hp_platform::files::remove_folder;
+use hp_domain::{ProfileId, SystemClock};
+use hp_platform::files::remove;
 use hp_platform::instance::InstanceLock;
 use hp_platform::keychain::SystemKeychain;
-use hp_platform::paths::{AppMode, DataRoots};
+use hp_platform::paths::{AppMode, DataRoots, canonical_root};
 use hp_platform::process::{Identity, running_from};
+use hp_store::{Store, StoreError};
 
 use crate::args::Args;
+use crate::connect::{Places, Program};
 use crate::output::{err, out};
 use crate::paths::{instance_of, is_usual_root, resolve_existing_root};
+use crate::{crash, logging};
 
 /// Somebody works with the program, so its files must stay.
 const RUNS: u8 = 3;
@@ -30,13 +34,32 @@ const MOST_TOLD: usize = 3;
 
 /// Answers the installer: 0 when nobody uses the program.
 pub fn status(args: &Args) -> anyhow::Result<ExitCode> {
-    let Some(data) = resolve_existing_root(args)? else {
-        return Ok(ExitCode::SUCCESS);
-    };
-    Ok(match InstanceLock::try_acquire(&data)? {
-        Some(_) => ExitCode::SUCCESS,
-        None => ExitCode::from(RUNS),
-    })
+    status_of(resolve_existing_root(args)?.as_slice())
+}
+
+/// Whether nobody uses any of these folders with data.
+fn status_of(data: &[PathBuf]) -> anyhow::Result<ExitCode> {
+    for data in data {
+        if InstanceLock::try_acquire(data)?.is_none() {
+            return Ok(ExitCode::from(RUNS));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The folders with data of the `program` in this folder: the one it finds by itself, and those the
+/// person has chosen when they started it.
+pub fn data_folders(args: &Args, program: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut folders = Vec::from_iter(resolve_existing_root(args)?);
+    for folder in hp_platform::installed::data_folders(program)? {
+        // It may be gone, or on a disk that is not here now.
+        if let Ok(folder) = canonical_root(&folder, false)
+            && !folders.contains(&folder)
+        {
+            folders.push(folder);
+        }
+    }
+    Ok(folders)
 }
 
 /// Whether the program in this `folder` does something without its window: for a browser that
@@ -53,13 +76,15 @@ fn is_at_work_there(one: &Identity, own: u32) -> bool {
 
 /// Before the files of the program go. Tells what it could not delete.
 pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
-    let status = status(args)?;
+    let exe = std::env::current_exe()?;
+    let program = exe.parent().context("the program is in no folder")?;
+    let folders = data_folders(args, program)?;
+    let status = status_of(&folders)?;
     if status != ExitCode::SUCCESS {
         return Ok(status);
     }
-    let exe = std::env::current_exe()?;
     // A Mac lets such files go.
-    if cfg!(windows) && exe.parent().is_some_and(is_at_work) {
+    if cfg!(windows) && is_at_work(program) {
         return Ok(ExitCode::from(RUNS));
     }
     // It would start a program that is not there any more.
@@ -68,13 +93,22 @@ pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
     }
     #[cfg(target_os = "macos")]
     hp_platform::desktop::forget_notes();
-    let Some(data) = resolve_existing_root(args)?.filter(|_| remove_data) else {
+    if !remove_data {
         return Ok(ExitCode::SUCCESS);
-    };
-    if let Err(error) = hp_store::forget_key(&SystemKeychain, &instance_of(&data)?) {
-        err(&format!("HiddenPool: {error}"));
     }
-    let left = delete(&data);
+    let settings = Places::of_this_person();
+    let mut left = Vec::new();
+    for data in &folders {
+        if let Some(settings) = &settings
+            && let Err(error) = leave_programs(data, settings)
+        {
+            err(&format!("HiddenPool: {error}"));
+        }
+        if let Err(error) = hp_store::forget_key(&SystemKeychain, &instance_of(data)?) {
+            err(&format!("HiddenPool: {error}"));
+        }
+        left.extend(delete(data));
+    }
     if left.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
@@ -84,6 +118,28 @@ pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
         std::fs::write(exe.with_file_name(LEFT), told)?;
     }
     Ok(ExitCode::FAILURE)
+}
+
+/// Programs with agents would look for one that is gone, with keys that open nothing any more. The
+/// entry of another copy stays: it has other data, and other agents.
+fn leave_programs(data: &Path, places: &Places) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let agents = runtime.block_on(async {
+        let store = Store::open(data, Arc::new(SystemClock)).await?;
+        let agents = store.agents().list().await?;
+        store.close().await?;
+        Ok::<_, StoreError>(agents)
+    })?;
+    let hints: Vec<_> = agents.iter().map(|agent| agent.hint.clone()).collect();
+    for agent in agents {
+        let program = Program::of(agent.name.as_str());
+        for file in program.disconnect(places, &agent.hint, &hints) {
+            err(&format!("HiddenPool stays in {}", file.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Deletes the data, tells of what it cannot delete, and answers with that.
@@ -123,13 +179,22 @@ type Holder = (PathBuf, &'static str);
 
 const PROFILES: &str = "profiles";
 const TOOLS: &str = "tools";
+const BACKUPS: &str = "backups";
+/// The copies of one kind.
+const COPIES: &str = "copies";
+/// The versions of one browser or program.
+const VERSIONS: &str = "versions";
+const LOGS: &str = "logs";
+/// These are among the logs.
+const REPORTS: &str = "crash";
+const OF_WORKERS: &str = "workers";
 /// These lie nowhere else but with the settings.
 const BESIDE_SETTINGS: [&str; 8] = [
-    "backups",
+    BACKUPS,
     "downloads",
     "extensions",
     "geo",
-    "logs",
+    LOGS,
     "run",
     "tor",
     "updates",
@@ -138,39 +203,46 @@ const ROOT: &str = "";
 
 fn holders(data: &Path) -> Vec<Holder> {
     let roots = DataRoots::new(data.to_path_buf(), AppMode::CustomDir);
-    let mut holders = vec![(roots.profiles, PROFILES)];
-    let beside_browsers = [hp_core::ENGINES, hp_core::OPEN, TOOLS];
-    holders.extend(beside_browsers.map(|name| (roots.components.join(name), name)));
+    let mut holders = vec![
+        (roots.crash_reports(), REPORTS),
+        (roots.worker_logs(), OF_WORKERS),
+        (roots.profiles, PROFILES),
+    ];
+    for name in [hp_core::ENGINES, TOOLS] {
+        let folder = roots.components.join(name);
+        let engines = EngineId::ALL.iter().map(EngineId::as_str);
+        holders.extend(engines.map(|engine| (folder.join(engine), VERSIONS)));
+        holders.push((folder, name));
+    }
+    holders.push((roots.components.join(hp_core::OPEN), hp_core::OPEN));
+    let backups = roots.data.join(BACKUPS);
+    holders.extend(CopyKind::ALL.map(|kind| (backups.join(kind.as_str()), COPIES)));
     holders.extend(BESIDE_SETTINGS.map(|name| (roots.data.join(name), name)));
     holders.push((roots.data, ROOT));
     holders
 }
 
-/// Whether the program calls something so. A person may have a folder of backups or downloads too.
-fn is_ours(holder: &str, name: &str) -> bool {
+/// Whether something in the folder of a holder is of the program. A person may have a folder of
+/// backups or downloads too.
+fn is_ours(holder: &str, place: &Path) -> bool {
+    let Some(name) = place.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
     let is_id = |name: &str| name.parse::<ProfileId>().is_ok();
     match holder {
         PROFILES => name == ".purge" || is_id(name.split('.').next().unwrap_or_default()),
         hp_core::OPEN => is_id(name.split('.').next().unwrap_or_default()),
-        hp_core::ENGINES | TOOLS => {
-            let all = [
-                EngineId::ALIASMODE,
-                EngineId::CAMOUCAT,
-                EngineId::TOR,
-                EngineId::XRAY,
-            ];
-            all.iter().any(|engine| engine.as_str() == name)
-        }
-        "backups" => {
-            let is_kind = |kind: CopyKind| kind.as_str() == name;
-            name == "restore.json" || CopyKind::ALL.into_iter().any(is_kind)
-        }
-        "downloads" => Path::new(name).extension() == Some(OsStr::new("part")),
+        VERSIONS => hp_core::is_installation(place),
+        BACKUPS => name == "restore.json",
+        COPIES => hp_store::is_copy(name),
+        "downloads" => hp_core::is_download(name),
         "extensions" | "tor" => is_id(name),
-        "geo" => name.contains(".mmdb"),
-        "logs" => name.starts_with("app.") || ["crash", "workers"].contains(&name),
+        "geo" => hp_core::is_geo_file(name),
+        LOGS => logging::is_ours(name),
+        REPORTS => crash::is_ours(name),
+        OF_WORKERS => logging::is_of_worker(name),
         "run" => name.starts_with("state.json"),
-        "updates" => name.starts_with(|c: char| c.is_ascii_digit()),
+        "updates" => hp_core::is_version(name),
         ROOT => {
             let is_file = |file| name.starts_with(file);
             ["hiddenpool.db", "instance.lock", "settings.toml"]
@@ -193,28 +265,61 @@ pub fn told(left: &[PathBuf]) -> String {
 
 fn ours((folder, holder): &Holder) -> Vec<PathBuf> {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    entries
-        .filter(|entry| {
-            let name = entry.file_name();
-            name.to_str().is_some_and(|name| is_ours(holder, name))
-        })
-        .map(|entry| entry.path())
-        .collect()
-}
-
-fn remove(place: &Path) -> io::Result<()> {
-    if place.is_dir() {
-        return remove_folder(place);
-    }
-    match std::fs::remove_file(place) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
+    let places = entries.map(|entry| entry.path());
+    places.filter(|place| is_ours(holder, place)).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use hp_domain::agent::Rights;
+    use hp_domain::profile::AgentName;
+    use hp_store::KeyMark;
+
     use super::*;
+    use crate::connect::Way;
+
+    #[test]
+    fn programs_with_agents_forget_the_copy_that_goes_and_no_other() {
+        let (data, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let places = Places::inside(home.path());
+        let programs = [
+            (Program::Cursor, ".cursor", "mcp.json", "hpmcp_ours-aB3d"),
+            (Program::Codex, ".codex", "config.toml", "hpmcp_theirs-zZ9x"),
+        ];
+        let settings = programs.map(|(program, folder, file, key)| {
+            let folder = home.path().join(folder);
+            std::fs::create_dir(&folder).unwrap();
+            let way = Way {
+                address: "http://127.0.0.1:47811/mcp".to_owned(),
+                key: key.to_owned(),
+                program: "hiddenpool".to_owned(),
+                args: Vec::new(),
+            };
+            program.connect(&places, &way).unwrap();
+            folder.join(file)
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let store = Store::open(data.path(), Arc::new(SystemClock)).await;
+            let store = store.unwrap();
+            for (byte, name, hint) in [(1, "Cursor", "aB3d"), (2, "ChatGPT Codex", "cC4e")] {
+                let key = KeyMark {
+                    hash: [byte; 32],
+                    hint: hint.to_owned(),
+                };
+                let name = AgentName::new(name).unwrap();
+                let agents = store.agents();
+                agents.create(name, Rights::default(), key).await.unwrap();
+            }
+            store.close().await.unwrap();
+        });
+        leave_programs(data.path(), &places).unwrap();
+        let has_entry = settings.map(|file| {
+            let text = std::fs::read_to_string(file).unwrap();
+            text.contains("hiddenpool")
+        });
+        assert_eq!(has_entry, [false, true]);
+    }
 
     #[test]
     fn only_what_is_ours_is_taken_out_of_a_folder_of_the_person() {
@@ -224,19 +329,35 @@ mod tests {
             "profiles/.purge/x".to_owned(),
             format!("profiles/{id}/Default"),
             format!("profiles/{id}.sealed/1.hpa"),
-            format!("{engines}/aliasmode/159"),
+            format!("{engines}/aliasmode/159/install.json"),
             format!("{}/{id}/Shop.app", hp_core::OPEN),
             format!("{}/{id}.{id}/Shop.app", hp_core::OPEN),
-            "tools/tor/15".to_owned(),
-            "logs/crash/x".to_owned(),
+            "tools/tor/.staging-15-a/tor.exe".to_owned(),
+            "logs/crash/20261227T120000Z-7.txt".to_owned(),
+            "logs/crash/announced".to_owned(),
+            format!("logs/workers/{id}.2026-12-27.log"),
             "logs/app.2026-12-27.log".to_owned(),
-            "backups/daily/x.db".to_owned(),
+            "backups/daily/hiddenpool-20261227-120000-s14.db".to_owned(),
+            "backups/restore.json".to_owned(),
             "downloads/tor-15.zip.part".to_owned(),
             "run/state.json".to_owned(),
+            "updates/0.2.2/hiddenpool.exe".to_owned(),
             "hiddenpool.db".to_owned(),
             "hiddenpool.db-wal".to_owned(),
         ];
-        let others = ["Photos/1.jpg", "downloads/film", "tools/drill"];
+        let others = [
+            "Photos/1.jpg",
+            "backups/pre-update/films.db",
+            "downloads/film",
+            "downloads/film.mkv.part",
+            "geo/GeoLite2-City.mmdb",
+            "logs/app.log",
+            "logs/crash/dump.txt",
+            "logs/workers/nginx.log",
+            "tools/drill",
+            "tools/tor/15/firefox.exe",
+            "updates/2024/drivers",
+        ];
         for name in own.iter().map(String::as_str).chain(others) {
             let file = folder.path().join(name);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -259,7 +380,7 @@ mod tests {
         let mut others = others.map(|name| folder.path().join(name));
         others.sort();
         assert_eq!(left, others);
-        for name in ["profiles", engines, hp_core::OPEN, "logs", "backups", "run"] {
+        for name in ["profiles", engines, hp_core::OPEN, "backups/daily", "run"] {
             assert!(!folder.path().join(name).exists(), "{name}");
         }
     }

@@ -21,7 +21,7 @@ use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog::Contents;
 use hp_ui::components::toast::{self, ToastKind};
 
-use super::{entries, gate, opening, send};
+use super::{entries, gate, opening, send, undo};
 use crate::ui::awaited::{self, Awaited, Awaits};
 use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::{Ui, card, i18n};
@@ -331,7 +331,10 @@ impl Form {
                 ready(new, cx);
                 self.awaited.close(window, cx);
             }
-            Purpose::Give | Purpose::Change | Purpose::Take => self.awaited.close(window, cx),
+            Purpose::Give | Purpose::Change | Purpose::Take => {
+                undo::forget(cx);
+                self.awaited.close(window, cx);
+            }
         }
         cx.notify();
     }

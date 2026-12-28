@@ -7,14 +7,14 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    div, px,
 };
 use hp_domain::command::fingerprints::{DeviceModels, ModelsOfDevice};
 use hp_domain::command::profiles::{MAX_CREATED, ProfileCreate, ProfilesOutput};
 use hp_domain::command::seals::ProfileCreateSealed;
-use hp_domain::error::CommandError;
+use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::extension::Chosen;
 use hp_domain::identity::{DeviceKind, DeviceParts, Model, Preset};
 use hp_domain::profile::{
@@ -53,6 +53,7 @@ const BUILD: &str = "profiles.fingerprint.build";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Name,
+    Proxy,
     Count,
     Tags,
     Password,
@@ -77,6 +78,13 @@ enum Device {
     Own(Box<DeviceParts>),
 }
 
+/// A name the window has put into the field by itself.
+struct Suggested {
+    /// What the numbers come after.
+    base: ProfileName,
+    first: ProfileName,
+}
+
 /// The page where a device is put together, over the usual one.
 struct BuildPage {
     build: Entity<Build>,
@@ -93,8 +101,8 @@ pub struct Create {
     close: Callback,
     store: Entity<ProfilesStore>,
     name: Entity<InputState>,
-    /// The name the window has suggested; the person's own is never replaced.
-    suggested: String,
+    /// The person's own name is never replaced.
+    suggested: Option<Suggested>,
     count: Entity<InputState>,
     tags: Entity<InputState>,
     group: Option<GroupId>,
@@ -154,7 +162,7 @@ impl Create {
             close,
             store: Ui::global(cx).profiles.clone(),
             name,
-            suggested: String::new(),
+            suggested: None,
             count,
             tags,
             group: None,
@@ -206,8 +214,7 @@ impl Create {
         self.problem = None;
         self.scroll = ScrollHandle::new();
         self.suggest_engine(cx);
-        let typed = self.name.read(cx).value();
-        if typed.trim().is_empty() || *typed == *self.suggested {
+        if self.name.read(cx).value().trim().is_empty() || self.suggestion(cx).is_some() {
             self.suggest_name(window, cx);
         }
         self.name.update(cx, |name, cx| {
@@ -245,13 +252,21 @@ impl Create {
             None => i18n::text("profiles.default_name", cx).to_string(),
         };
         let taken = lists.profiles.iter().map(|card| card.name.as_str());
-        let name = ProfileName::new(&base)
-            .ok()
-            .and_then(|base| numbered_names(&base, taken).next());
-        self.suggested = name.map_or_else(String::new, String::from);
-        let name = self.suggested.clone();
+        self.suggested = ProfileName::new(&base).ok().and_then(|base| {
+            let first = numbered_names(&base, taken).next()?;
+            Some(Suggested { base, first })
+        });
+        let name = self.suggested.as_ref();
+        let name = name.map_or_else(String::new, |name| name.first.to_string());
         self.name
             .update(cx, |input, cx| input.set_value(name, window, cx));
+    }
+
+    /// The suggested name while the person has left it as it is.
+    fn suggestion(&self, cx: &App) -> Option<&Suggested> {
+        let shown = self.name.read(cx).value();
+        let suggested = self.suggested.as_ref();
+        suggested.filter(|name| name.first.as_str() == &*shown)
     }
 
     fn wanted_count(&self, cx: &gpui_kit::App) -> Option<u32> {
@@ -260,12 +275,16 @@ impl Create {
     }
 
     fn request(&self, cx: &gpui_kit::App) -> Result<ProfileCreate, Problem> {
-        let name = ProfileName::new(&self.name.read(cx).value()).map_err(|problem| {
-            (
-                Field::Name,
-                explain_text(problem, "profiles.name_empty", cx),
-            )
-        })?;
+        let name = match self.suggestion(cx) {
+            // The core numbers several by itself.
+            Some(suggested) if self.wanted_count(cx) > Some(1) => suggested.base.clone(),
+            _ => ProfileName::new(&self.name.read(cx).value()).map_err(|problem| {
+                (
+                    Field::Name,
+                    explain_text(problem, "profiles.name_empty", cx),
+                )
+            })?,
+        };
         let tags: Vec<Tag> = parse_tags(&self.tags.read(cx).value(), cx)
             .map_err(|problem| (Field::Tags, problem))?;
         let count = self.wanted_count(cx).ok_or_else(|| {
@@ -298,12 +317,9 @@ impl Create {
                 ..LaunchOptions::default()
             },
             extensions: self.extensions.clone(),
-            route_ids: {
-                // A proxy may have been deleted since it was chosen.
-                let known = Ui::global(cx).proxies.read(cx);
-                let kept = self.proxies.iter().filter(|id| known.card(**id).is_some());
-                kept.copied().collect()
-            },
+            // One may have been deleted since it was chosen. Then the core refuses: the profile
+            // must not go online without it.
+            route_ids: self.proxies.clone(),
         })
     }
 
@@ -332,33 +348,25 @@ impl Create {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = answer.await;
-            let heard = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match &answer {
-                    Ok(created) => {
-                        this.forget(window, cx);
-                        let cards = created.profiles.clone();
-                        this.store
-                            .update(cx, |store, cx| store.learn(cards.clone(), cx));
-                        cx.emit(Ended::Created(cards));
-                    }
-                    Err(error) => cx.emit(Ended::Refused(error.clone())),
+        exchange::hear(answer, window, cx, |this, answer, window, cx| {
+            this.busy = false;
+            match answer {
+                Ok(ProfilesOutput { profiles }) => {
+                    this.forget(window, cx);
+                    this.store.update(cx, |store, cx| {
+                        store.keep_nothing();
+                        store.learn(profiles.clone(), cx);
+                    });
+                    cx.emit(Ended::Created(profiles));
                 }
-                cx.notify();
-            });
-            // The window has gone meanwhile, and nobody knows that there are no profiles.
-            if let (Err(_), Err(error)) = (heard, answer) {
-                AsyncApp::update(cx, |cx| exchange::refuse(&error, cx));
+                Err(error) => cx.emit(Ended::Refused(error)),
             }
-        })
-        .detach();
+        });
     }
 
     /// Says what is wrong, and brings the field it is about into sight.
     fn blame(&mut self, problem: Problem, cx: &mut Context<Self>) {
-        if problem.0 == Field::Name {
+        if matches!(problem.0, Field::Name | Field::Proxy) {
             self.scroll.scroll_to_item(0);
         } else {
             self.more = true;
@@ -372,10 +380,10 @@ impl Create {
     pub fn refuse(&mut self, error: &CommandError, cx: &mut Context<Self>) {
         let reason = error.message.args.get("reason");
         let is_password = reason.is_some_and(|reason| reason.starts_with("password_"));
-        let field = if is_password {
-            Field::Password
-        } else {
-            Field::Name
+        let field = match error.code {
+            _ if is_password => Field::Password,
+            ErrorCode::RouteNotFound => Field::Proxy,
+            _ => Field::Name,
         };
         self.blame((field, window::explain(error, cx)), cx);
     }
@@ -450,6 +458,7 @@ impl Create {
     fn take_proxies(&mut self, ids: Vec<RouteId>, window: &mut Window, cx: &mut Context<Self>) {
         // A number of the person's own stays with one proxy, and that of the proxies goes with them.
         let was_suggested = self.count.read(cx).value() == count_for(&self.proxies);
+        self.problem = None;
         self.proxies = ids;
         self.proxies.retain(|id| *id != RouteId::DIRECT);
         if was_suggested || self.proxies.len() > 1 {
@@ -838,10 +847,10 @@ impl Render for Create {
                     .problem(self.problem_of(Field::Name))
                     .end(self.portrait(cx)),
             ),
-            Some(FormRow::new(
-                i18n::text("proxies.one", cx),
-                self.proxy_field(cx),
-            )),
+            Some(
+                FormRow::new(i18n::text("proxies.one", cx), self.proxy_field(cx))
+                    .problem(self.problem_of(Field::Proxy)),
+            ),
         ];
         let rest = self.more.then(|| {
             let rest = div().child(self.rest(cx));
@@ -881,6 +890,7 @@ mod tests {
     #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
     use gpui_kit::{TestAppContext, size};
+    use hp_domain::command::routes::RouteDelete;
 
     use super::*;
     use crate::ui::testing::Page;
@@ -1007,6 +1017,31 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn several_with_the_suggested_name_go_on_with_its_number(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        page.create("Профиль 1", 1);
+        for (name, count) in [("", "2"), ("Shop 1", "2")] {
+            let create = page.new_profile();
+            page.window.update(|window, cx| {
+                let input = create.read(cx).count.clone();
+                input.update(cx, |input, cx| input.set_value(count, window, cx));
+            });
+            if !name.is_empty() {
+                page.write(name);
+            }
+            page.press("enter");
+        }
+        let expected = [
+            "Shop 1 1",
+            "Shop 1 2",
+            "Профиль 1",
+            "Профиль 2",
+            "Профиль 3",
+        ];
+        assert_eq!(page.names(), expected);
+    }
+
+    #[gpui_kit::test]
     fn the_count_goes_with_the_proxies_it_came_with(cx: &mut TestAppContext) {
         let mut page = Page::new(cx);
         let create = page.new_profile();
@@ -1025,6 +1060,30 @@ mod tests {
             count.update(cx, |count, cx| count.set_value("7", window, cx));
         });
         assert_eq!([1, 0].map(|count| take(&mut page, count)), ["7", "7"]);
+    }
+
+    /// Without it the profile would go online from this computer.
+    #[gpui_kit::test]
+    fn a_profile_is_not_created_without_the_proxy_it_was_to_have(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        let route = page.proxy(1080);
+        let create = page.new_profile();
+        page.window.update(|window, cx| {
+            create.update(cx, |create, cx| {
+                create.take_proxies(vec![route], window, cx);
+            });
+        });
+        page.press("escape");
+        page.ask(RouteDelete {
+            route_ids: vec![route],
+            reassign_to: None,
+        });
+        page.press("secondary-n");
+        page.press("enter");
+        assert_eq!(page.names(), [""; 0]);
+        page.window.update(|_, cx| {
+            assert!(create.read(cx).problem_of(Field::Proxy).is_some());
+        });
     }
 
     #[gpui_kit::test]

@@ -339,7 +339,8 @@ fn give_out(lines: Vec<ImportedLine>, on_pick: &OnPick, window: &mut Window, cx:
         match line.result {
             LineResult::New {
                 route_id: Some(id), ..
-            } => {
+            }
+            | LineResult::Renewed { route_id: id, .. } => {
                 new.push(id);
                 all.push(id);
             }

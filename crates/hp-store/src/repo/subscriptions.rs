@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use hp_domain::profile::RouteName;
-use hp_domain::route::{Listed, Password};
+use hp_domain::route::{Listed, Password, Way};
 use hp_domain::subscription::{FetchProblem, SubscriptionCard, Usage};
 use hp_domain::{RouteId, Secret, SubscriptionId};
 use rusqlite::{Connection, Row};
@@ -65,6 +65,8 @@ pub struct Fetched {
     pub refresh_hours: u32,
     pub usage: Usage,
     pub servers: Vec<Listed>,
+    /// What is wrong with the rest of the answer.
+    pub problem: Option<FetchProblem>,
 }
 
 #[derive(Debug, Clone)]
@@ -217,6 +219,10 @@ fn take(
                     renewed.push(kept.id);
                 }
             }
+            // The person has saved this VPN as well, and its keys are for one way only.
+            None if matches!(listed.way, Way::Tunnel(_))
+                && routes::same(conn, &listed.way, listed.password.expose(), Some(key))?
+                    .is_some() => {}
             None => new.push(listed),
         }
     }
@@ -234,14 +240,18 @@ fn take(
         conn.prepare_cached("UPDATE route SET subscription_id = ?2 WHERE id = ?1")?
             .execute((route.to_string(), &text))?;
     }
+    let problem = fetched
+        .problem
+        .map(|problem| serde_json::to_string(&problem));
     conn.execute(
         "UPDATE subscription SET refresh_hours = ?2, usage = ?3, fetched_at = ?4, tried_at = ?4, \
-         problem = NULL WHERE id = ?1",
+         problem = ?5 WHERE id = ?1",
         (
             &text,
             fetched.refresh_hours,
             serde_json::to_string(&fetched.usage)?,
             now,
+            problem.transpose()?,
         ),
     )?;
     Ok(renewed)

@@ -84,6 +84,9 @@ pub fn run(args: &Args) -> ExitCode {
         Some(leaves @ AfterQuit::Remove { .. }) => {
             after::follow(leaves, args).map_err(StartError::Removal)
         }
+        Some(update @ AfterQuit::Update { .. }) => {
+            after::follow(update, args).map_err(StartError::Update)
+        }
         Some(after) => Ok(after::follow(after, args)?),
         None => Ok(()),
     });
@@ -166,6 +169,11 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
     };
     crash::prune(&roots.crash_reports(), crash::KEPT_REPORTS);
     after::tidy(&exe);
+    if let Some(folder) = roots.mode.chosen_folder(&roots.data)
+        && let Err(error) = hp_platform::installed::remember_data(&exe_dir, folder)
+    {
+        tracing::warn!(%error, "the uninstaller will not know where these data are");
+    }
 
     // Step 6.
     let runtime = tokio::runtime::Builder::new_multi_thread()

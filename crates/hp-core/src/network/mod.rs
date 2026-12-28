@@ -20,6 +20,7 @@ use hp_domain::profile::EngineId;
 use hp_domain::route::{CheckReport, HopProblem, NetProblem, Proxy};
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{Holder, RouteCheck};
+use hp_platform::files::remove;
 use hp_platform::process::Identity;
 use hp_platform::sync::lock;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -153,13 +154,7 @@ impl NetworkService {
         let folders = [&home.tor, &home.logs].into_iter();
         let entries = folders.filter_map(|folder| std::fs::read_dir(folder).ok());
         for entry in entries.flatten().flatten().filter(is_left) {
-            let path = entry.path();
-            let deleted = if path.is_dir() {
-                std::fs::remove_dir_all(path)
-            } else {
-                std::fs::remove_file(path)
-            };
-            if let Err(error) = deleted {
+            if let Err(error) = remove(&entry.path()) {
                 tracing::warn!(%error, "something of a deleted route stays on the disk");
             }
         }

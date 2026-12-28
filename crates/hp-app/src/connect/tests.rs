@@ -2,6 +2,8 @@ use toml_edit::DocumentMut;
 
 use super::*;
 
+const NOWHERE: [PathBuf; 0] = [];
+
 fn way() -> Way {
     Way {
         address: "http://127.0.0.1:47811/mcp".to_owned(),
@@ -97,8 +99,9 @@ fn every_program_finds_the_way_in_its_own_words() {
     );
 
     // Another key takes nothing away, the right one takes only its own.
+    let ours = ["aB3d".to_owned()];
     for program in known {
-        program.disconnect(&places, "zzzz");
+        assert_eq!(program.disconnect(&places, "zzzz", &ours), NOWHERE);
         for told in program.by_hand(&places, &way()) {
             assert!(told.text.contains("hpmcp_"), "{told:?}");
         }
@@ -108,7 +111,7 @@ fn every_program_finds_the_way_in_its_own_words() {
             .to_string()
             .contains("hpmcp_")
     );
-    Program::Cursor.disconnect(&places, "aB3d");
+    assert_eq!(Program::Cursor.disconnect(&places, "aB3d", &[]), NOWHERE);
     assert!(
         !read(&home, ".cursor/mcp.json")
             .to_string()
@@ -297,6 +300,86 @@ fn what_is_left_to_do_is_about_the_file_that_failed() {
     }
 }
 
+/// The person has put the entry into a file with comments themselves, or has made another key and has
+/// not told the program about it.
+#[test]
+fn an_entry_that_stays_is_told() {
+    let (home, places) = somebody();
+    let by_hand = |file: &str, text: String| {
+        let file = home.path().join(file);
+        fs::write(&file, &text).unwrap();
+        (file, text)
+    };
+    let Way { key, .. } = way();
+    let cursor =
+        r#""mcpServers": { "hiddenpool": { "headers": { "Authorization": "Bearer KEY" } } }"#;
+    let cursor = cursor.replace("KEY", &key);
+    let codex = "[mcp_servers.hiddenpool]\ncommand = \"x\"\n\n[mcp_servers.hiddenpool.env]\n";
+    let codex = format!("{codex}HIDDENPOOL_MCP_KEY = \"{key}\"\n");
+    let hermes = "mcp_servers:\n  hiddenpool:\n    headers:\n      Authorization: \"Bearer ";
+    let hermes = format!("{hermes}{key}\"\n");
+    let commented = by_hand(".cursor/mcp.json", format!("{{ // mine\n{cursor} }}"));
+    assert_eq!(
+        Program::Cursor.disconnect(&places, "aB3d", &[]),
+        [&*commented.0]
+    );
+    assert_eq!(fs::read_to_string(&commented.0).unwrap(), commented.1);
+    for (program, file, text) in [
+        (
+            Program::Cursor,
+            ".cursor/mcp.json",
+            format!("{{ {cursor} }}"),
+        ),
+        (Program::Codex, ".codex/config.toml", codex),
+        (Program::Hermes, ".hermes/config.yaml", hermes),
+    ] {
+        let (file, text) = by_hand(file, text);
+        assert_eq!(program.disconnect(&places, "zZ9x", &[]), [&*file]);
+        // It is the entry of another agent of the same program.
+        let others = ["aB3d".to_owned()];
+        assert_eq!(program.disconnect(&places, "zZ9x", &others), NOWHERE);
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+    // What the person has talked about with the program is no entry.
+    let talk = format!("{{ \"history\": [\"what is {key}?\"], \"mcpServers\": {{}} }}");
+    by_hand(".claude.json", talk);
+    assert_eq!(Program::Claude.disconnect(&places, "zZ9x", &[]), NOWHERE);
+}
+
+/// The program was moved to another folder with everything that is in it.
+#[test]
+fn a_program_that_starts_ours_finds_it_in_its_new_place() {
+    let (home, places) = somebody();
+    let [old, new] = ["old", "new"].map(|name| home.path().join(name).display().to_string());
+    let from = |program: &str, key: &str| Way {
+        program: program.to_owned(),
+        key: key.to_owned(),
+        ..way()
+    };
+    let desktop = "roaming/Claude/claude_desktop_config.json";
+    for (program, shape, file) in [
+        (Program::Claude, Shape::ClaudeDesktop, desktop),
+        (Program::Codex, Shape::Codex, ".codex/config.toml"),
+    ] {
+        let file = home.path().join(file);
+        program.connect(&places, &from(&old, &way().key)).unwrap();
+        let before = fs::read_to_string(&file).unwrap();
+        let lead = |hint: &str| {
+            program.lead_again(&places, hint, |key| from(&new, key));
+            fs::read_to_string(&file).unwrap()
+        };
+        // It is an agent of somebody else's data.
+        assert_eq!(lead("zZ9x"), before);
+        // Another copy of the program with the same data.
+        fs::write(&old, "").unwrap();
+        assert_eq!(lead("aB3d"), before);
+        fs::remove_file(&old).unwrap();
+        let after = lead("aB3d");
+        assert_eq!(shape.program(&after), Some(PathBuf::from(&new)));
+        assert_eq!(keys(&after).collect::<Vec<_>>(), [way().key]);
+    }
+}
+
 /// Claude Code does not take a second server with the same name.
 #[test]
 fn a_command_for_the_terminal_takes_the_old_entry_away_first() {
@@ -305,7 +388,7 @@ fn a_command_for_the_terminal_takes_the_old_entry_away_first() {
         let recipes = Program::Claude.by_hand(&places, &way());
         let spots: Vec<_> = recipes.iter().map(|recipe| recipe.spot.clone()).collect();
         assert!(
-            matches!(spots[..], [Spot::Terminal, Spot::File(_)]),
+            matches!(spots[..], [Spot::Terminal, Spot::File(_), Spot::File(_)]),
             "{spots:?}"
         );
         recipes[0].text.clone()

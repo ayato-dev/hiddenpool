@@ -8,8 +8,8 @@
 use std::net::Ipv4Addr;
 use std::ops::Deref;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use hp_core::{
@@ -27,8 +27,13 @@ use hp_net::world::Outside;
 use hp_platform::paths::{AppMode, DataRoots};
 use hp_platform::test_support::MemoryKeychain;
 use hp_store::Store;
+use rmcp::service::RunningService;
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::{RoleClient, ServiceExt as _};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 
 /// Nobody answers there: a test never goes to the internet.
@@ -166,10 +171,11 @@ pub async fn core_with_icons(draw: DrawIcon) -> TestCore {
     core
 }
 
-/// A core that gets the base of addresses from `source`.
-pub async fn core_with_places(source: &str) -> TestCore {
+/// A core that gets the base of addresses from `source`, on a computer that has this proxy.
+pub async fn core_with_places(source: &str, system_proxy: fn() -> Option<String>) -> TestCore {
     let around = Around {
         places: source.to_owned(),
+        system_proxy,
         ..Around::default()
     };
     start_anew(around).await
@@ -363,6 +369,34 @@ async fn start(dir: TempDir, env: AppEnv, around: Around) -> TestCore {
         store,
         keychain: around.keychain,
     }
+}
+
+/// The door of agents opens a little later, so no other test may get the same one meanwhile. Systems
+/// give connections theirs from 32768 on.
+pub async fn free_port() -> u16 {
+    static NEXT: LazyLock<AtomicU16> = LazyLock::new(|| {
+        let ours = u16::try_from(std::process::id() % 10_000).unwrap();
+        AtomicU16::new(20_000 + ours)
+    });
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        if TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+            return port;
+        }
+    }
+}
+
+/// The agent with this `key` comes in. `None`: nobody lets it in.
+pub async fn come_in(core: &Core, key: &str) -> Option<RunningService<RoleClient, ()>> {
+    let list = core.dispatch(ui_env("agent_list", json!({}))).await;
+    let Ok(Reply::Done(list)) = list else {
+        panic!("{list:?}")
+    };
+    let address = format!("http://127.0.0.1:{}/mcp", list["port"]);
+    let config = StreamableHttpClientTransportConfig::with_uri(address).auth_header(key);
+    ().serve(StreamableHttpClientTransport::from_config(config))
+        .await
+        .ok()
 }
 
 /// The same computer in every test.

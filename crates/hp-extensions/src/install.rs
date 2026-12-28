@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use hp_domain::extension::Family;
-use hp_platform::files::replace;
+use hp_platform::files::{remove, replace};
 use serde_json::Value;
 
 use crate::archive::{self, Entry};
@@ -134,13 +134,17 @@ fn parts(ours: &Path) -> Vec<PathBuf> {
     both.into_iter().filter(|part| part.exists()).collect()
 }
 
+/// The packages we have put into a profile of Firefox. The folder may have come from somebody else, so
+/// every name is to be judged again.
+fn ours_in_firefox(profile: &Path) -> BTreeSet<String> {
+    let list = std::fs::read(profile.join(OURS)).ok();
+    let list = list.and_then(|list| serde_json::from_slice(&list).ok());
+    list.unwrap_or_default()
+}
+
 fn for_firefox(profile: &Path, wanted: &[Installed]) -> io::Result<()> {
     let folder = profile.join("browser").join("extensions");
-    let list = profile.join(OURS);
-    // The folder may have come from somebody else, so every name is judged again.
-    let before = std::fs::read(&list).ok();
-    let before = before.and_then(|list| serde_json::from_slice::<BTreeSet<String>>(&list).ok());
-    let before = before.unwrap_or_default();
+    let (list, before) = (profile.join(OURS), ours_in_firefox(profile));
     let wanted_ids: BTreeSet<String> = wanted.iter().map(|one| one.browser_id.clone()).collect();
     if before.is_empty() && wanted.is_empty() {
         return Ok(());
@@ -173,13 +177,6 @@ fn is_same(one: &Path, other: &Path) -> io::Result<bool> {
     };
     let one = one.metadata()?;
     Ok(one.len() == other.len() && one.modified()? == other.modified()?)
-}
-
-fn remove(file: &Path) -> io::Result<()> {
-    match std::fs::remove_file(file) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
 }
 
 /// Thousands of profiles share the same bytes when the disk can do it.
@@ -229,8 +226,7 @@ enum Place {
 impl Foreign {
     pub fn remove(&self) -> io::Result<()> {
         match &self.place {
-            Place::Files(files) if files.is_dir() => std::fs::remove_dir_all(files),
-            Place::Files(file) => remove(file),
+            Place::Files(files) => remove(files),
             Place::Settings { folder, id } => forget(folder, id),
         }
     }
@@ -241,6 +237,8 @@ const SETTINGS: [&str; 2] = ["Secure Preferences", "Preferences"];
 /// The browser itself consists of extensions too. Its settings number the ways an extension has come
 /// by, and this is the one of its own parts, `kComponent`: it knows them without the settings.
 const PART_OF_THE_BROWSER: u64 = 5;
+/// `kInternal` and `kUnpacked`: the person has put it into the browser, from a store or from a folder.
+const BY_HAND: [u64; 2] = [1, 4];
 
 /// The settings of a browser. A file that is not there has nothing in it.
 fn read(path: &Path) -> io::Result<Value> {
@@ -261,6 +259,73 @@ fn forget(folder: &Path, id: &str) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The extensions the person has put into the browser itself: their names by their identifiers.
+pub fn by_hand(profile: &Path, family: Family) -> io::Result<BTreeMap<String, String>> {
+    let browser = profile.join("browser");
+    match family {
+        Family::Chromium => by_hand_in_chromium(&browser.join("Default")),
+        Family::Firefox => by_hand_in_firefox(&browser, &ours_in_firefox(profile)),
+    }
+}
+
+fn by_hand_in_chromium(folder: &Path) -> io::Result<BTreeMap<String, String>> {
+    let mut found = BTreeMap::new();
+    for file in SETTINGS {
+        let settings = read(&folder.join(file))?;
+        for (id, extension) in known_in(&settings) {
+            if BY_HAND.iter().any(|way| extension["location"] == *way) {
+                found.insert(id.clone(), name_of(folder, id, extension));
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn by_hand_in_firefox(
+    browser: &Path,
+    ours: &BTreeSet<String>,
+) -> io::Result<BTreeMap<String, String>> {
+    let mut found = BTreeMap::new();
+    let entries = match std::fs::read_dir(browser.join("extensions")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(found),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let file = entry.file_name().to_string_lossy().into_owned();
+        // We put only packages there. A folder, or a file that leads to one, has no ending.
+        let package = file.strip_suffix(".xpi");
+        if package.is_some_and(|id| ours.contains(id)) {
+            continue;
+        }
+        let id = package.unwrap_or(&file).to_owned();
+        let manifest = manifest_there(&entry.path());
+        let name = manifest.as_ref().and_then(name_in).unwrap_or(&id);
+        found.insert(id.clone(), name.to_owned());
+    }
+    Ok(found)
+}
+
+/// What the settings of Chromium tell of extensions.
+fn known_in(settings: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    let known = settings.pointer("/extensions/settings");
+    known.and_then(Value::as_object).into_iter().flatten()
+}
+
+fn name_of(folder: &Path, id: &str, extension: &Value) -> String {
+    let there = manifest_of(folder, id, extension);
+    let name = name_in(&extension["manifest"]).or_else(|| name_in(&there));
+    name.or_else(|| extension["path"].as_str())
+        .unwrap_or(id)
+        .to_owned()
+}
+
+/// The manifest among the files of the extension.
+fn manifest_of(folder: &Path, id: &str, extension: &Value) -> Value {
+    let path = extension["path"].as_str().unwrap_or(id);
+    manifest_there(&folder.join("Extensions").join(path)).unwrap_or_default()
 }
 
 /// The extensions besides `ours` that may lead the browser past its proxy, or may do anything.
@@ -294,14 +359,11 @@ fn in_chromium(folder: &Path, is_ours: impl Fn(&str) -> bool) -> Vec<Foreign> {
     let mut found = BTreeMap::new();
     for file in SETTINGS {
         let settings = read(&folder.join(file)).unwrap_or_default();
-        let known = settings.pointer("/extensions/settings");
-        for (id, extension) in known.and_then(Value::as_object).into_iter().flatten() {
-            let path = extension["path"].as_str().unwrap_or(id);
-            let there = manifest_there(&folder.join("Extensions").join(path)).unwrap_or_default();
+        for (id, extension) in known_in(&settings) {
+            let there = manifest_of(folder, id, extension);
             let is_known = is_ours(id) || extension["location"] == PART_OF_THE_BROWSER;
             if has_set_proxy(extension) || !is_known && may_set_proxy(extension, &there) {
-                let name = name_in(&extension["manifest"]).or_else(|| name_in(&there));
-                let name = name.unwrap_or(path).to_owned();
+                let name = name_of(folder, id, extension);
                 let place = Place::Settings {
                     folder: folder.to_path_buf(),
                     id: id.clone(),
@@ -646,6 +708,45 @@ mod tests {
         let left = ["ours@x.y.xpi", "notes@x.y.xpi"];
         assert!(left.iter().all(|name| folder.join(name).exists()));
         assert_eq!(std::fs::read_dir(staged).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn whatever_the_person_has_put_into_the_browser_is_known() {
+        let profile = tempfile::tempdir().unwrap();
+        let profile = profile.path();
+        assert_eq!(by_hand(profile, Family::Chromium).unwrap(), <_>::default());
+        assert_eq!(by_hand(profile, Family::Firefox).unwrap(), <_>::default());
+        let (default, packages) = (
+            profile.join("browser/Default"),
+            profile.join("browser/extensions"),
+        );
+        std::fs::create_dir_all(&default).unwrap();
+        std::fs::create_dir_all(&packages).unwrap();
+        let settings = json!({ "extensions": { "settings": {
+            "store": { "location": 1, "manifest": { "name": "Notes" } },
+            "folder": { "location": 4, "manifest": { "name": "Work" } },
+            "ours": { "location": 8, "manifest": { "name": "Clock" } },
+            "of the browser": { "location": 5 },
+        } } });
+        std::fs::write(default.join(SETTINGS[0]), settings.to_string()).unwrap();
+        let of = |pairs: [(&str, &str); 2]| {
+            let pairs = pairs.map(|(id, name)| (id.to_owned(), name.to_owned()));
+            BTreeMap::from(pairs)
+        };
+        let known = of([("store", "Notes"), ("folder", "Work")]);
+        assert_eq!(by_hand(profile, Family::Chromium).unwrap(), known);
+
+        for file in ["ours@test.xpi", "store@test.xpi", "folder@test"] {
+            std::fs::write(packages.join(file), "").unwrap();
+        }
+        std::fs::write(profile.join(OURS), r#"["ours@test", "folder@test"]"#).unwrap();
+        let known = of([("store@test", "store@test"), ("folder@test", "folder@test")]);
+        assert_eq!(by_hand(profile, Family::Firefox).unwrap(), known);
+        std::fs::write(default.join(SETTINGS[1]), "{").unwrap();
+        assert!(
+            by_hand(profile, Family::Chromium).is_err(),
+            "nobody can tell"
+        );
     }
 
     #[test]

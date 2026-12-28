@@ -34,15 +34,20 @@ const LOOK: CommandMeta = CommandMeta {
 pub enum FilePart {
     /// What the browsers have kept: cookies, history, sign-ins.
     BrowserData,
+    /// What the browsers have downloaded into the folders of the profiles. Goes only together with
+    /// the rest of their data.
+    Downloads,
     Proxies,
+    /// With what they have kept.
     Extensions,
     /// What tells only their owner something: notes, tags, groups, stages, pins.
     Labels,
 }
 
 impl FilePart {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::BrowserData,
+        Self::Downloads,
         Self::Proxies,
         Self::Extensions,
         Self::Labels,
@@ -70,6 +75,10 @@ pub struct ProfileExportOutput {
     pub bytes: u64,
     /// Those that were open: their data could not go along.
     pub without_data: Vec<ProfileId>,
+    /// The names of extensions the person has put into Chrome itself. On another computer it does
+    /// not take them.
+    #[serde(default)]
+    pub lost_extensions: Vec<String>,
 }
 
 request!(
@@ -113,6 +122,10 @@ pub struct FileProfile {
     /// It is here already, so it does not come once more: two profiles with one fingerprint
     /// would tie their accounts together.
     pub is_here: bool,
+    /// The one that is here is in the bin. It can be restored, or deleted for good to make room for
+    /// the one in the file.
+    #[serde(default)]
+    pub is_in_trash: bool,
 }
 
 request!(ProfileImportLook, "profile_import_look", LOOK, FileContents);

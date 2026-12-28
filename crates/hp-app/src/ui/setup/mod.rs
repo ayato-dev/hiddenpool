@@ -23,7 +23,6 @@ use hp_ui::components::pool::Mood;
 use hp_ui::components::swap::Swap;
 use hp_ui::components::window_bar;
 
-use self::unpacked::Unpacked;
 use self::words::{Text, Words};
 use super::{appearance, i18n};
 use crate::ui::files::{self, Wanted};
@@ -31,7 +30,7 @@ use crate::uninstall::{self, UNINSTALLER};
 
 /// The installer goes on with its own plain pages when it hears this.
 const NO_WINDOW: u8 = 70;
-pub const SIZE: (f32, f32) = (720., 600.);
+pub const SIZE: (f32, f32) = (720., 640.);
 /// What the program and its folders are called.
 const NAME: &str = "HiddenPool";
 const PROGRAM: &str = "hiddenpool.exe";
@@ -65,14 +64,21 @@ pub enum Work {
 
 /// Where the program keeps its data.
 #[derive(Debug, Clone)]
-pub struct DataFolder {
-    pub path: PathBuf,
-    /// Otherwise the first start is going to make it.
-    pub is_there: bool,
+pub struct DataFolders {
+    /// Where it looks for them by itself. The first start may still have to make this one.
+    pub usual: PathBuf,
+    /// Those that are there.
+    pub present: Vec<PathBuf>,
+}
+
+impl DataFolders {
+    fn all(&self) -> impl Iterator<Item = &PathBuf> {
+        std::iter::once(&self.usual).chain(&self.present)
+    }
 }
 
 impl Work {
-    fn folder(&self) -> &Path {
+    pub fn folder(&self) -> &Path {
         match self {
             Self::Install { folder, .. } | Self::Remove { folder } => folder,
         }
@@ -95,18 +101,19 @@ impl Work {
         }
     }
 
-    /// Whether the program is open or its files are needed for something else. `data`: the folder it
-    /// works with.
-    fn has_to_wait(&self, data: Option<&Path>) -> bool {
-        let is_open = data.is_some_and(|data| matches!(InstanceLock::try_acquire(data), Ok(None)));
+    /// Whether the program is open or its files are needed for something else. `data`: the folders
+    /// it works with.
+    fn has_to_wait(&self, data: &[PathBuf]) -> bool {
+        let is_used = |data: &PathBuf| matches!(InstanceLock::try_acquire(data), Ok(None));
+        let is_open = data.iter().any(is_used);
         // An installation can do with files that somebody uses: it puts them aside.
         is_open || matches!(self, Self::Remove { folder } if uninstall::is_at_work(folder))
     }
 
-    /// The files of an installation as they grow. A removal has nothing to measure.
-    fn measured(&self) -> Option<Unpacked> {
+    /// How much of an installation is there already. A removal has nothing to measure.
+    fn share(&self) -> Option<f32> {
         match self {
-            Self::Install { folder, size, .. } => size.map(|size| Unpacked::new(folder, size)),
+            Self::Install { folder, size, .. } => size.map(|size| unpacked::share(folder, size)),
             Self::Remove { .. } => None,
         }
     }
@@ -131,7 +138,7 @@ struct Ended {
     left: Vec<PathBuf>,
 }
 
-pub fn run(work: Work, data: DataFolder, is_hidden: bool) -> ExitCode {
+pub fn run(work: Work, data: DataFolders, is_hidden: bool) -> ExitCode {
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let report = std::rc::Rc::clone(&failed);
     let app = gpui_kit::application().with_assets(hp_ui::Icons);
@@ -155,7 +162,12 @@ pub fn run(work: Work, data: DataFolder, is_hidden: bool) -> ExitCode {
     }
 }
 
-fn open(work: Work, data: DataFolder, is_hidden: bool, cx: &mut App) -> Task<gpui_kit::Result<()>> {
+fn open(
+    work: Work,
+    data: DataFolders,
+    is_hidden: bool,
+    cx: &mut App,
+) -> Task<gpui_kit::Result<()>> {
     let bounds = Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -182,7 +194,7 @@ fn open(work: Work, data: DataFolder, is_hidden: bool, cx: &mut App) -> Task<gpu
 
 pub struct Setup {
     work: Work,
-    data: DataFolder,
+    data: DataFolders,
     stage: Stage,
     /// The program is in this folder already.
     is_update: bool,
@@ -200,7 +212,7 @@ pub struct Setup {
 }
 
 impl Setup {
-    fn new(work: Work, data: DataFolder, cx: &App) -> Self {
+    fn new(work: Work, data: DataFolders, cx: &App) -> Self {
         let mut setup = Self {
             work,
             data,
@@ -239,6 +251,11 @@ impl Setup {
         matches!(self.work, Work::Remove { .. })
     }
 
+    /// Nobody can promise to delete data without knowing where they are.
+    fn has_choice(&self) -> bool {
+        !self.is_removal() || !self.data.present.is_empty()
+    }
+
     /// Changes something the person is told about. The new words take the place of the old ones.
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
         change(self);
@@ -256,12 +273,11 @@ impl Setup {
         self.ended = None;
         self.problem = None;
         let (work, with_data) = (self.work.clone(), self.with_data);
-        let data = self.data.is_there.then(|| self.data.path.clone());
+        let data = self.data.present.clone();
         self.working = cx.spawn(async move |this, cx| {
             loop {
                 let (asked, data) = (work.clone(), data.clone());
-                let looking =
-                    cx.background_spawn(async move { asked.has_to_wait(data.as_deref()) });
+                let looking = cx.background_spawn(async move { asked.has_to_wait(&data) });
                 if !looking.await {
                     break;
                 }
@@ -273,25 +289,17 @@ impl Setup {
             if turn(&this, Stage::Works, cx).is_err() {
                 return;
             }
-            let mut unpacked = {
-                let work = work.clone();
-                cx.background_spawn(async move { work.measured() }).await
-            };
             let timer = cx.background_executor().clone();
-            let data = data.filter(|_| with_data);
-            let doing = cx.background_spawn(carry_out(work, data, timer));
+            let data = with_data.then_some(data);
+            let doing = cx.background_spawn(carry_out(work.clone(), data, timer));
             let told = this.clone();
             let ending = cx.spawn(async move |cx| {
                 let ended = doing.await;
                 let _ = told.update(cx, |this, _| this.ended = Some(ended));
             });
             loop {
-                let looking = cx.background_spawn(async move {
-                    let share = unpacked.as_mut().map(Unpacked::share);
-                    (unpacked, share)
-                });
-                let share;
-                (unpacked, share) = looking.await;
+                let asked = work.clone();
+                let share = cx.background_spawn(async move { asked.share() }).await;
                 if !matches!(this.update(cx, |this, cx| this.step(share, cx)), Ok(true)) {
                     break;
                 }
@@ -371,7 +379,8 @@ impl Setup {
         }
         let chosen = own_folder(chosen);
         // A removal together with the data deletes their folder as a whole.
-        if starts_with_ignore_case(&chosen, &self.data.path) {
+        let is_among = |data: &PathBuf| starts_with_ignore_case(&chosen, data);
+        if self.data.all().any(is_among) {
             self.problem = Some(i18n::text("setup.folder_taken", cx));
             cx.notify();
             return;
@@ -420,12 +429,16 @@ impl Setup {
         }
     }
 
-    /// For pictures: how it looks at some moment. `works-70` is 70 % of the way.
+    /// For pictures: how it looks at some moment. `works-70` is 70 % of the way, and with
+    /// `asks-data` the data go too.
     #[cfg(feature = "test-support")]
     pub fn pretend(work: Work, moment: &str, cx: &App) -> Self {
-        let data = DataFolder {
-            path: r"C:\Users\Alice\AppData\Local\HiddenPool".into(),
-            is_there: false,
+        let usual = r"C:\Users\Alice\AppData\Local\HiddenPool";
+        // One more than it tells of.
+        let present = [usual, r"D:\HiddenPool", r"E:\HiddenPool", r"F:\Work"];
+        let data = DataFolders {
+            usual: usual.into(),
+            present: present.map(PathBuf::from).to_vec(),
         };
         let mut setup = Self::new(work, data, cx);
         let (moment, percent) = moment.split_once('-').unwrap_or((moment, "55"));
@@ -436,6 +449,7 @@ impl Setup {
             "failed" => (Stage::Failed(2), 0.4),
             _ => (Stage::Asks, 0.),
         };
+        setup.with_data = percent == "data";
         setup.begin_to_tell(cx);
         setup
     }
@@ -456,9 +470,13 @@ fn nearer(progress: f32, aim: f32) -> f32 {
 }
 
 /// Does the work and tells how it has ended. `data`: what is to go together with the program.
-async fn carry_out(work: Work, data: Option<PathBuf>, timer: BackgroundExecutor) -> Ended {
+async fn carry_out(work: Work, data: Option<Vec<PathBuf>>, timer: BackgroundExecutor) -> Ended {
     // Nobody can tell afterwards where they were.
-    let mut left = data.as_deref().map_or_default(uninstall::places);
+    let places = data
+        .iter()
+        .flatten()
+        .flat_map(|data| uninstall::places(data));
+    let mut left: Vec<PathBuf> = places.collect();
     let code = finish(&work, data.is_some(), timer).await;
     left.retain(|place| place.exists());
     Ended { code, left }
@@ -540,9 +558,9 @@ mod tests {
             folder: games.join(NAME),
             size: None,
         };
-        let data = DataFolder {
-            path: local.join("hiddenpool"),
-            is_there: false,
+        let data = DataFolders {
+            usual: local.join("hiddenpool"),
+            present: Vec::new(),
         };
         let setup = cx.new(|cx| Setup::new(work, data, cx));
         setup.update(cx, |setup, cx| {
@@ -551,6 +569,34 @@ mod tests {
             setup.take_folder(Path::new("Tools"), cx);
             assert!(setup.problem.is_none());
         });
+    }
+
+    /// Whatever the window promises to delete it calls by its place, and that is where it looks
+    /// afterwards.
+    #[cfg(feature = "test-support")]
+    #[gpui_kit::test]
+    fn a_removal_names_the_data_it_takes_too(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(appearance::init_alone);
+        let work = || Work::Remove {
+            folder: PathBuf::new(),
+        };
+        let folders = ["Local", "Disk"].map(PathBuf::from);
+        let data = |present: &[PathBuf]| DataFolders {
+            usual: PathBuf::from("Local"),
+            present: present.to_vec(),
+        };
+        let setup = cx.new(|cx| Setup::new(work(), data(&folders), cx));
+        setup.update(cx, |setup, cx| {
+            setup.take_data_too(true, cx);
+            for stage in [Stage::Asks, Stage::Done] {
+                setup.stage = stage;
+                let words = setup.tell(cx).text.unwrap().words;
+                assert!(words.ends_with("\nLocal\nDisk"), "{words}");
+            }
+            assert!(setup.has_choice());
+        });
+        let without = cx.new(|cx| Setup::new(work(), data(&[]), cx));
+        without.update(cx, |setup, _| assert!(!setup.has_choice()));
     }
 
     #[test]

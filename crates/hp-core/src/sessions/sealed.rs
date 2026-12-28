@@ -286,6 +286,17 @@ impl SessionsService {
         });
     }
 
+    /// Whether the profile has a password and its data lie in the open all the same. Nobody puts
+    /// that word aside: it goes with the data.
+    pub(super) fn tells_of_open_data(&self, id: ProfileId, state: &SessionState) -> bool {
+        let SessionState::Failed(LaunchProblem::NotSealed(problem)) = state else {
+            return false;
+        };
+        // One that has not got its password yet has no key, and one a crash has left waits for it.
+        let has_password = *problem == SealProblem::Locked || self.seals().is_known(id);
+        has_password && self.inner.parts.folders.lies_open(id)
+    }
+
     /// Seals what lies in the open. Whoever works with the profile does it at the end anyway.
     fn seal_open(&self, id: ProfileId) {
         if let Ok(mut held) = self.hold_to_seal(&[id]) {

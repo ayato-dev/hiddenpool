@@ -1,8 +1,6 @@
 //! The library as the core has it. Lives as long as the program.
 
-use std::collections::HashMap;
-
-use gpui_kit::{App, Context, EventEmitter};
+use gpui_kit::{Context, EventEmitter};
 use hp_domain::catalogue::ReadyExtension;
 use hp_domain::command::extensions::{
     ExtensionCatalogue, ExtensionList, ExtensionListOutput, ExtensionSetUpdate,
@@ -11,7 +9,6 @@ use hp_domain::extension::{ExtensionCard, ExtensionSet};
 use hp_domain::text::natural_key;
 use hp_domain::{ExtensionId, ExtensionSetId};
 
-use super::words;
 use crate::ui::core_link::CoreLink;
 use crate::ui::exchange::{self, Edits, Reading, Reads};
 
@@ -66,14 +63,6 @@ impl ExtensionsStore {
     /// The one the list calls so.
     pub fn ready_one(&self, id: &str) -> Option<&ReadyExtension> {
         self.ready.iter().find(|entry| entry.id == id)
-    }
-
-    /// As the search of the profiles knows them.
-    pub fn names(&self, cx: &App) -> HashMap<ExtensionId, String> {
-        let cards = self.cards().iter();
-        cards
-            .map(|card| (card.id, words::name(card, cx).to_string()))
-            .collect()
     }
 
     pub fn is_checking(&self) -> bool {

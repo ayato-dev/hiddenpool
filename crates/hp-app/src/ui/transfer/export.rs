@@ -171,13 +171,27 @@ impl Export {
         let tell = move |done: ProfileExportOutput, window: &mut Window, cx: &mut App| {
             let exported = i18n::text_counted("transfer.exported", done.count, cx);
             let show = Some(show_file(&path, cx));
+            let mut texts = vec![exported];
             let left = done.without_data.len();
-            if left == 0 {
-                return toast::show(ToastKind::Info, exported, show, window, cx);
+            if left > 0 {
+                texts.push(i18n::text_counted("transfer.without_data", left, cx));
             }
-            let left = i18n::text_counted("transfer.without_data", left, cx);
-            let text = format!("{exported} {left}");
-            toast::show(ToastKind::Error, text, show, window, cx);
+            let names = done.lost_extensions.join(", ");
+            if !names.is_empty() {
+                texts.push(i18n::text_with(
+                    "transfer.lost_extensions",
+                    "names",
+                    &names,
+                    cx,
+                ));
+            }
+            // Whatever there is to do about it must not leave by itself.
+            let kind = if texts.len() > 1 {
+                ToastKind::Error
+            } else {
+                ToastKind::Info
+            };
+            toast::show(kind, texts.join(" "), show, window, cx);
         };
         run(Kind::Export(count), request, cx, tell);
     }
@@ -198,8 +212,8 @@ impl Export {
         if self.has_data() && self.open > 0 {
             warnings.push(i18n::text_counted("transfer.export.open", self.open, cx));
         }
-        if self.without.contains(&FilePart::Labels) && self.sealed > 0 {
-            warnings.push(i18n::text("transfer.export.sealed_labels", cx));
+        if self.sealed > 0 && parts::stay_under_a_password(&self.without) {
+            warnings.push(i18n::text("transfer.stay_sealed", cx));
         }
         warnings
     }
@@ -223,8 +237,10 @@ impl Render for Export {
                 this.update(cx, |this, cx| this.go_on(window, cx));
             },
         );
-        let row = |part| parts::row(part, &self.without, Self::take_along, cx);
-        let parts = FilePart::ALL.map(row);
+        let parts = FilePart::ALL.into_iter();
+        let parts = parts
+            .filter(|part| parts::is_offered(*part, &self.without))
+            .map(|part| parts::row(part, &self.without, Self::take_along, cx));
         let warnings = self.warnings(cx).into_iter();
         let problem = self.awaited.problem();
         Contents::new()

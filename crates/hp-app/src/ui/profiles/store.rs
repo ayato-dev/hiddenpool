@@ -16,7 +16,9 @@ use hp_domain::command::{Command, Request};
 use hp_domain::error::CommandError;
 use hp_domain::identity::Preset;
 use hp_domain::profile::{EngineId, Group, LabelColor, ProfileCard, ProfileKind, RunState, Stage};
-use hp_domain::session::{Cut, Hold, NetworkState, NewAddress, Session, SessionState};
+use hp_domain::session::{
+    Cut, Hold, LaunchProblem, NetworkState, NewAddress, Session, SessionState,
+};
 use hp_domain::{GroupId, PresetId, ProfileId, RouteId, StageId};
 
 use super::undo::{self, Undo};
@@ -168,6 +170,15 @@ impl Lists {
         active.count()
     }
 
+    /// Profiles with a password whose data could not be encrypted.
+    pub fn unsealed_count(&self) -> usize {
+        let sessions = self.sessions.iter().filter(|(id, state)| {
+            let has_password = self.profile(**id).is_some_and(|card| card.seal.is_some());
+            has_password && matches!(state, SessionState::Failed(LaunchProblem::NotSealed(_)))
+        });
+        sessions.count()
+    }
+
     /// Whether the end of the browsers is the end of something they keep.
     pub fn is_disposable_open(&self) -> bool {
         self.profiles.iter().any(|card| {
@@ -294,6 +305,11 @@ impl ProfilesStore {
         self.last_change = Some((undo, cx.background_executor().now()));
     }
 
+    /// What has just been changed cannot be taken back, and the keys are for nothing before it.
+    pub fn keep_nothing(&mut self) {
+        self.last_change = None;
+    }
+
     /// Takes the last change back if the person still has it in mind.
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
@@ -324,7 +340,7 @@ impl ProfilesStore {
         })
     }
 
-    /// The same with a group. Nothing is kept to take it back.
+    /// The same with a group. It cannot be taken back.
     pub fn change_group(
         &self,
         request: GroupUpdate,
@@ -362,6 +378,7 @@ impl ProfilesStore {
                 if let Some(known) = labels.iter_mut().find(|known| is_same(known, &label)) {
                     *known = label;
                 }
+                this.keep_nothing();
                 this.reads.learn();
                 cx.emit(Changed);
                 cx.notify();
@@ -458,11 +475,7 @@ impl ProfilesStore {
 
     /// The first profile could not be opened because of this, for pictures and tests.
     #[cfg(feature = "test-support")]
-    pub fn pretend_failed(
-        &mut self,
-        problem: hp_domain::session::LaunchProblem,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn pretend_failed(&mut self, problem: LaunchProblem, cx: &mut Context<Self>) {
         let first = self.lists.profiles.iter().map(|card| card.id).take(1);
         self.lists.sessions = Arc::new(first.zip([SessionState::Failed(problem)]).collect());
         cx.emit(Changed);
@@ -538,7 +551,6 @@ impl ProfilesStore {
     /// Shows every state of a profile there is, for pictures.
     #[cfg(feature = "test-support")]
     pub fn pretend_sessions(&mut self, cx: &mut Context<Self>) {
-        use hp_domain::session::LaunchProblem;
         let question = sample_question();
         let states = [
             SessionState::Running { since: 0 },

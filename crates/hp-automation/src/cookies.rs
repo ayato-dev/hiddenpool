@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use hp_domain::cookie::{Cookie, SameSite};
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use crate::wire::Wire;
@@ -40,12 +41,18 @@ impl Jar {
         let answer = self.ask("get", json!({})).await?;
         let list = answer["cookies"].as_array();
         let list = list.ok_or(DriveError::Nonsense("there are no cookies"))?;
-        list.iter().map(read).collect()
+        // Nobody can name the page such a one belongs to, not even to put it back.
+        let is_nameless = |cookie: &&Value| cookie["partitionKeyOpaque"] == true;
+        let named = list.iter().filter(|cookie| !is_nameless(cookie));
+        named.map(read).collect()
     }
 
     /// Those the browser does not take are left out.
     pub async fn put(&self, cookies: &[Cookie]) -> Result<(), DriveError> {
-        let list: Vec<Value> = cookies.iter().map(write).collect();
+        // Juggler does not know that a cookie can belong to a page.
+        let is_known =
+            |cookie: &&Cookie| self.language == Language::Cdp || cookie.partition.is_none();
+        let list: Vec<Value> = cookies.iter().filter(is_known).map(write).collect();
         match self.ask("set", json!({ "cookies": list })).await {
             Err(DriveError::Refused { .. }) => {}
             put => return put.map(|_| ()),
@@ -84,6 +91,8 @@ fn read(cookie: &Value) -> Result<Cookie, DriveError> {
             Some("None") => Some(SameSite::None),
             _ => None,
         },
+        partition: Option::deserialize(&cookie["partitionKey"])
+            .map_err(|_| DriveError::Nonsense("a cookie belongs to no page"))?,
     })
 }
 
@@ -104,6 +113,9 @@ fn write(cookie: &Cookie) -> Value {
     let same_site = cookie.same_site;
     if let Some(same_site) = same_site.filter(|same| *same != SameSite::None || cookie.secure) {
         told["sameSite"] = json!(same_site);
+    }
+    if let Some(partition) = &cookie.partition {
+        told["partitionKey"] = json!(partition);
     }
     told
 }

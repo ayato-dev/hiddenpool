@@ -190,7 +190,9 @@ async fn shoot_beside(
 ) -> anyhow::Result<()> {
     #[cfg(windows)]
     for (is_removal, name) in [(false, "setup"), (true, "removal")] {
-        for moment in ["asks", "waits", "works-30", "works-70", "done", "failed"] {
+        let moments = ["asks", "waits", "works-30", "works-70", "done", "failed"];
+        let with_data = ["asks-data", "done-data"].into_iter();
+        for moment in moments.into_iter().chain(with_data.filter(|_| is_removal)) {
             let name = format!("{name}-{moment}-{theme}-{language}");
             if name.contains(wanted) {
                 let opening = cx.update(|cx| stage::open_setup(moment, is_removal, cx));

@@ -183,19 +183,28 @@ async fn a_site_opens_through_every_kind_of_server() {
             "vless",
             clients.clone(),
             with("grpc", json!({ "serviceName": "a" })),
-            format!("vless://{ID}@HERE?{cover}&type=grpc&serviceName=a"),
+            format!(
+                "vless://{ID}@HERE?security=tls&sni={NAME}&pcs={},{pin}&type=grpc&serviceName=a",
+                "ab".repeat(32)
+            ),
         ),
         (
             "vless",
             clients.clone(),
-            with("httpupgrade", path.clone()),
+            with("httpupgrade", path),
             format!("vless://{ID}@HERE?{cover}&type=httpupgrade&path=%2Fa&alpn=http%2F1.1"),
         ),
         (
             "vless",
             clients.clone(),
-            with("xhttp", path),
-            format!("vless://{ID}@HERE?{cover}&type=xhttp&path=%2Fa&alpn=h2"),
+            with(
+                "xhttp",
+                json!({ "path": "/a", "sessionIDPlacement": "cookie" }),
+            ),
+            format!(
+                "vless://{ID}@HERE?{cover}&type=xhttp&path=%2Fa&alpn=h2&extra=\
+                 %7B%22sessionIDPlacement%22%3A%22cookie%22%7D"
+            ),
         ),
         (
             "vmess",

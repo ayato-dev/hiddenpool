@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hp_domain::Clock;
 use hp_domain::geo::GeoBaseState;
@@ -12,6 +12,8 @@ use hp_fingerprint::{GeoBase, GeoError};
 use hp_platform::mapped::MappedFile;
 use hp_platform::sync::lock;
 use tokio::time::sleep;
+
+use crate::again::is_due;
 
 /// An old base serves well: a newer one is asked for no more often than this.
 const ASK_AGAIN: Duration = Duration::from_hours(12);
@@ -26,7 +28,8 @@ pub(crate) struct NoBase;
 pub(crate) struct Places {
     files: GeoFiles,
     clock: Arc<dyn Clock>,
-    asked: Arc<Mutex<Option<Instant>>>,
+    /// When, by the clock on the wall.
+    asked: Arc<Mutex<Option<i64>>>,
 }
 
 impl Places {
@@ -45,14 +48,13 @@ impl Places {
     /// Whether it is time to ask for a base: there is none, or it was not asked for lately.
     pub fn is_wanted(&self) -> bool {
         let is_here = matches!(self.state(), GeoBaseState::Ready { .. });
-        {
-            let mut asked = lock(&self.asked);
-            if is_here && asked.is_some_and(|asked| asked.elapsed() < ASK_AGAIN) {
-                return false;
-            }
-            *asked = Some(Instant::now());
+        let now = self.clock.now_ms();
+        let mut asked = lock(&self.asked);
+        let is_wanted = !is_here || asked.is_none_or(|asked| is_due(asked, ASK_AGAIN, now));
+        if is_wanted {
+            *asked = Some(now);
         }
-        true
+        is_wanted
     }
 
     /// Gets the newest base and tells whether it is another one than before.

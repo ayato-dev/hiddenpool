@@ -80,10 +80,14 @@ impl Cipher {
         }
     }
 
+    /// Some of them have several names.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|cipher| cipher.name().eq_ignore_ascii_case(name))
+        Some(match name.to_ascii_lowercase().as_str() {
+            "aead_aes_128_gcm" => Self::Aes128Gcm,
+            "aead_aes_256_gcm" => Self::Aes256Gcm,
+            "chacha20-poly1305" | "aead_chacha20_poly1305" => Self::ChaCha20Poly1305,
+            name => Self::ALL.into_iter().find(|cipher| cipher.name() == name)?,
+        })
     }
 
     /// The ciphers of 2022 take a key of an exact length instead of a password.
@@ -258,6 +262,9 @@ pub enum NetProblem {
     ProgramBlocked,
     #[error("the program that speaks to the server does not work")]
     ProgramFailed,
+    /// Xray does not go to such a server.
+    #[error("nothing hides what goes to the server")]
+    Open,
     #[error("Tor does not get into its network")]
     TorSilent,
     /// Only without a proxy. A VPN of the computer has broken off, or another one has begun.

@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, AsyncApp, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ExtensionId;
 use hp_domain::command::extensions::ExtensionAdd;
@@ -105,7 +105,7 @@ impl Add {
             let ids = added.iter().map(|card| card.id).collect();
             store.update(cx, |store, cx| store.learn(added, cx));
             // It lives as long as the page.
-            let _ = this.update_in(cx, |this, window, cx| {
+            let heard = this.update_in(cx, |this, window, cx| {
                 this.is_busy = false;
                 // What was written since then stays.
                 if taken.contains(&this.source.read(cx).value().to_string()) {
@@ -119,6 +119,11 @@ impl Add {
                 }
                 cx.notify();
             });
+            if heard.is_err() && !refused.is_empty() {
+                AsyncApp::update(cx, |cx| {
+                    window::tell_error(&problem_of(&refused, is_one, cx), cx);
+                });
+            }
         })
         .detach();
     }

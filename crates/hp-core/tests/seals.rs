@@ -415,7 +415,12 @@ async fn a_silent_browser_does_not_leave_the_data_in_the_open() {
     ask(&shop.core, "profile_update", deaf).await;
     let launch = json!({ "allow_direct": true, "launch_mode": "managed" });
     shop.ask("profile_launch", launch).await;
-    while shop.kept("args.txt").is_none() {
+    // Those of the browser before it come out of the archive.
+    let has_begun = || {
+        let args = shop.kept("args.txt").unwrap_or_default();
+        String::from_utf8_lossy(&args).contains("Deaf")
+    };
+    while !has_begun() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -584,6 +589,9 @@ async fn open_data_that_do_not_go_away_are_told_and_tried_again() {
     let problem = LaunchProblem::NotSealed(SealProblem::Disk);
     assert_eq!(shop.failure().await, problem);
     assert!(shop.folder().exists());
+    // Whoever closes it once more does not close their eyes to that.
+    shop.ask("profile_stop", json!({})).await;
+    assert_eq!(shop.state().await, Some(SessionState::Failed(problem)));
 
     std::fs::remove_file(&way_out).unwrap();
     shop.ask("profile_lock", json!({})).await;

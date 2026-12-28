@@ -240,15 +240,18 @@ async fn a_profile_moves_with_everything_it_has() {
     let seed = async |core| ask(core, "fingerprint_get", seed.clone()).await["identity"].take();
     assert_eq!(seed(&shop.core).await, seed(&there).await);
 
-    // A second time there is nothing to bring.
-    assert_eq!(
-        shop.look(&there, PASSWORD).await["profiles"][0]["is_here"],
-        true
-    );
-    assert_eq!(
-        shop.import(&there, PASSWORD).await.unwrap_err(),
-        "transfer_nothing"
-    );
+    // A second time there is nothing to bring, not even when it lies in the bin.
+    let ids = json!({ "profile_ids": [shop.id] });
+    for (work, is_in_trash) in [("profile_restore", false), ("profile_trash", true)] {
+        ask(&there, work, ids.clone()).await;
+        let profile = shop.look(&there, PASSWORD).await["profiles"][0].take();
+        assert_eq!(profile["is_here"], true);
+        assert_eq!(profile["is_in_trash"], is_in_trash);
+        assert_eq!(
+            shop.import(&there, PASSWORD).await.unwrap_err(),
+            "transfer_nothing"
+        );
+    }
     assert_eq!(proxies(&there).await.len(), 1);
     // Nothing of the work stays on the disk.
     let left = std::fs::read_dir(there.dir.path().join("profiles/.purge"));
@@ -422,6 +425,74 @@ async fn whoever_gets_the_file_takes_what_they_want() {
     assert!(!folder(&there, &shop.id).exists());
     let left = ask(&there, "profile_list", json!({})).await;
     assert_eq!(left["items"], json!([]));
+}
+
+/// A wallet is not for whoever gets the sign-ins, and neither is what the browser has downloaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_and_the_data_of_extensions_go_only_with_a_word_of_the_person() {
+    let shop = Shop::new().await;
+    let names = [
+        "Default/Network/Cookies",
+        "Default/Local Extension Settings/a/CURRENT",
+        "../downloads/report.pdf",
+    ];
+    for name in &names[1..] {
+        keep(&shop.core, &shop.id, name, b"of the person");
+    }
+    let bring = async |without: Value| {
+        let there = computer().await;
+        let wishes = json!({ "without": without });
+        shop.import_as(&there, PASSWORD, wishes).await.unwrap();
+        names.map(|name| kept(&there, &shop.id, name).is_some())
+    };
+    let parts = async || shop.look(&shop.core, PASSWORD).await["parts"].take();
+    let without = json!(["downloads", "extensions"]);
+    shop.export(PASSWORD).await;
+    let all = json!(["browser_data", "downloads", "proxies", "labels"]);
+    assert_eq!(parts().await, all);
+    assert_eq!(bring(json!([])).await, [true; 3]);
+    assert_eq!(bring(without.clone()).await, [true, false, false]);
+    shop.export_without(PASSWORD, without).await;
+    let left = json!(["browser_data", "proxies", "labels"]);
+    assert_eq!(parts().await, left);
+    assert_eq!(bring(json!([])).await, [true, false, false]);
+}
+
+/// Chrome does not believe settings that were made on another computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn extensions_put_into_chrome_by_hand_are_named() {
+    let shop = Shop::new().await;
+    let [of_store, of_folder, of_ours] = ["a", "b", "c"].map(|letter| letter.repeat(32));
+    let settings = json!({ "extensions": { "settings": {
+        of_store: { "location": 1, "manifest": { "name": "Notes" } },
+        of_folder: { "location": 4, "manifest": { "name": "Work" } },
+        of_ours: { "location": 8, "manifest": { "name": "Clock" } },
+    } } });
+    let settings = settings.to_string();
+    keep(
+        &shop.core,
+        &shop.id,
+        "Default/Secure Preferences",
+        settings.as_bytes(),
+    );
+    let made = shop.export(PASSWORD).await;
+    assert_eq!(made["lost_extensions"], json!(["Notes", "Work"]));
+    let made = shop.export_without(PASSWORD, json!(["extensions"])).await;
+    assert_eq!(made["lost_extensions"], json!([]));
+}
+
+/// Something has held the folder when the profile came, and nobody has opened it since.
+#[tokio::test(flavor = "multi_thread")]
+async fn data_that_still_lie_beside_their_place_go_along() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let place = folder(&shop.core, &shop.id);
+    let aside = place.with_file_name(".purge");
+    std::fs::create_dir_all(&aside).unwrap();
+    std::fs::rename(&place, aside.join(shop.id.as_str().unwrap())).unwrap();
+    shop.export(PASSWORD).await;
+    shop.import(&there, PASSWORD).await.unwrap();
+    let cookies = kept(&there, &shop.id, "Default/Network/Cookies");
+    assert_eq!(cookies.unwrap(), b"cookies of the shop");
 }
 
 #[tokio::test(flavor = "multi_thread")]

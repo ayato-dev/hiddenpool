@@ -131,6 +131,29 @@ fn one_press_connects_a_program_and_another_takes_it_away(cx: &mut TestAppContex
     assert_eq!(settings(), theirs);
 }
 
+/// A file with comments is not ours to change.
+#[gpui_kit::test]
+fn a_person_hears_where_an_entry_stays(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    take_a_free_port(&mut page);
+    let folder = page.home().join(".cursor");
+    std::fs::create_dir_all(&folder).unwrap();
+    page.go_to(Section::Agents);
+    page.click("add-agent");
+    page.click("copy-cursor");
+    page.click("recipe-copy");
+    let copied = page.window.read_from_clipboard();
+    let ours = copied.and_then(|item| item.text()).unwrap();
+    std::fs::write(folder.join("mcp.json"), format!("// mine\n{ours}")).unwrap();
+    page.click("recipe-done");
+    page.press("escape");
+    page.press("home");
+    page.press("delete");
+    let before = page.toasts();
+    page.click("confirm-yes");
+    assert_eq!(page.toasts(), before + 1);
+}
+
 /// Nothing on this computer tells which version it is.
 #[gpui_kit::test]
 fn a_person_gets_a_text_for_each_version_of_opencode(cx: &mut TestAppContext) {

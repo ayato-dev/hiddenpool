@@ -88,7 +88,7 @@ impl RoutesService {
             way: request.way,
             password: request.password,
         };
-        let mut added = self.store.routes().add(vec![route], key, true).await?;
+        let mut added = self.store.routes().add(vec![route], key).await?;
         added.pop().ok_or(CoreError::Invalid {
             field: "way",
             reason: "nothing_added",
@@ -199,24 +199,30 @@ impl RoutesService {
             .known(asked.collect(), key.clone())
             .await?;
         let cards = self.store.routes().list().await?;
-        let names: HashMap<RouteId, &RouteName> =
-            cards.iter().map(|card| (card.id, &card.name)).collect();
+        let saved: HashMap<RouteId, &RouteCard> =
+            cards.iter().map(|card| (card.id, card)).collect();
 
-        let mut to_add = Vec::new();
+        let (mut to_add, mut to_renew) = (Vec::new(), Vec::new());
         for (index, (line, listed)) in found.new.into_iter().enumerate() {
-            if let Some((id, name)) = known.get(&index).and_then(|id| Some((id, names.get(id)?))) {
-                found.lines[line].result = LineResult::Known {
-                    route_id: *id,
-                    name: (*name).clone(),
-                };
-            } else {
+            let Some(card) = known.get(&index).and_then(|id| saved.get(id)) else {
                 to_add.push((line, listed));
-            }
+                continue;
+            };
+            let (route_id, name) = (card.id, card.name.clone());
+            // The keys are the same, and a server knows one address for a key: two ways with it
+            // would throw each other out.
+            let has_changed = matches!(listed.way, Way::Tunnel(_)) && listed.way != card.way;
+            found.lines[line].result = if has_changed {
+                to_renew.push((route_id, listed));
+                LineResult::Renewed { route_id, name }
+            } else {
+                LineResult::Known { route_id, name }
+            };
         }
-        if !request.dry_run && !to_add.is_empty() {
+        if !request.dry_run {
             let taken = cards.iter().map(|card| card.name.key()).collect();
             let mut names = Names::new(request.name_prefix, taken);
-            let routes = to_add.iter().map(|(_, listed)| NewRoute {
+            let new = to_add.iter().map(|(_, listed)| NewRoute {
                 name: listed
                     .name
                     .as_deref()
@@ -225,14 +231,11 @@ impl RoutesService {
                 way: listed.way.clone(),
                 password: listed.password.clone(),
             });
-            let added = self
-                .store
-                .routes()
-                .add(routes.collect(), key, false)
-                .await?;
-            for ((line, _), card) in to_add.iter().zip(added) {
+            let rows = self.store.routes();
+            let added = rows.import(new.collect(), to_renew, key).await?;
+            for ((line, _), id) in to_add.iter().zip(added) {
                 if let LineResult::New { route_id, .. } = &mut found.lines[*line].result {
-                    *route_id = Some(card.id);
+                    *route_id = Some(id);
                 }
             }
         }

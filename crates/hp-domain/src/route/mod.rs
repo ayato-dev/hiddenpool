@@ -211,7 +211,7 @@ pub struct RouteCard {
     /// The subscription it came with. It is changed there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription: Option<SubscriptionId>,
-    /// The subscription does not name it any more.
+    /// The subscription does not name it any more, or not in a form this version can use.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_gone: bool,
     /// Nobody is told when it shows another address of the same country.

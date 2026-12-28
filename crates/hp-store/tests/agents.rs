@@ -67,14 +67,8 @@ async fn an_agent_is_known_by_its_key() {
     assert_eq!(agents.with_key([2; 32]).await.unwrap(), None);
 
     let rights = Some(Rights::all(Rule::Allow));
-    let renamed = agents
-        .update(claude.id, Some(name("CLAUDE")), rights, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        (renamed.name.as_str(), renamed.rights),
-        ("CLAUDE", Rights::all(Rule::Allow))
-    );
+    let changed = agents.update(claude.id, rights, None).await.unwrap();
+    assert_eq!(changed.rights, Rights::all(Rule::Allow));
     agents.renew(claude.id, key(3)).await.unwrap();
     assert_eq!(agents.with_key([1; 32]).await.unwrap(), None);
     assert!(agents.with_key([3; 32]).await.unwrap().is_some());
@@ -105,7 +99,7 @@ async fn a_word_for_always_can_be_taken_back() {
     let allowed = agents.get(claude.id).await.unwrap().allowed;
     assert_eq!(allowed, std::slice::from_ref(&everywhere));
     let card = agents
-        .update(claude.id, None, None, Some(everywhere))
+        .update(claude.id, None, Some(everywhere))
         .await
         .unwrap();
     assert_eq!(card.allowed, []);

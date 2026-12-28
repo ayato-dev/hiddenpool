@@ -13,7 +13,7 @@ use icu_locale::LanguageIdentifier;
 use tzf_rs::DefaultFinder;
 
 use crate::offer::{choices, fitting_memory, known_phone, limits};
-use crate::place::current_name;
+use crate::place::is_same_zone;
 use crate::settle::settle;
 use crate::{Draw, devices, fonts, languages, stock_fonts};
 
@@ -31,8 +31,7 @@ pub(crate) static TIME_ZONES: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 
 pub(crate) fn is_time_zone(name: &str) -> bool {
-    let name = current_name(name);
-    TIME_ZONES.iter().any(|zone| current_name(zone) == name)
+    TIME_ZONES.iter().any(|zone| is_same_zone(zone, name))
 }
 
 /// `None`: the browser decides.

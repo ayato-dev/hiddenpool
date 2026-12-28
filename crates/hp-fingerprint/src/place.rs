@@ -79,9 +79,14 @@ const RENAMED: [(&str, &str); 14] = [
     ("Pacific/Truk", "Pacific/Chuuk"),
 ];
 
-pub fn current_name(time_zone: &str) -> &str {
-    let renamed = RENAMED.iter().find(|(old, _)| *old == time_zone);
-    renamed.map_or(time_zone, |(_, new)| new)
+/// Whether it is one time zone, whichever of its names somebody uses.
+#[must_use]
+pub fn is_same_zone(one: &str, other: &str) -> bool {
+    let current = |zone| {
+        let renamed = RENAMED.iter().find(|(old, _)| *old == zone);
+        renamed.map_or(zone, |(_, new)| *new)
+    };
+    current(one) == current(other)
 }
 
 /// The main language of a country with the country: `de-DE`. English when nothing is known.
@@ -127,7 +132,8 @@ pub fn question(geo: Option<&Geo>, place: &Place) -> Option<GeoQuestion> {
     let own_language = geo
         .and_then(|geo| geo.languages.first())
         .map(String::as_str);
-    let time_zone = (own_zone.map(current_name) != Some(current_name(wanted)))
+    let time_zone = own_zone
+        .is_none_or(|own| !is_same_zone(own, wanted))
         .then(|| difference(own_zone, wanted));
     let language = own_language
         .is_none_or(|own| !is_spoken(own, &place.country))
@@ -152,14 +158,11 @@ pub fn agreed(told: Vec<Place>, ours: Option<Place>) -> Option<Place> {
     let told = told.into_iter().filter(is_known);
     let mut all: Vec<Place> = told.chain(ours).collect();
     let same = |one: &Place, other: &Place| {
-        let zone = |place: &Place| {
-            place
-                .time_zone
-                .as_deref()
-                .map(current_name)
-                .map(str::to_owned)
-        };
-        one.country == other.country && zone(one) == zone(other)
+        let zones = one.time_zone.as_deref().zip(other.time_zone.as_deref());
+        let has_same_zone = zones.map_or(one.time_zone == other.time_zone, |(one, other)| {
+            is_same_zone(one, other)
+        });
+        one.country == other.country && has_same_zone
     };
     let votes = |place: &Place| all.iter().filter(|other| same(place, other)).count();
     // The first of the best ones: `max_by_key` would give the last.

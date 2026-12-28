@@ -9,7 +9,7 @@ use hp_domain::identity::{
 use serde_json::Value;
 
 use crate::edit::names_another;
-use crate::place::current_name;
+use crate::place::is_same_zone;
 
 const PROBE: &str = include_str!("probe.js");
 
@@ -107,7 +107,7 @@ pub fn compare(
         let (wanted, shown) = (geo.languages.join(", "), list(&page["languages"]));
         note(Aspect::Language, told(wanted == shown, &wanted, &shown));
         let shown = page["zone"].as_str().unwrap_or_default();
-        let is_so = current_name(shown) == current_name(&geo.time_zone);
+        let is_so = is_same_zone(shown, &geo.time_zone);
         note(Aspect::TimeZone, told(is_so, &geo.time_zone, shown));
         let wanted = match identity.geolocation(OsFamily::HERE) {
             Geolocation::Blocked => "denied",

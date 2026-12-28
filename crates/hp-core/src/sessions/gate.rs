@@ -7,7 +7,7 @@ use hp_domain::identity::{Geo, Identity};
 use hp_domain::profile::ProfileCard;
 use hp_domain::route::{CheckReport, Exit, Place};
 use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch};
-use hp_fingerprint::{fitted, languages, question};
+use hp_fingerprint::{fitted, is_same_zone, languages, question};
 
 use crate::places::{NoBase, Places};
 
@@ -113,7 +113,10 @@ pub fn judge_by_clock(
         return Ok(Verdict::Agrees);
     };
     let own = identity.geo.as_ref().map(|geo| geo.time_zone.clone());
-    if own.as_ref() == Some(&time_zone) {
+    if own
+        .as_ref()
+        .is_some_and(|own| is_same_zone(own, &time_zone))
+    {
         return Ok(Verdict::Agrees);
     }
     let asked = GeoQuestion {
@@ -157,5 +160,55 @@ fn decide(
         (OnMismatch::Ask, _) if accepted == Some(&here) => Ok(Verdict::Agrees),
         (OnMismatch::Ask, Some(geo)) if is_new && !identity.has_own_place => Ok(Verdict::Fit(geo)),
         _ => Err(LaunchProblem::Geo(Box::new(asked))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hp_domain::ProfileId;
+    use hp_domain::identity::{Computer, DeviceKind, IdentitySeed, Os, OsFamily};
+    use hp_domain::profile::{EngineId, ProfileName};
+
+    use super::*;
+
+    /// A profile sites know, on a computer with this language and this clock.
+    fn known(language: &str, time_zone: &str) -> (ProfileCard, Identity) {
+        let name = ProfileName::new("Shop").unwrap();
+        let mut card = ProfileCard::blank(ProfileId::new(), name);
+        card.last_launch_at = Some(1);
+        let computer = Computer {
+            os: Os {
+                family: OsFamily::Windows,
+                version: "11".to_owned(),
+            },
+            cores: 8,
+            memory_gb: None,
+            monitor: None,
+            fonts: [].into(),
+            language: Some(language.to_owned()),
+            time_zone: Some(time_zone.to_owned()),
+        };
+        let seed = IdentitySeed::from_bytes([7; 16]);
+        let engine = EngineId::ALIASMODE;
+        let identity = hp_fingerprint::generate(&engine, DeviceKind::This, &computer, seed, 0);
+        (card, identity)
+    }
+
+    fn by_clock(
+        (card, identity): &(ProfileCard, Identity),
+        zone: &str,
+        wish: OnMismatch,
+    ) -> Result<Verdict, LaunchProblem> {
+        let here = Some(("de-DE".to_owned(), zone.to_owned()));
+        judge_by_clock(card, identity, here, None, wish)
+    }
+
+    #[test]
+    fn a_time_zone_that_was_renamed_is_the_same_place() {
+        let profile = known("uk-UA", "Europe/Kyiv");
+        let verdict = by_clock(&profile, "Europe/Kiev", OnMismatch::Ask);
+        assert_eq!(verdict, Ok(Verdict::Agrees));
+        let verdict = by_clock(&profile, "Europe/Warsaw", OnMismatch::Ask);
+        assert!(matches!(verdict, Err(LaunchProblem::Geo(_))), "{verdict:?}");
     }
 }

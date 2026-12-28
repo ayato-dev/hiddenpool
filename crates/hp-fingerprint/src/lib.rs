@@ -33,7 +33,7 @@ pub use fonts::stock_fonts;
 pub use geo::{GeoBase, GeoError};
 pub use languages::languages;
 pub use offer::choices;
-pub use place::{agreed, around, fitted, main_language, question};
+pub use place::{agreed, around, fitted, is_same_zone, main_language, question};
 pub use read::{read, taken_over};
 pub use selfcheck::{compare, probe};
 

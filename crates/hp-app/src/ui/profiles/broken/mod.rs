@@ -22,7 +22,7 @@ use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::window_bar;
 
 use super::entries;
-use super::gate::ByWay;
+use super::gate::Way;
 use crate::ui::Ui;
 use crate::ui::sounds::{self, Sound};
 use changed::{Changed, Wish};
@@ -67,7 +67,7 @@ enum Said {
 /// An answer as the topic of the window takes it.
 struct Taken {
     /// Whom it is for.
-    by_way: ByWay,
+    by_way: Vec<Way>,
     /// What is to be saved first.
     wishes: Vec<Wish>,
     said: Said,

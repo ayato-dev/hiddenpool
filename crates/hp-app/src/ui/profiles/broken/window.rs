@@ -28,7 +28,8 @@ use super::stopped::{self, Stopped};
 use super::{Taken, come_to_nothing, dismiss};
 use crate::ui::core_link::CoreLink;
 use crate::ui::profiles::entries;
-use crate::ui::profiles::gate::{ByWay, reroute};
+use crate::ui::profiles::gate::{Way, reroute};
+use crate::ui::profiles::undo;
 use crate::ui::proxies::{self, pick, words};
 use crate::ui::sounds::{self, Sound};
 use crate::ui::window::explain;
@@ -420,6 +421,7 @@ impl Broken {
             cx.defer(move |cx| dismiss(&this, cx));
             return;
         }
+        let is_change = matches!(answer, Answer::Through(_)) || !wishes.is_empty();
         let work = Work { answer, ids };
         self.step = Step::Works(work.clone());
         cx.notify();
@@ -432,6 +434,9 @@ impl Broken {
                 carry_out(answer, by_way, &core).await
             };
             let done = done.await;
+            if is_change {
+                cx.update(undo::forget);
+            }
             cx.update(|cx| match done {
                 Ok(()) if answer == Answer::Leave => {
                     if this.read(cx).work() == Some(&work) {
@@ -486,8 +491,8 @@ impl Broken {
     }
 }
 
-async fn carry_out(answer: Answer, by_way: ByWay, core: &CoreLink) -> Result<(), CommandError> {
-    let all = |by_way: ByWay| {
+async fn carry_out(answer: Answer, by_way: Vec<Way>, core: &CoreLink) -> Result<(), CommandError> {
+    let all = |by_way: Vec<Way>| {
         let ids = by_way.into_iter().flat_map(|(_, ids)| ids);
         ids.collect::<Vec<_>>()
     };
@@ -506,7 +511,7 @@ async fn carry_out(answer: Answer, by_way: ByWay, core: &CoreLink) -> Result<(),
         }
     };
     let mut refused = reroute(by_way, only_now, core).await.into_iter();
-    refused.next().map_or(Ok(()), |(_, _, error)| Err(error))
+    refused.next().map_or(Ok(()), |(_, error)| Err(error))
 }
 
 impl Broken {

@@ -29,7 +29,7 @@ use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
 
 use super::screen::{ProfilesScreen, Work};
-use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening};
+use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening, presets};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
 use crate::ui::engines;
@@ -367,7 +367,7 @@ fn the_keys_do_nothing_after_what_cannot_be_taken_back(cx: &mut TestAppContext) 
         let pinned = cards.iter().filter(|card| card.pinned);
         pinned.map(|card| card.id).collect::<Vec<_>>()
     };
-    let acts: [fn(&mut Page); 3] = [
+    let acts: [fn(&mut Page); 4] = [
         |page| {
             page.press("secondary-n");
             page.press("enter");
@@ -384,6 +384,15 @@ fn the_keys_do_nothing_after_what_cannot_be_taken_back(cx: &mut TestAppContext) 
             page.window
                 .update(|window, cx| fingerprint::renew(&[id], window, cx));
             page.settle();
+        },
+        |page| {
+            let device = presets::Source::Profile(page.lists().profiles[0].id);
+            page.window
+                .update(|window, cx| presets::save(device, window, cx));
+            page.settle();
+            page.write("Office");
+            page.press("enter");
+            assert_eq!(page.lists().presets.len(), 1);
         },
     ];
     for act in acts {
@@ -977,7 +986,7 @@ fn an_answer_closes_only_its_own_dialog(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     let id = page.create("Shop", 1)[0].id;
     page.window.update(|window, cx| {
-        super::presets::save(super::presets::Source::Profile(id), window, cx);
+        presets::save(presets::Source::Profile(id), window, cx);
     });
     page.settle();
     page.write("Old one");
@@ -999,7 +1008,7 @@ fn a_refusal_is_told_even_when_its_window_is_closed(cx: &mut TestAppContext) {
     page.ask(serde_json::from_value::<PresetCreate>(taken).unwrap());
     let save = |page: &mut Page| {
         page.window.update(|window, cx| {
-            super::presets::save(super::presets::Source::Profile(id), window, cx);
+            presets::save(presets::Source::Profile(id), window, cx);
         });
         page.settle();
         page.write("Old one");
@@ -1402,7 +1411,7 @@ fn a_preset_is_given_renamed_and_deleted(cx: &mut TestAppContext) {
         assert_eq!(gpu_of(&mut page, id), gpu.name());
     }
 
-    page.window.update(super::presets::edit);
+    page.window.update(presets::edit);
     page.settle();
     page.click(format!("rename-{}", preset.id).leak());
     page.write("Old phone");

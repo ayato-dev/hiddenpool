@@ -741,6 +741,19 @@ fn what_cannot_be_saved_is_told_and_the_answer_waits(cx: &mut TestAppContext) {
     assert!(line.is_some());
 }
 
+/// The answer has given the profile another proxy, and nothing before it is the last change now.
+#[gpui_kit::test]
+fn the_keys_take_nothing_back_after_an_answer(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.profiles(1)[0];
+    page.press("home");
+    page.press("secondary-p");
+    page.break_off(&[(id, RouteId::new(), 1)]);
+    page.answer(Answer::Through(RouteId::new()));
+    page.press("secondary-z");
+    assert!(page.lists().profiles[0].pinned);
+}
+
 /// The choice counts with an answer, and the next answer may say something else.
 #[gpui_kit::test]
 fn a_lasting_choice_is_taken_back_with_the_tick(cx: &mut TestAppContext) {

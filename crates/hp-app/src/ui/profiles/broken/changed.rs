@@ -18,6 +18,7 @@ use super::window::{Answer, Offer, Press, Says, Work, in_names_order, naming};
 use super::{Alarm, Said, Taken};
 use crate::ui::core_link::CoreLink;
 use crate::ui::profiles::entries;
+use crate::ui::profiles::gate::Way;
 use crate::ui::proxies::words;
 use crate::ui::{Ui, i18n};
 
@@ -45,7 +46,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    fn silences(self, by_way: &[(RouteId, Vec<ProfileId>)]) -> HashSet<Silence> {
+    fn silences(self, by_way: &[Way]) -> HashSet<Silence> {
         let ids = by_way.iter().flat_map(|(_, ids)| ids);
         match self {
             Self::Session => ids.map(|id| Silence::Session(*id)).collect(),
@@ -234,8 +235,8 @@ impl Changed {
     }
 
     /// Each with those of the named profiles that go through it.
-    fn by_way(&self, cx: &App) -> Vec<(RouteId, Vec<ProfileId>)> {
-        let mut ways: Vec<(RouteId, Vec<ProfileId>)> = Vec::new();
+    fn by_way(&self, cx: &App) -> Vec<Way> {
+        let mut ways: Vec<Way> = Vec::new();
         for (id, new) in self.named(None, cx) {
             if let Some((_, ids)) = ways.iter_mut().find(|(way, _)| *way == new.route_id) {
                 ids.push(id);

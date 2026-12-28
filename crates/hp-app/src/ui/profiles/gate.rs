@@ -1,7 +1,7 @@
 //! Questions before a profile goes online (07 §12): without its browser, without a proxy, or
 //! with a fingerprint that tells of another place than the proxy does.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
@@ -213,7 +213,7 @@ pub fn offer_now(given: &RouteDistribute, window: &mut Window, cx: &mut App) {
     let lists = entries::lists(cx);
     let is_open = |id: ProfileId| matches!(lists.session(id), Some(SessionState::Running { .. }));
     let in_turn = given.route_ids.iter().copied().cycle();
-    let mut by_way: HashMap<RouteId, Vec<ProfileId>> = HashMap::new();
+    let mut by_way: BTreeMap<RouteId, Vec<ProfileId>> = BTreeMap::new();
     for (id, route_id) in given.profile_ids.iter().copied().zip(in_turn) {
         if is_open(id) && lists.way_of(id) != Some(route_id) {
             by_way.entry(route_id).or_default().push(id);
@@ -236,29 +236,29 @@ pub fn offer_now(given: &RouteDistribute, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// The profiles of each way.
-pub type ByWay = Vec<(RouteId, Vec<ProfileId>)>;
+/// A way, and the profiles that are to go it.
+pub type Way = (RouteId, Vec<ProfileId>);
 
 /// Asks for all of these ways at once: one that is refused stops nothing for the others. Answers
 /// with those that were.
 pub async fn reroute(
-    by_way: ByWay,
+    by_way: Vec<Way>,
     only_now: bool,
     core: &CoreLink,
-) -> Vec<(RouteId, Vec<ProfileId>, CommandError)> {
-    let ask = |(route_id, profile_ids): (RouteId, Vec<ProfileId>)| {
+) -> Vec<(Way, CommandError)> {
+    let ask = |way: Way| {
         let request = ProfileReroute {
-            profile_ids: profile_ids.clone(),
-            route_id,
+            route_id: way.0,
+            profile_ids: way.1.clone(),
             only_now,
         };
-        (route_id, profile_ids, core.call(request))
+        (way, core.call(request))
     };
     let asked: Vec<_> = by_way.into_iter().map(ask).collect();
     let mut refused = Vec::new();
-    for (route_id, profile_ids, answer) in asked {
+    for (way, answer) in asked {
         if let Err(error) = answer.await {
-            refused.push((route_id, profile_ids, error));
+            refused.push((way, error));
         }
     }
     refused
@@ -269,7 +269,7 @@ struct Reroute {
     awaited: Awaited,
     /// Some of them go without a proxy now.
     are_bare: bool,
-    by_way: ByWay,
+    by_way: Vec<Way>,
 }
 
 impl Awaits for Reroute {
@@ -289,20 +289,16 @@ impl Reroute {
         let (core, by_way) = (Ui::global(cx).core.clone(), self.by_way.clone());
         cx.spawn_in(window, async move |this, cx| {
             let refused = reroute(by_way, false, &core).await;
-            let Some((route_id, _, error)) = refused.first() else {
+            let Some(((route_id, _), error)) = refused.first() else {
                 let _ = this.update_in(cx, |this, window, cx| this.awaited.close(window, cx));
                 return;
             };
-            let _ = this.update(cx, |this, _| {
-                let left = refused
-                    .iter()
-                    .map(|(route_id, ids, _)| (*route_id, ids.clone()));
-                this.by_way = left.collect();
-            });
             AsyncApp::update(cx, |cx| {
                 let problem = broken::refusal(Answer::Through(*route_id), error, cx);
                 awaited::refuse(&this, problem, cx);
             });
+            let left = refused.into_iter().map(|(way, _)| way).collect();
+            let _ = this.update(cx, |this, _| this.by_way = left);
         })
         .detach();
     }

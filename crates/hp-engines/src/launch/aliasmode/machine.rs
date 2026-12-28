@@ -292,7 +292,9 @@ pub fn describe(launch: &Launch<'_>) -> Value {
             json!({ "accept_languages": languages, "timezone": geo.time_zone }),
         );
     }
-    tell("screen", screen(launch));
+    if let Some(screen) = screen(launch) {
+        tell("screen", screen);
+    }
     for (key, value) in around(launch) {
         tell(key, value);
     }
@@ -311,24 +313,22 @@ fn kind_of(identity: &Identity) -> DeviceKind {
     }
 }
 
-/// The scale and the colours of this computer are those of its monitor, and what its bars leave of the
-/// screen is what a window can fill.
-fn screen(launch: &Launch<'_>) -> Value {
-    let identity = launch.identity;
-    // Whatever stands beside the monitor here.
-    let mut screen = json!({ "is_extended": false });
-    if let Some(size) = identity.screen {
-        screen["width"] = json!(size.width);
-        screen["height"] = json!(size.height);
-    }
-    if let Some(size) = launch.other_screen() {
-        let (top, below) = launch.bars();
-        screen["avail_width"] = json!(size.width);
-        screen["avail_height"] = json!(size.height.saturating_sub(top + below));
-        screen["avail_left"] = json!(0);
-        screen["avail_top"] = json!(top);
-    }
-    if let Some(device) = &identity.device {
+/// `None`: the monitor itself. The window may stand on any of those here, and its size, its scale, its
+/// colours and its bars have to be those of the same one.
+fn screen(launch: &Launch<'_>) -> Option<Value> {
+    let size = launch.other_screen()?;
+    let (top, below) = launch.bars();
+    let mut screen = json!({
+        "width": size.width,
+        "height": size.height,
+        "avail_width": size.width,
+        "avail_height": size.height.saturating_sub(top + below),
+        "avail_left": 0,
+        "avail_top": top,
+        // Whatever stands beside the monitor here.
+        "is_extended": false,
+    });
+    if let Some(device) = &launch.identity.device {
         // Beside a Mac there may stand a monitor like any other, and only those have the scale 1.
         let is_of_apple = device.kind == DeviceKind::Mac && device.density > 10_000;
         let is_wide = is_of_apple || device.kind == DeviceKind::Iphone;
@@ -341,7 +341,7 @@ fn screen(launch: &Launch<'_>) -> Value {
             .any(|name| device.model.starts_with(name));
         screen["hdr"] = json!(is_of_apple && is_bright && has_chip_of_apple(&device.gpu));
     }
-    screen
+    Some(screen)
 }
 
 /// The system and what is plugged in. Around this computer there are only the usual things: all
@@ -1252,12 +1252,12 @@ mod tests {
             ("pro-16-2019", amd, false),
         ] {
             let mac = device(DeviceKind::Mac, model, renderer);
-            let screen = screen(&launch(&mac, &options));
+            let screen = screen(&launch(&mac, &options)).unwrap();
             assert_eq!(screen["hdr"], wanted, "{model}");
         }
         let mut beside = device(DeviceKind::Mac, "pro-16-m4-max", apple);
         beside.device.as_mut().unwrap().density = 10_000;
-        let screen = screen(&launch(&beside, &options));
+        let screen = screen(&launch(&beside, &options)).unwrap();
         let told = (
             &screen["hdr"],
             &screen["color_depth"],
@@ -1396,12 +1396,12 @@ mod tests {
             assert_eq!(told["battery"], json!({ "present": false }));
             assert_eq!(told["media"]["videoinput_count"], 1);
             assert_eq!(told["fonts"]["enumeration_allowlist"], json!(["Arial"]));
-            assert_eq!(told["screen"]["is_extended"], false);
             for usual in ["speech", "audio", "keyboard", "network", "theme"] {
                 assert!(told[usual].is_object(), "{usual}");
             }
             // The browser and its headers know them better.
             for real in [
+                "screen",
                 "gpu",
                 "webgpu",
                 "gl_limits",
@@ -1411,12 +1411,7 @@ mod tests {
             ] {
                 assert!(told.get(real).is_none(), "{real}");
             }
-            for (part, real) in [
-                ("platform", "version"),
-                ("platform", "architecture"),
-                ("screen", "device_pixel_ratio"),
-                ("screen", "avail_height"),
-            ] {
+            for (part, real) in [("platform", "version"), ("platform", "architecture")] {
                 assert!(told[part].get(real).is_none(), "{part}.{real}");
             }
         }

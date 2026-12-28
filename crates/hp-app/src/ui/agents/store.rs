@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::{Context, EventEmitter, SystemNotification};
+use gpui_kit::{App, Context, EventEmitter, SystemNotification, Task};
 use hp_domain::agent::{AgentCard, Ask, Door, Rights};
 use hp_domain::command::agents::{AgentList, AgentListOutput, AgentUpdate};
 use hp_domain::{AgentId, AskId};
@@ -12,6 +12,9 @@ use crate::ui::core_link::CoreLink;
 use crate::ui::exchange::{self, Edits, Reading, Reads};
 use crate::ui::sounds::{self, Sound};
 use crate::ui::{Ui, window};
+
+/// The notice of the system that an agent asks something.
+const NOTICE: &str = "agent-asks";
 
 pub struct AgentsStore {
     core: CoreLink,
@@ -119,6 +122,9 @@ impl AgentsStore {
         if let Some(ask) = list.asks.iter().find(is_new) {
             call_the_person(ask, cx);
         }
+        if list.asks.is_empty() && !self.list.asks.is_empty() {
+            take_the_notice_back(cx).detach();
+        }
         self.heard = list.asks.iter().map(|ask| ask.id).collect();
         self.list = list;
     }
@@ -166,17 +172,22 @@ fn call_the_person(ask: &Ask, cx: &mut Context<AgentsStore>) {
     if Ui::global(cx).headless {
         return;
     }
-    let (title, body) = (words::asks_title(ask, cx), words::asks_about(ask, cx));
+    let (title, body) = (words::asks_title(ask, cx), words::notice(ask, cx));
     // Whoever is busy with something does not see the window. It is not brought to them.
     cx.defer(move |cx| {
         let sees_it = window::with_window(cx, |window, _| window.is_window_active());
         if sees_it != Some(true) {
             cx.show_system_notification(SystemNotification {
-                tag: "agent-asks".into(),
+                tag: NOTICE.into(),
                 title,
                 body,
                 actions: Vec::new(),
             });
         }
     });
+}
+
+/// Otherwise the system shows it for days, though nobody waits for an answer.
+pub fn take_the_notice_back(cx: &App) -> Task<()> {
+    cx.dismiss_system_notification(NOTICE)
 }

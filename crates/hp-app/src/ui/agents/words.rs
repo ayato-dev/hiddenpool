@@ -4,6 +4,7 @@ use gpui_kit::{App, Hsla, SharedString};
 use hp_domain::agent::{Area, Ask, Consent, JournalEntry, Rights, Rule};
 use hp_domain::command::CommandName;
 use hp_domain::error::ErrorCode;
+use hp_domain::profile::{ProfileCard, ProfileKind};
 use hp_domain::{
     ExtensionId, ExtensionSetId, GroupId, PresetId, ProfileId, RouteId, StageId, SubscriptionId,
 };
@@ -66,13 +67,14 @@ fn first_names(names: &[String], whole: usize, cx: &App) -> SharedString {
     i18n::locale(cx).fill("agents.and_more", &values).into()
 }
 
-pub fn profiles(ids: &[ProfileId], cx: &App) -> Option<SharedString> {
+fn card(id: ProfileId, cx: &App) -> Option<&ProfileCard> {
     let lists = Ui::global(cx).profiles.read(cx).lists();
-    let name = |id: &ProfileId| {
-        let outside = lists.profile(*id);
-        let card = outside.or_else(|| lists.bin.iter().find(|card| card.id == *id));
-        card.map(|card| card.name.to_string())
-    };
+    let outside = lists.profile(id);
+    outside.or_else(|| lists.bin.iter().find(|card| card.id == id))
+}
+
+pub fn profiles(ids: &[ProfileId], cx: &App) -> Option<SharedString> {
+    let name = |id: &ProfileId| card(*id, cx).map(|card| card.name.to_string());
     let names: Vec<String> = ids.iter().take(SHOWN).filter_map(name).collect();
     if names.is_empty() {
         return (!ids.is_empty()).then(|| i18n::text_counted("agents.profiles", ids.len(), cx));
@@ -175,6 +177,19 @@ pub fn asks_about(ask: &Ask, cx: &App) -> SharedString {
         return does;
     }
     format!("{does}: {}", about.join(", ")).into()
+}
+
+/// The same for a notice of the system, which writes it down where everybody finds it. What the
+/// journal does not keep is not told there either, and a profile nobody knows yet may be of those.
+pub fn notice(ask: &Ask, cx: &App) -> SharedString {
+    let may_be_named =
+        |card: &ProfileCard| card.seal.is_none() && card.kind != ProfileKind::Disposable;
+    let mut ids = ask.profile_ids.iter();
+    if ids.all(|id| card(*id, cx).is_some_and(may_be_named)) {
+        asks_about(ask, cx)
+    } else {
+        wants(ask, cx)
+    }
 }
 
 /// Why a call has come to nothing.

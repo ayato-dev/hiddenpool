@@ -921,7 +921,7 @@ pub enum CoreEvent {
 
 - Кадр — это 4 байта длины N (u32, big-endian), за которыми идут N байт UTF-8 JSON.
 - Допустимо 1 ≤ N ≤ 1 МиБ у `hp.worker` и 64 МиБ у `hp.control`: через него проходят списки тысяч профилей. Ноль, превышение или невалидный UTF-8 считаются ошибкой протокола: соединение закрывается, в лог пишется `warn`.
-- Реализация — `tokio_util::codec::LengthDelimitedCodec` с `max_frame_length = 1 << 20` и `length_field_length = 4`.
+- Реализация — `tokio_util::codec::LengthDelimitedCodec` с `length_field_length = 4` и `max_frame_length` своего канала.
 - Тем же кадрированием пользуется канал управления (§7.8).
 
 ### 7.3 JSON-RPC 2.0

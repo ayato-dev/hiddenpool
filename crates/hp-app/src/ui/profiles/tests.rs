@@ -30,7 +30,7 @@ use hp_domain::{ProfileId, RouteId};
 
 use super::rows::Tab;
 use super::screen::Work;
-use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening, presets};
+use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening, presets, view};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
 use crate::ui::proxies::pick;
@@ -300,6 +300,34 @@ fn a_value_is_told_with_its_name(cx: &mut TestAppContext) {
     ] {
         assert!(all.iter().any(|words| words == called), "{called}: {all:?}");
     }
+}
+
+/// Not everything there is to press looks like a button.
+#[gpui_kit::test]
+fn the_keyboard_comes_to_pictures_and_to_headings(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press("enter");
+    page.tab_to("Аватар профиля");
+    page.tap("enter");
+    assert!(page.has_dialog());
+    page.press("escape");
+    page.press("escape");
+    let order = |page: &mut Page| page.window.update(|_, cx| view::settings(cx).order);
+    page.window.update(|_, cx| {
+        let settings = Ui::global(cx).settings.clone();
+        let list = ProfileListSettings {
+            dense: true,
+            ..ProfileListSettings::default()
+        };
+        settings.update(cx, |settings, cx| settings.set_profile_list(&list, cx));
+    });
+    page.settle();
+    assert_ne!(order(&mut page), ListOrder::Stage);
+    page.tab_to("Сортировка: Этап");
+    page.tap("space");
+    assert_eq!(order(&mut page), ListOrder::Stage);
 }
 
 #[gpui_kit::test]

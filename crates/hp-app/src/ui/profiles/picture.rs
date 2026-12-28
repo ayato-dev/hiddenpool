@@ -5,11 +5,12 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    App, InteractiveElement as _, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use hp_domain::profile::{LabelColor, Picture as Chosen, Shape};
 use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::bare_button::BareButton;
 use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::gallery::{Exhibit, Gallery};
 use hp_ui::{Picture, Portrait, metrics};
@@ -106,21 +107,16 @@ pub fn button(
     portrait: Portrait,
     cx: &App,
     press: impl Fn(&mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let name = i18n::text("picture.title", cx);
-    div()
-        .id("picture")
-        // How a test finds what to press; nothing outside the tests.
-        .debug_selector(|| "picture".to_owned())
-        .flex_none()
-        .role(Role::Button)
-        .aria_label(name.clone())
+) -> BareButton {
+    let (name, corners) = (i18n::text("picture.title", cx), portrait.corners());
+    let hint = name.clone();
+    let face = div()
+        .id("picture-face")
         .cursor_pointer()
         .hover(|style| style.opacity(0.8))
-        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-        .on_click(move |_, window, cx| press(window, cx))
-        .child(portrait)
-        .into_any_element()
+        .tooltip(move |window, cx| Tooltip::new(hint.clone()).build(window, cx))
+        .child(portrait);
+    BareButton::new("picture", name, face, press).round(corners)
 }
 
 fn shape_key(shape: Shape) -> &'static str {

@@ -7,6 +7,7 @@
 
 pub mod action;
 pub mod banner;
+pub mod bare_button;
 pub mod check;
 pub mod choice;
 pub(crate) mod crowd;

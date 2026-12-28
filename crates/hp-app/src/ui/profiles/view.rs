@@ -3,16 +3,16 @@
 
 use std::rc::Rc;
 
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    SharedString, Styled as _, Window, div, px,
 };
 use hp_domain::RouteId;
 use hp_domain::identity::DeviceKind;
 use hp_domain::profile::{ProfileCard, Tag};
 use hp_domain::query::edit::{filter, has_filter, toggle_filter};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
+use hp_ui::components::bare_button::BareButton;
 use hp_ui::components::form;
 use hp_ui::components::list_row::{ListRow, RowField};
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
@@ -479,28 +479,37 @@ fn proxy_field(
     .alarming(is_other)
 }
 
+/// Between a heading to press and the ring of the keyboard round it.
+const HEADING_SIDE: Pixels = px(6.);
+
 /// The names of the columns. Pressing one puts the list into its order.
 pub fn header(columns: &Columns, cx: &App) -> impl IntoElement + use<> {
     let t = tokens(cx);
     let order = settings(cx).order;
     let title = |key: &'static str, sorts: Option<ListOrder>| {
-        let current = sorts == Some(order);
-        div()
-            .id(key)
+        let (title, is_current) = (i18n::text(key, cx), sorts == Some(order));
+        let color = if is_current {
+            t.text.primary
+        } else {
+            t.text.tertiary
+        };
+        let face = div().text_color(color).child(title.clone());
+        let Some(sorts) = sorts else {
+            return face.into_any_element();
+        };
+        let face = face
             .flex()
             .items_center()
             .gap(px(6.))
-            .text_color(if current {
-                t.text.primary
-            } else {
-                t.text.tertiary
-            })
-            .child(i18n::text(key, cx))
-            .children(current.then(|| Glyph::new(Icon::Down, metrics::ICON_SMALL)))
-            .when_some(sorts, |this, sorts| {
-                this.hover(|this| this.text_color(t.text.primary))
-                    .on_click(move |_, _, cx| change(cx, |list| list.order = sorts))
-            })
+            .px(HEADING_SIDE)
+            .hover(|this| this.text_color(t.text.primary))
+            .children(is_current.then(|| Glyph::new(Icon::Down, metrics::ICON_SMALL)));
+        let name = named(&i18n::text("view.order", cx), &title);
+        let press = move |_: &mut Window, cx: &mut App| change(cx, |list| list.order = sorts);
+        let button = BareButton::new(key, name, face, press);
+        // The words stand over the values all the same.
+        let button = div().flex().mx(-HEADING_SIDE).child(button);
+        button.into_any_element()
     };
     div()
         .flex()

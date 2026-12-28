@@ -6,14 +6,15 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Context, Div, Entity, FocusHandle, Pixels, Point, Role,
-    ScrollHandle, SharedString, Subscription, Window, div, px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Pixels, ScrollHandle, SharedString,
+    Subscription, Window, div, px,
 };
 use hp_domain::catalogue::{Category, ReadyBuild, ReadyExtension};
 use hp_domain::command::extensions::{ExtensionCatalogueAdd, ExtensionCatalogueAdded};
 use hp_domain::error::CommandError;
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::bare_button::BareButton;
 use hp_ui::components::form::{self, FormGroup, FormRow};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::tile::Tile;
@@ -167,27 +168,16 @@ impl Ready {
         let button = self.button(entry, ActionLook::Nested, cx).small();
         let (id, name) = (entry.id.clone(), entry.name.clone());
         let selector = SharedString::from(format!("ready-{id}"));
-        let ring = BoxShadow {
-            color: t.line.focus,
-            offset: Point::default(),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: false,
-        };
-        card::offer(self.picture(entry, cx), name.clone(), about, cx)
-            .id(selector.clone())
-            // How a test finds what to press; nothing outside the tests.
-            .debug_selector(move || selector.to_string())
-            .role(Role::Button)
-            .aria_label(name)
-            .tab_index(0)
+        let face = card::offer(self.picture(entry, cx), name.clone(), about, cx)
             .hover(|row| row.bg(t.bg.hover))
-            .focus_visible(|row| row.shadow(vec![ring]))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.show(Some(id.clone()), window, cx);
-            }))
             .child(div().flex().flex_none().gap(px(6.)).children(logos))
-            .child(div().flex().flex_none().w(BUTTON).child(button))
+            .child(div().flex().flex_none().w(BUTTON).child(button));
+        let this = cx.entity();
+        let press = move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.show(Some(id.clone()), window, cx));
+        };
+        BareButton::new(selector, name, face, press)
+            .round(metrics::RADIUS_ROW)
             .into_any_element()
     }
 

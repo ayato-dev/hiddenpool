@@ -270,6 +270,24 @@ impl Page {
         self.settle();
     }
 
+    /// Goes with `Tab` to the thing a screen reader calls so.
+    pub fn tab_to(&mut self, name: &str) {
+        // More times than there is anything to stop at.
+        for _ in 0..60 {
+            self.key("tab");
+            self.window.run_until_parked();
+            if self
+                .told()
+                .on_the_way_in()
+                .last()
+                .is_some_and(|last| last == name)
+            {
+                return;
+            }
+        }
+        panic!("the keyboard does not come to {name}");
+    }
+
     /// Chooses a line of the menu that this button opens.
     pub fn choose(&mut self, button: &'static str, line: &'static str) {
         self.click(button);

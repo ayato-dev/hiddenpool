@@ -23,6 +23,7 @@ use hp_domain::route::{Password, RouteCard, Way};
 use hp_domain::text::search_key;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::banner::Banner;
+use hp_ui::components::bare_button::BareButton;
 use hp_ui::components::empty_state::EmptyState;
 use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::menu::{MenuButton, context_menu};
@@ -745,16 +746,15 @@ pub(super) fn picture(card: &RouteCard, height: gpui_kit::Pixels) -> AnyElement 
 /// Whom the places come from.
 fn places_by(cx: &App) -> impl IntoElement {
     let (text, link) = PLACES_BY;
-    div()
-        .id("places-by")
-        .flex_none()
-        .px(px(14.))
+    let face = div()
+        .px(px(6.))
         .text_role(TextRole::Small)
         .text_color(tokens(cx).text.tertiary)
         .cursor_pointer()
         .hover(gpui_kit::Styled::underline)
-        .on_click(move |_, _, cx| cx.open_url(link))
-        .child(text)
+        .child(text);
+    let link = BareButton::new("places-by", text, face, move |_, cx| cx.open_url(link));
+    div().flex().flex_none().px(px(8.)).child(link)
 }
 
 fn downloading(done: u64, total: u64, cx: &App) -> impl IntoElement {

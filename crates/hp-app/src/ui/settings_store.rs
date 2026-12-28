@@ -154,16 +154,18 @@ impl SettingsStore {
         self.change_db(Setting::Updates, json!({ "updates.auto_check": on }), cx);
     }
 
+    /// Whether the person is to be asked about the driver for data in memory.
+    pub fn offer_driver(&mut self, on: bool, cx: &mut Context<Self>) {
+        let request = in_db(json!({ "launch.offer_driver": on }));
+        self.save(None, request, cx);
+    }
+
     fn change(&mut self, setting: Setting, patch: Value, cx: &mut Context<Self>) {
         self.save(Some(setting), in_file(patch), cx);
     }
 
     fn change_db(&mut self, setting: Setting, patch: Value, cx: &mut Context<Self>) {
-        let request = SettingsGeneralSet {
-            file: None,
-            db: Some(patch),
-        };
-        self.save(Some(setting), request, cx);
+        self.save(Some(setting), in_db(patch), cx);
     }
 
     /// `None`: it is kept without the person asking, and a refusal has no place on the screen.
@@ -217,6 +219,13 @@ impl SettingsStore {
             self.view = view;
         }
         newer
+    }
+}
+
+fn in_db(patch: Value) -> SettingsGeneralSet {
+    SettingsGeneralSet {
+        file: None,
+        db: Some(patch),
     }
 }
 

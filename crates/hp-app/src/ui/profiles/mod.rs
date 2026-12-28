@@ -9,6 +9,8 @@ pub mod entries;
 mod fingerprint;
 pub mod gate;
 mod labels;
+#[cfg(all(test, feature = "test-support"))]
+mod memory_tests;
 mod models;
 pub mod opening;
 pub mod password;

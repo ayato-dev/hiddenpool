@@ -75,6 +75,8 @@ impl Part {
                 Row::License,
                 Row::Data,
                 Row::Programs,
+                #[cfg(not(target_os = "macos"))]
+                Row::Driver,
                 #[cfg(target_os = "macos")]
                 Row::Removal,
             ],
@@ -107,6 +109,9 @@ enum Row {
     Data,
     /// Programs of others that come when they are needed.
     Programs,
+    /// What keeps disposable profiles in memory. A Mac needs nothing for that.
+    #[cfg(not(target_os = "macos"))]
+    Driver,
     /// Windows has its own page for this.
     #[cfg(target_os = "macos")]
     Removal,
@@ -136,6 +141,8 @@ impl Row {
             Self::License => "settings.license.title",
             Self::Data => "settings.data.title",
             Self::Programs => "settings.programs.title",
+            #[cfg(not(target_os = "macos"))]
+            Self::Driver => "settings.driver.title",
             #[cfg(target_os = "macos")]
             Self::Removal => "settings.removal.title",
         }
@@ -443,6 +450,8 @@ impl SettingsScreen {
                         .into(),
                 )))
                 .into_any_element(),
+            #[cfg(not(target_os = "macos"))]
+            Row::Driver => driver_row(title, cx).into_any_element(),
             Row::Data => SettingRow::new(Icon::Globe, Tone::Mint, title)
                 .note(Some(Note::Data(
                     "IP Geolocation by DB-IP (CC BY 4.0), © OpenStreetMap contributors (ODbL)"
@@ -560,6 +569,17 @@ impl Render for SettingsScreen {
             .child(div().flex().flex_none().child(parts))
             .child(low_island("settings-rows", rows, cx))
     }
+}
+
+/// The license of the driver wants its name, its author and where it comes from to be told.
+#[cfg(not(target_os = "macos"))]
+fn driver_row(title: SharedString, cx: &App) -> SettingRow {
+    let notice = "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos";
+    SettingRow::new(Icon::Chip, Tone::Lilac, title)
+        .note(Some(Note::Data(notice.into())))
+        .child(button("driver-site", "engines.source", cx, |_, cx| {
+            cx.open_url("https://github.com/winfsp/winfsp");
+        }))
 }
 
 /// Opens a part of the settings.

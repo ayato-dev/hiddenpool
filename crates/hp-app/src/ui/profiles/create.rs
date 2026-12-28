@@ -17,13 +17,13 @@ use hp_domain::command::seals::ProfileCreateSealed;
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::extension::Chosen;
 use hp_domain::identity::{DeviceKind, DeviceParts, Model, Preset};
+use hp_domain::memory::InMemory;
 use hp_domain::profile::{
     EngineId, LaunchMode, LaunchOptions, Note, Picture as ChosenPicture, ProfileCard, ProfileKind,
     ProfileName, Tag,
 };
 use hp_domain::route::Password;
 use hp_domain::{GroupId, RouteId, StageId};
-use hp_platform::memory;
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
@@ -46,7 +46,7 @@ use crate::ui::card::Refused;
 use crate::ui::choose::Foot;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
-use crate::ui::{Ui, card, engines, exchange, i18n, window};
+use crate::ui::{Ui, card, engines, exchange, i18n, in_memory, window};
 
 /// The key of the name of the page where a device is put together.
 const BUILD: &str = "profiles.fingerprint.build";
@@ -149,6 +149,8 @@ impl Create {
         let tags = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::text("profiles.tags_hint", cx))
         });
+        let memory = Ui::global(cx).memory.clone();
+        let memory = cx.observe(&memory, |_, _, cx| cx.notify());
         let subscriptions = [&name, &count, &tags]
             .into_iter()
             .map(|input| {
@@ -161,6 +163,7 @@ impl Create {
                     InputEvent::Focus | InputEvent::Blur => {}
                 })
             })
+            .chain([memory])
             .collect();
         for engine in ENGINES {
             Self::read_models(engine, cx);
@@ -223,6 +226,7 @@ impl Create {
         self.problem = None;
         self.scroll = ScrollHandle::new();
         self.suggest_engine(cx);
+        in_memory::look_again(cx, |_| {});
         if self.name.read(cx).value().trim().is_empty() || self.suggestion(cx).is_some() {
             self.suggest_name(window, cx);
         }
@@ -591,6 +595,14 @@ impl Create {
         cx.notify();
     }
 
+    /// Chooses the kind, with everything that is seldom chosen in sight.
+    #[cfg(feature = "test-support")]
+    pub fn pretend_kind(&mut self, kind: ProfileKind, cx: &mut Context<Self>) {
+        self.more = true;
+        self.kind = kind;
+        cx.notify();
+    }
+
     fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
         self.set_device(Device::Listed(pick), cx);
         let of_preset = self.preset(cx).and_then(|preset| preset.parts.device);
@@ -781,6 +793,21 @@ impl Create {
     }
 }
 
+/// Where the data of a disposable profile are, for whoever can keep them off the disk.
+fn place_row(cx: &App) -> Option<FormRow> {
+    let could_be = matches!(
+        in_memory::status(cx),
+        Some(InMemory::NeedsDriver | InMemory::OldDriver | InMemory::NeedsRestart)
+    );
+    could_be.then(|| {
+        let on_disk = i18n::text("in_memory.on_disk", cx);
+        let field = FieldButton::new("new-place", on_disk, |window, cx| {
+            in_memory::offer(|_, _| {}, window, cx);
+        });
+        FormRow::new(i18n::text("in_memory.data", cx), field)
+    })
+}
+
 /// Several proxies are for as many profiles, and without them one is enough.
 fn count_for(proxies: &[RouteId]) -> String {
     proxies.len().max(1).to_string()
@@ -791,12 +818,13 @@ impl Create {
     fn rest(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let text = |key: &str, cx: &App| i18n::text(key, cx);
         let is_disposable = self.kind == ProfileKind::Disposable;
-        let about_disposable = if memory::IS_OFFERED {
+        let about_disposable = if in_memory::status(cx) == Some(InMemory::Yes) {
             "profiles.kind.about_in_memory"
         } else {
             "profiles.kind.about_disposable"
         };
         let about_kind = is_disposable.then(|| card::hint(text(about_disposable, cx), cx));
+        let place = is_disposable.then(|| place_row(cx)).flatten();
         let password = (!is_disposable).then(|| self.password_row(cx));
         // A disposable profile has a new one each time anyway.
         let fresh = (!is_disposable).then(|| self.freshness(cx));
@@ -819,6 +847,7 @@ impl Create {
                 text("profiles.kind.title", cx),
                 self.kinds(cx),
             )),
+            place,
             fresh,
         ];
         div()

@@ -13,7 +13,8 @@ use hp_domain::command::routes::RouteDistribute;
 use hp_domain::command::transfer::{FileContents, FilePart, FileProfile};
 use hp_domain::engine::EngineState;
 use hp_domain::identity::{ComputerChange, DeviceKind, ScreenSize};
-use hp_domain::profile::{EngineId, ProfileCard};
+use hp_domain::memory::InMemory;
+use hp_domain::profile::{EngineId, ProfileCard, ProfileKind};
 use hp_domain::route::{NetProblem, Place};
 use hp_domain::session::{CutReason, LaunchProblem};
 use hp_domain::settings::{Language, Theme};
@@ -28,7 +29,8 @@ use super::section::Section;
 use super::settings_screen::{Part, show_part};
 use super::shell::Shell;
 use super::{
-    StartupNotes, Ui, UiError, close_question, i18n, palette, shortcuts, transfer, window,
+    StartupNotes, Ui, UiError, close_question, i18n, in_memory, palette, shortcuts, transfer,
+    window,
 };
 
 /// Something worth a picture.
@@ -58,6 +60,10 @@ pub enum Scene {
     ProfileCreateMac,
     ProfileCreateModels,
     ProfileCreateBuild,
+    ProfileCreateDisposable,
+    DriverQuestion,
+    DriverUpdate,
+    DriverRestart,
     Presets,
     PresetSave,
     ProfilePicture,
@@ -161,6 +167,10 @@ impl Scene {
             Self::ProfileCreateMac,
             Self::ProfileCreateModels,
             Self::ProfileCreateBuild,
+            Self::ProfileCreateDisposable,
+            Self::DriverQuestion,
+            Self::DriverUpdate,
+            Self::DriverRestart,
             Self::Presets,
             Self::PresetSave,
             Self::ProfilePicture,
@@ -438,17 +448,10 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::FingerprintMac => show_fingerprint(DeviceKind::Mac, window, cx),
         Scene::FingerprintChecked => show_fingerprint(DeviceKind::Windows, window, cx),
         Scene::FingerprintPaste => super::profiles::pretend_paste(window, cx),
-        Scene::ComputerQuestion => {
-            ask_about(smaller_computer(), window, cx);
-        }
-        Scene::ProxyQuestion => {
-            let reason = NetProblem::ServerSilent;
-            ask_about(LaunchProblem::Proxy { hop: 0, reason }, window, cx);
-        }
-        Scene::BareQuestion => {
-            let (is_sure, place) = (false, Some(warsaw()));
-            ask_about(LaunchProblem::Bare { is_sure, place }, window, cx);
-        }
+        Scene::ComputerQuestion
+        | Scene::ProxyQuestion
+        | Scene::BareQuestion
+        | Scene::ForeignQuestion => ask_about(problem_in(scene), window, cx),
         Scene::ProfilesLocked
         | Scene::ProfileLocked
         | Scene::PasswordUnlock
@@ -457,10 +460,6 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
             let profiles = Ui::global(cx).profiles.clone();
             profiles.update(cx, super::profiles::ProfilesStore::pretend_seals);
             passwords(scene, window, cx);
-        }
-        Scene::ForeignQuestion => {
-            let names = vec!["Proxy SwitchyOmega".to_owned()];
-            ask_about(LaunchProblem::ForeignExtensions { names }, window, cx);
         }
         Scene::ProfilesOpen => {
             let coming = EngineState::Downloading { done: 97_000_000 };
@@ -498,8 +497,12 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::ProfileCreateMac
         | Scene::ProfileCreateModels
         | Scene::ProfileCreateBuild
+        | Scene::ProfileCreateDisposable
         | Scene::Presets
         | Scene::PresetSave => devices(scene, window, cx),
+        Scene::DriverQuestion => ask_about_driver(InMemory::NeedsDriver, window, cx),
+        Scene::DriverUpdate => ask_about_driver(InMemory::OldDriver, window, cx),
+        Scene::DriverRestart => ask_about_driver(InMemory::NeedsRestart, window, cx),
         Scene::ProfilePicture => super::profiles::pretend_picture(window, cx),
         Scene::Groups => super::profiles::edit_groups(window, cx),
         Scene::PurgeQuestion => super::profiles::ask_to_purge(vec![ProfileId::new()], window, cx),
@@ -622,10 +625,24 @@ fn devices(scene: Scene, window: &mut Window, cx: &mut App) {
                     create.pretend_device(DeviceKind::Windows, cx);
                     create.open_build(cx);
                 }
+                Scene::ProfileCreateDisposable => {
+                    pretend_memory(InMemory::NeedsDriver, cx);
+                    create.pretend_kind(ProfileKind::Disposable, cx);
+                }
                 _ => create.pretend_device(DeviceKind::Mac, cx),
             });
         }),
     }
+}
+
+fn pretend_memory(status: InMemory, cx: &mut App) {
+    in_memory::pretend(status, cx);
+    in_memory::look_again(cx, |_| {});
+}
+
+fn ask_about_driver(status: InMemory, window: &mut Window, cx: &mut App) {
+    pretend_memory(status, cx);
+    in_memory::offer(|_, _| {}, window, cx);
 }
 
 fn show_fingerprint(device: DeviceKind, window: &mut Window, cx: &mut App) {
@@ -765,6 +782,24 @@ fn passwords(scene: Scene, window: &mut Window, cx: &mut App) {
                 }
             });
         }),
+    }
+}
+
+/// What keeps a profile from opening there.
+fn problem_in(scene: Scene) -> LaunchProblem {
+    match scene {
+        Scene::ProxyQuestion => LaunchProblem::Proxy {
+            hop: 0,
+            reason: NetProblem::ServerSilent,
+        },
+        Scene::BareQuestion => LaunchProblem::Bare {
+            is_sure: false,
+            place: Some(warsaw()),
+        },
+        Scene::ForeignQuestion => LaunchProblem::ForeignExtensions {
+            names: vec!["Proxy SwitchyOmega".to_owned()],
+        },
+        _ => smaller_computer(),
     }
 }
 

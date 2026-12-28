@@ -35,7 +35,7 @@ use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::CoreLink;
 use crate::ui::proxies::{self, pick};
 use crate::ui::settings_store::SettingsStore;
-use crate::ui::{Ui, engines, i18n, window};
+use crate::ui::{Ui, engines, i18n, in_memory, window};
 
 /// Opens the profiles; asks first about browsers that are not here and about those that would
 /// show this computer to sites.
@@ -63,7 +63,7 @@ pub fn launch(profile_ids: Vec<ProfileId>, cx: &mut App) {
 /// going to come stay closed.
 fn ask_about_browsers(profile_ids: Vec<ProfileId>, mut missing: Vec<EngineVersion>, cx: &mut App) {
     let Some(version) = missing.pop() else {
-        ask_about_way(profile_ids, cx);
+        ask_about_disk(profile_ids, cx);
         return;
     };
     // Whoever has pressed something holds the window until the press is over.
@@ -78,6 +78,28 @@ fn ask_about_browsers(profile_ids: Vec<ProfileId>, mut missing: Vec<EngineVersio
                 ask_about_browsers(ids.clone(), missing.clone(), cx);
             };
             engines::offer(version, Some(why), then, window, cx);
+        });
+    });
+}
+
+/// Whoever opens a disposable profile may want it to stay off the disk.
+fn ask_about_disk(profile_ids: Vec<ProfileId>, cx: &mut App) {
+    let lists = entries::lists(cx);
+    let mut cards = profile_ids.iter().filter_map(|id| lists.profile(*id));
+    if !cards.any(in_memory::is_disposable) {
+        ask_about_way(profile_ids, cx);
+        return;
+    }
+    in_memory::look_again(cx, |cx| {
+        let lists = entries::lists(cx);
+        let cards = profile_ids.iter().filter_map(|id| lists.profile(*id));
+        if !in_memory::is_to_offer(cards, cx) {
+            ask_about_way(profile_ids, cx);
+            return;
+        }
+        window::with_window(cx, |window, cx| {
+            let then = move |_: &mut Window, cx: &mut App| ask_about_way(profile_ids.clone(), cx);
+            in_memory::offer(then, window, cx);
         });
     });
 }

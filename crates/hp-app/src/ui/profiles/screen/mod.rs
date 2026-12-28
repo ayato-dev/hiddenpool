@@ -40,7 +40,7 @@ use crate::ui::list_page::ChoosesRows;
 use crate::ui::proxies::{self, pick};
 use crate::ui::selection::Selection;
 use crate::ui::transfer;
-use crate::ui::{Ui, engines, i18n};
+use crate::ui::{Ui, engines, i18n, in_memory};
 
 /// The search waits this long for the next letter.
 const TYPING: Duration = Duration::from_millis(120);
@@ -687,5 +687,12 @@ fn tell_about_new(cards: &[ProfileCard], window: &mut Window, cx: &mut App) {
         _ => None,
     };
     let text = i18n::text_counted("profiles.made", cards.len(), cx);
-    toast::show(ToastKind::Info, text, open, window, cx);
+    let tell = move |window: &mut Window, cx: &mut App| {
+        toast::show(ToastKind::Info, text.clone(), open.clone(), window, cx);
+    };
+    if in_memory::is_to_offer(cards, cx) {
+        in_memory::offer(tell, window, cx);
+    } else {
+        tell(window, cx);
+    }
 }

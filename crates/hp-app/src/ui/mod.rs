@@ -19,6 +19,7 @@ mod extensions;
 mod files;
 mod format;
 mod i18n;
+mod in_memory;
 mod list_page;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -75,6 +76,7 @@ use crate::ui::confirm::Question;
 use crate::ui::core_link::CoreLink;
 use crate::ui::engines::EnginesStore;
 use crate::ui::extensions::ExtensionsStore;
+use crate::ui::in_memory::MemoryStore;
 use crate::ui::profiles::ProfilesStore;
 use crate::ui::proxies::ProxiesStore;
 use crate::ui::section::Section;
@@ -135,6 +137,7 @@ struct Ui {
     settings: Entity<SettingsStore>,
     profiles: Entity<ProfilesStore>,
     engines: Entity<EnginesStore>,
+    memory: Entity<MemoryStore>,
     proxies: Entity<ProxiesStore>,
     extensions: Entity<ExtensionsStore>,
     agents: Entity<AgentsStore>,
@@ -203,6 +206,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
     let settings = cx.new(|_| SettingsStore::new(core.clone(), start.settings));
     let profiles = cx.new(|cx| ProfilesStore::new(core.clone(), cx));
     let engines = cx.new(|cx| EnginesStore::new(core.clone(), cx));
+    let memory = cx.new(|_| MemoryStore::default());
     let proxies = cx.new(|cx| ProxiesStore::new(core.clone(), cx));
     let extensions = cx.new(|cx| ExtensionsStore::new(core.clone(), cx));
     let agents = cx.new(|cx| AgentsStore::new(core.clone(), cx));
@@ -219,6 +223,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
         settings,
         profiles,
         engines,
+        memory,
         proxies,
         extensions,
         agents,
@@ -234,6 +239,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
         headless: start.headless,
     };
     cx.set_global(ui);
+    in_memory::look_again(cx, |_| {});
     agents::lead_again(cx);
     appearance::init(cx);
     actions::init(cx);

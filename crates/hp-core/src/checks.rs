@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
-use hp_domain::route::{Bare, CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, Way};
+use hp_domain::route::{
+    Bare, CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, RouteCard, Way,
+};
 use hp_domain::session::{Address, LaunchProblem};
 use hp_domain::{Clock, RouteId};
 use hp_fingerprint::agreed;
@@ -61,7 +63,7 @@ struct Inner {
 /// The address sites see this computer under.
 struct Own {
     /// `None`: nobody has told it.
-    seen: Option<Address>,
+    ip: Option<IpAddr>,
     asked_at: i64,
     /// Its address in its own network then. A VPN that is switched on or off changes both.
     here: Option<IpAddr>,
@@ -276,15 +278,17 @@ impl ChecksService {
         };
         self.find_place(&mut report, None).await;
         // An open profile without a proxy may go out from where the computer was before.
-        if route_id != RouteId::DIRECT && self.inner.network.is_current(route_id, way_id) {
+        if route_id != RouteId::DIRECT
+            && self.inner.network.is_current(route_id, way_id)
+            && let Ok(card) = self.inner.store.routes().get(route_id).await
+        {
+            report.bare = self.bareness(&card, &report, false).await;
             if !entrance.record.ipv6 {
                 // Nobody could ask by a way without it, and the next profile has to know.
-                let card = self.inner.store.routes().get(route_id).await.ok();
-                let last = card.and_then(|card| card.last_check);
-                (report.ipv6, report.ipv6_country) =
-                    last.map_or_default(|last| (last.ipv6, last.ipv6_country));
+                (report.ipv6, report.ipv6_country) = card
+                    .last_check
+                    .map_or_default(|last| (last.ipv6, last.ipv6_country));
             }
-            report.bare = self.bareness(route_id, &report, false).await;
             self.remember(route_id, &report).await;
             self.tell_of(route_id).await;
         }
@@ -293,27 +297,35 @@ impl ChecksService {
     }
 
     /// Whether sites see this computer behind the way, as [`Bare`] says it.
-    async fn bareness(&self, id: RouteId, report: &CheckReport, is_vouched: bool) -> Bare {
-        let routes = self.inner.store.routes();
-        let Ok(card) = routes.get(id).await else {
-            return Bare::No;
-        };
-        let has_proxy = !matches!(card.way, Way::Direct);
-        if !has_proxy || !report.works() || !self.is_near(&card.way).await {
+    async fn bareness(&self, card: &RouteCard, report: &CheckReport, is_vouched: bool) -> Bare {
+        if !report.works() || !self.is_beside(&card.way).await {
             return Bare::No;
         }
-        let (own, place) = (self.own_address(REMEMBERED_MS).await, report.place.as_ref());
-        let ips = report.ips().iter();
-        let bare = ips.map(|ip| is_bare(own.as_ref(), *ip, place)).max();
-        if bare != Some(Bare::Perhaps) {
-            return bare.unwrap_or_default();
+        let place = report.place.as_ref();
+        let compare = |own: Option<&Address>| {
+            let bare = report.ips().iter().map(|ip| is_bare(own, *ip, place));
+            bare.max().unwrap_or_default()
+        };
+        let own = self.own_address(REMEMBERED_MS).await;
+        let mut bare = compare(own.as_ref());
+        let own = own.and_then(|own| own.place);
+        let is_abroad = own
+            .zip(place)
+            .is_some_and(|(own, place)| own.country != place.country);
+        if bare == Bare::No && !is_abroad {
+            // The computer may have come into another network since.
+            bare = compare(self.own_address(0).await.as_ref());
+        }
+        if bare != Bare::Perhaps {
+            return bare;
         }
         let is_same = |before: &CheckReport| {
             let places = before.place.as_ref().zip(report.place.as_ref());
             before.bare == Bare::Vouched
                 && places.is_some_and(|(then, now)| now.shares_network(then))
         };
-        let before = routes.checks(id).await.unwrap_or_default();
+        let before = self.inner.store.routes().checks(card.id).await;
+        let before = before.unwrap_or_default();
         let before = before.iter().find(|check| check.works());
         if is_vouched || before.is_some_and(is_same) {
             Bare::Vouched
@@ -336,28 +348,30 @@ impl ChecksService {
             && (0..not_older_than_ms).contains(&(now - own.asked_at))
             && own.here == here
         {
-            return own.seen.clone();
+            return self.placed(own.ip).await;
         }
         let wanted = self.wanted(CheckDepth::Glance, Uuid::nil());
         let seen = self.inner.network.check(RouteId::DIRECT, wanted);
         let seen = timeout(DIRECT_ANSWERS, seen).await;
-        let ip = seen
-            .ok()
-            .and_then(|(_, seen)| seen.ok())
-            .and_then(|report| report.ip());
-        let seen = match ip {
-            Some(ip) => {
-                let place = self.inner.places.find(ip).await.ok().flatten();
-                Some(Address { ip, place })
-            }
-            None => None,
-        };
+        let seen = seen.ok().and_then(|(_, seen)| seen.ok());
+        let ip = seen.and_then(|report| report.ip());
         *own = Some(Own {
-            seen: seen.clone(),
+            ip,
             asked_at: now,
             here,
         });
-        seen
+        self.placed(ip).await
+    }
+
+    async fn placed(&self, ip: Option<IpAddr>) -> Option<Address> {
+        let ip = ip?;
+        let place = self.inner.places.find(ip).await.ok().flatten();
+        Some(Address { ip, place })
+    }
+
+    /// Whether the way is a program beside the profile that may let it out past its server.
+    async fn is_beside(&self, way: &Way) -> bool {
+        !matches!(way, Way::Direct) && self.is_near(way).await
     }
 
     fn wanted(&self, depth: CheckDepth, listener_id: Uuid) -> RouteCheck {
@@ -429,8 +443,14 @@ impl ChecksService {
         let inner = &self.inner;
         let card = inner.store.routes().get(id).await.ok();
         let program = card.as_ref().and_then(|card| card.way.program());
-        let last = card.and_then(|card| card.last_check);
         inner.tools.ready(program.clone()).await?;
+        if let Some(card) = &card
+            && self.is_beside(&card.way).await
+        {
+            // Asked meanwhile, so that nobody waits for it afterwards.
+            let this = self.clone();
+            tokio::spawn(async move { this.own_address(REMEMBERED_MS).await });
+        }
         let wanted = self.wanted(depth, listener_id);
         let now = wanted.now_ms;
         let (mut way_id, mut checked) = inner.network.check(id, wanted).await;
@@ -440,8 +460,11 @@ impl ChecksService {
             (way_id, checked) = inner.network.check(id, wanted).await;
         }
         let mut report = broken_at(checked, now)?;
+        let last = card.as_ref().and_then(|card| card.last_check.clone());
         self.find_place(&mut report, last).await;
-        report.bare = self.bareness(id, &report, is_vouched).await;
+        if let Some(card) = &card {
+            report.bare = self.bareness(card, &report, is_vouched).await;
+        }
         // The route may have been changed meanwhile, and this tells nothing about the new one.
         if inner.network.is_current(id, way_id) {
             self.remember(id, &report).await;

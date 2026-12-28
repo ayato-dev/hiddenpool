@@ -147,3 +147,21 @@ impl Drop for Folder {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use hp_net::check::Services;
+
+    use super::*;
+
+    /// Whoever sees both would know who is behind a profile.
+    #[test]
+    fn a_browser_asks_whom_a_check_asks() {
+        let asks = |servers: &[hp_net::Target], one: &str| {
+            let mut names = servers.iter().map(|it| format!("{}:{}", it.host, it.port));
+            names.any(|name| name == one)
+        };
+        let Services { own, hidden } = Services::default();
+        assert!(asks(&own.stun, OWN_STUN) && asks(&hidden.stun, STUN));
+    }
+}

@@ -25,6 +25,7 @@ use uuid::Uuid;
 use super::gate::{self, Accepted, Verdict};
 use super::sealed::opening_problem;
 use super::{Parts, Wishes};
+use crate::checks::REMEMBERED_MS;
 use crate::network::{Entrance, Passage};
 use crate::seal::Hears;
 
@@ -183,24 +184,29 @@ impl Parts {
         report: &CheckReport,
         allow_bare: bool,
     ) -> Result<(), LaunchProblem> {
-        let is_sure = report.bare == Bare::Yes;
-        if allow_bare || !is_sure && report.bare != Bare::Perhaps {
-            return Ok(());
-        }
         let place = report.place.clone();
-        if !is_sure && !self.may_be_here(place.as_ref()).await {
-            return Ok(());
-        }
+        let is_sure = match report.bare {
+            _ if allow_bare => return Ok(()),
+            Bare::Yes => true,
+            Bare::Perhaps if self.may_be_here(place.as_ref()).await => false,
+            Bare::Perhaps | Bare::Vouched | Bare::No => return Ok(()),
+        };
         Err(LaunchProblem::Bare { is_sure, place })
     }
 
-    /// Whether this computer may be in the `place`, as far as its settings tell.
-    async fn may_be_here(&self, place: Option<&Place>) -> bool {
+    /// Whether this computer may be in the `place`: as its own address tells when anybody knows it,
+    /// and otherwise as far as its settings do.
+    pub(super) async fn may_be_here(&self, place: Option<&Place>) -> bool {
+        let own = self.checks.own_address(REMEMBERED_MS).await;
+        if let Some((own, place)) = own.and_then(|own| own.place).zip(place) {
+            return own.country == place.country;
+        }
         let here = self.profiles.here().await.ok().flatten();
-        let Some((place, (language, time_zone))) = place.zip(here) else {
-            return true;
-        };
-        hp_fingerprint::may_be_at(place, &language, &time_zone)
+        place
+            .zip(here)
+            .is_none_or(|(place, (language, time_zone))| {
+                hp_fingerprint::may_be_at(place, &language, &time_zone)
+            })
     }
 
     pub(super) async fn program(

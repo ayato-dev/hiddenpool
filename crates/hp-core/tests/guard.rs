@@ -163,10 +163,13 @@ async fn open(core: &TestCore, route: &Value) -> Value {
     id
 }
 
-fn network_process(core: &TestCore) -> Process {
+/// The one that leads out by the route.
+fn network_process(core: &TestCore, route: &Value) -> Process {
     let state = std::fs::read(core.dir.path().join("run/state.json")).unwrap();
     let state: Value = serde_json::from_slice(&state).unwrap();
-    let pid = state["workers"][0]["process"]["pid"].as_u64().unwrap();
+    let mut workers = state["workers"].as_array().unwrap().iter();
+    let worker = workers.find(|worker| worker["route_id"] == *route).unwrap();
+    let pid = worker["process"]["pid"].as_u64().unwrap();
     Process::open(pid.try_into().unwrap()).unwrap()
 }
 
@@ -361,7 +364,7 @@ async fn datagrams_do_not_leave_past_a_server_that_carries_none() {
     goes_on().await;
     assert!(!sends(&core, &id, &radio).await);
     // The next process of the way knows it too.
-    let process = network_process(&core);
+    let process = network_process(&core, &route);
     process.terminate().unwrap();
     process.exited().await.unwrap();
     goes_on().await;
@@ -491,7 +494,28 @@ async fn nobody_goes_on_through_a_program_that_is_switched_off() {
     assert!(page(&core, &id).await.unwrap().contains("198.51.100.2"));
 }
 
-/// The same while nobody may ask for the address of this computer.
+/// Nobody knows the address of this computer, but its clock tells that it is not there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_in_another_country_is_not_taken_for_this_computer() {
+    let core = core_with_browser().await;
+    goes_by_a_proxy_itself(&core).await;
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    outside.exits_at(TOKYO.ip).await;
+    let cut = works_until_it_is_cut(&core, &id).await;
+    assert_eq!(
+        (&cut["why"], &cut["may_be_bare"]),
+        (&json!("moved"), &json!(false))
+    );
+    let same = json!({ "profile_ids": [id], "route_id": route, "only_now": true });
+    ask(&core, "profile_reroute", same).await;
+    let is_open = |session: &Value| session["state"] == "running" && !is_cut(session);
+    until(&core, "it opens again", is_open).await;
+}
+
+/// Nobody knows the address of this computer, and its clock tells that it is there.
 #[tokio::test(flavor = "multi_thread")]
 async fn whoever_goes_on_through_a_program_that_may_be_switched_off_has_to_say_so() {
     let core = core_with_browser().await;
@@ -579,7 +603,8 @@ async fn a_program_that_is_switched_off_is_not_taken_for_its_server_next_door() 
     assert!(page(&core, &id).await.is_some());
 
     outside.exits_at(next_door.ip).await;
-    works_until_it_is_cut(&core, &id).await;
+    let cut = works_until_it_is_cut(&core, &id).await;
+    assert_eq!(cut["may_be_bare"], true, "{cut}");
     assert_eq!(page(&core, &id).await, None);
 }
 
@@ -617,7 +642,7 @@ async fn a_changed_proxy_does_not_take_over_an_open_browser() {
     let route = route(&core, proxy(&home, Kind::Socks5, "", "").await).await;
     let id = open(&core, &route).await;
     assert!(page(&core, &id).await.is_some());
-    let old = network_process(&core);
+    let old = network_process(&core, &route);
 
     let other = proxy(&abroad, Kind::Socks5, "", "").await;
     let way = json!({ "kind": "proxy", "protocol": "socks5", "host": "127.0.0.1",

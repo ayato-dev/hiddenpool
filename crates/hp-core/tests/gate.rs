@@ -517,6 +517,28 @@ async fn a_proxy_that_lets_everything_past_its_server_opens_nothing_unasked() {
     shop.runs("align").await;
 }
 
+/// What was known of its own address a minute ago is no longer true.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_has_come_into_another_network_is_recognized() {
+    let shop = shop().await;
+    shop.outside.exits_at(BERLIN.ip).await;
+    shop.runs("align").await;
+    shop.close().await;
+    shop.core.shows(BERLIN.ip).await;
+    let state = shop.launch("align").await;
+    assert!(is_bare(&state, true), "{state:?}");
+}
+
+/// Its provider has several addresses for it, and its clock tells of another country.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proxy_at_the_provider_of_this_computer_is_asked_about() {
+    let shop = shop().await;
+    shop.core.shows(OSAKA.ip).await;
+    shop.outside.exits_at(TOKYO.ip).await;
+    let state = shop.launch("align").await;
+    assert!(is_bare(&state, false), "{state:?}");
+}
+
 /// The program itself goes by another proxy, so it may not ask for the address of the computer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proxy_in_the_place_of_this_computer_is_asked_about_once() {

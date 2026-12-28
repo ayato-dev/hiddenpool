@@ -321,9 +321,13 @@ impl Guard<'_> {
     /// address stays in its country. From then on it is known.
     async fn lets_in(&self, ip: IpAddr, place: &Place, own_ms: i64) -> Result<(), CutReason> {
         // Only a program beside the profile can let it out past its server.
+        let parts = &self.sessions.inner.parts;
         let bare = if self.is_near && !self.is_straight() && !self.is_tor {
-            let checks = &self.sessions.inner.parts.checks;
-            is_bare(checks.own_address(own_ms).await.as_ref(), ip, Some(place))
+            is_bare(
+                parts.checks.own_address(own_ms).await.as_ref(),
+                ip,
+                Some(place),
+            )
         } else {
             Bare::No
         };
@@ -332,9 +336,11 @@ impl Guard<'_> {
         }
         // The server of a VPN, or of a program such as Happ, may be in the country of the person.
         // When nobody knows their own address, only the network tells them apart.
-        let may_be_bare = bare == Bare::Perhaps;
-        let has_twin = self.is_straight() || may_be_bare;
+        let has_twin = self.is_straight() || bare == Bare::Perhaps;
         if !self.is_tor && !is_same_place(self.seen, place, has_twin) {
+            // Abroad, where this computer is not, it can only be another server.
+            let may_be_bare = bare == Bare::Perhaps
+                && (is_same_place(self.seen, place, false) || parts.may_be_here(Some(place)).await);
             let place = place.clone();
             return Err(CutReason::Moved { place, may_be_bare });
         }

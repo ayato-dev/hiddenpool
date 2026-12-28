@@ -1,5 +1,6 @@
 //! What can be asked of a page in either language.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::page::{Modifier, MouseButton, Point, Travel};
@@ -172,5 +173,16 @@ impl Link {
 
     pub async fn close(&self) -> Result<(), DriveError> {
         either!(self, page => page.close())
+    }
+
+    /// Answers a request for [`crate::EMPTY`]. Whoever has heard of it goes on at once.
+    pub fn answer_from_here(self: &Arc<Self>, request: &Value) {
+        let (link, request) = (Arc::clone(self), request.clone());
+        tokio::spawn(async move {
+            let answered: Result<(), DriveError> = either!(&*link, page => page.fulfill(&request));
+            if let Err(error) = answered {
+                tracing::warn!(%error, "a request stays without an answer");
+            }
+        });
     }
 }

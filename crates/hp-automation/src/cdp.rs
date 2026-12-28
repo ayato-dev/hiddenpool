@@ -313,7 +313,7 @@ impl Page {
         self.ask("Fetch.enable", ours).await.map(|_| ())
     }
 
-    async fn fulfill(&self, request: &Value) -> Result<(), DriveError> {
+    pub async fn fulfill(&self, request: &Value) -> Result<(), DriveError> {
         let answer = json!({
             "requestId": request["requestId"],
             "responseCode": 200,
@@ -569,7 +569,7 @@ pub async fn follow(
                 let Link::Cdp(page) = &**link else { continue };
                 if !hear_of_children(method, session, params, page, link) && own == session {
                     if method == "Fetch.requestPaused" {
-                        answer_from_here(link, params);
+                        link.answer_from_here(params);
                     } else {
                         tab.note(|state| hear(method, params, page, state));
                     }
@@ -658,17 +658,6 @@ fn hear_of_children(
         _ => return false,
     }
     true
-}
-
-fn answer_from_here(link: &Arc<Link>, request: &Value) {
-    let (link, request) = (Arc::clone(link), request.clone());
-    tokio::spawn(async move {
-        if let Link::Cdp(page) = &*link
-            && let Err(error) = page.fulfill(&request).await
-        {
-            tracing::warn!(%error, "a request stays without an answer");
-        }
-    });
 }
 
 fn hear(method: &str, params: &Value, page: &Page, state: &mut State) {

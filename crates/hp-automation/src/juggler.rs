@@ -163,7 +163,7 @@ impl Page {
         asked.await.map(|_| ())
     }
 
-    async fn fulfill(&self, request: &Value) -> Result<(), DriveError> {
+    pub async fn fulfill(&self, request: &Value) -> Result<(), DriveError> {
         let answer = json!({
             "requestId": request["requestId"],
             "status": 200,
@@ -324,7 +324,7 @@ pub async fn follow(wire: Arc<Wire>, mut events: mpsc::UnboundedReceiver<Event>,
                     "Network.requestWillBeSent"
                         if params["url"] == EMPTY && params["isIntercepted"] == true =>
                     {
-                        answer_from_here(link, params);
+                        link.answer_from_here(params);
                     }
                     _ => {
                         page.hear(method, params);
@@ -337,17 +337,6 @@ pub async fn follow(wire: Arc<Wire>, mut events: mpsc::UnboundedReceiver<Event>,
         }
     }
     tabs.close();
-}
-
-fn answer_from_here(link: &Arc<Link>, request: &Value) {
-    let (link, request) = (Arc::clone(link), request.clone());
-    tokio::spawn(async move {
-        if let Link::Juggler(page) = &*link
-            && let Err(error) = page.fulfill(&request).await
-        {
-            tracing::warn!(%error, "a request stays without an answer");
-        }
-    });
 }
 
 impl Page {

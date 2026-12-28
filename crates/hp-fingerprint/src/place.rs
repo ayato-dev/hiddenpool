@@ -2,18 +2,21 @@
 //! (04 §8). Only the languages and the time zone follow the place; the machine stays.
 
 use hp_domain::identity::{Geo, Identity, IdentitySeed};
+use hp_domain::profile::EngineId;
 use hp_domain::route::{Place, Point};
 use hp_domain::session::{Difference, GeoQuestion};
 use icu_locale::{LanguageIdentifier, LocaleExpander};
 
+use crate::languages::speaks;
 use crate::{Draw, languages};
 
 /// Languages besides the main one that are at home in a country: official ones, and those a
-/// large part of the people speaks at home. The first is the one of the browsers where they do not
-/// speak the main one.
-const ALSO_SPOKEN: [(&str, &str); 78] = [
+/// large part of the people speaks at home. Where a browser does not speak the main one, it is set up
+/// in the first of these it does.
+const ALSO_SPOKEN: [(&str, &str); 88] = [
     ("AE", "en"),
     ("AF", "ps"),
+    ("AL", "en"),
     ("AM", "ru"),
     ("AS", "en"),
     ("AZ", "ru"),
@@ -34,6 +37,7 @@ const ALSO_SPOKEN: [(&str, &str); 78] = [
     ("EE", "ru"),
     ("ER", "en ar"),
     ("ES", "ca eu gl"),
+    ("ET", "en"),
     ("FI", "sv"),
     ("FO", "da"),
     ("GE", "ru"),
@@ -45,10 +49,14 @@ const ALSO_SPOKEN: [(&str, &str); 78] = [
     ("IL", "ar ru"),
     ("IN", "en bn gu kn ml mr pa ta te"),
     ("IQ", "ku"),
+    ("IS", "en"),
     ("KE", "en"),
     ("KG", "ru"),
+    ("KH", "en"),
     ("KZ", "ru kk"),
+    ("LA", "en"),
     ("LB", "fr"),
+    ("LK", "en ta"),
     ("LS", "en"),
     ("LT", "ru"),
     ("LU", "de"),
@@ -57,13 +65,16 @@ const ALSO_SPOKEN: [(&str, &str); 78] = [
     ("MD", "ru"),
     ("ME", "sr"),
     ("MG", "fr"),
-    ("MK", "sq"),
+    ("MK", "sq en"),
     ("ML", "fr"),
+    ("MM", "en"),
+    ("MN", "en"),
     ("MT", "en"),
     ("MV", "en"),
     ("MY", "en zh"),
     ("NE", "fr"),
     ("NG", "en"),
+    ("NP", "en"),
     ("NZ", "mi"),
     ("PG", "en"),
     ("PH", "en"),
@@ -88,15 +99,10 @@ const ALSO_SPOKEN: [(&str, &str); 78] = [
     ("UZ", "ru"),
     ("VU", "en fr"),
     ("WS", "en"),
+    ("XK", "en sr"),
     ("ZA", "en af"),
     ("ZW", "en"),
 ];
-
-/// The languages computers and browsers speak. With any other a profile would be the only one of its
-/// kind on a site, and the browser would go on speaking English beside it.
-const OF_COMPUTERS: &str = "af am ar az be bg bn bs ca cs cy da de el en es et eu fa fi fil fr gl gu \
-                            he hi hr hu hy id is it ja ka kk km kn ko ky lo lt lv mk ml mn mr ms my \
-                            nb ne nl pa pl pt ro ru si sk sl sq sr sv sw ta te th tr uk ur uz vi zh";
 
 /// Names of one time zone. Systems and browsers use both the old and the new one.
 const RENAMED: [(&str, &str); 14] = [
@@ -131,27 +137,25 @@ fn also_spoken(country: &str) -> impl Iterator<Item = &'static str> {
     also.into_iter().flat_map(|(_, list)| list.split(' '))
 }
 
-/// What most people of a country speak.
+/// What most people of a country speak. `None`: nobody knows.
 fn likely_language(country: &str) -> Option<String> {
     let mut id: LanguageIdentifier = format!("und-{country}").parse().ok()?;
     LocaleExpander::new_extended().maximize(&mut id);
     (!id.language.is_unknown()).then(|| id.language.to_string())
 }
 
-/// The main language of the browsers in a country with the country: `de-DE`. English when nothing is
+/// The language a browser is set up in there, with the country: `de-DE`. English when nothing is
 /// known.
-#[must_use]
-pub fn main_language(country: &str) -> String {
-    let is_known = |language: &String| OF_COMPUTERS.split(' ').any(|known| known == language);
-    let likely = likely_language(country).filter(is_known);
-    let language = likely.as_deref().or(also_spoken(country).next());
-    format!("{}-{country}", language.unwrap_or("en"))
+fn main_language(country: &str, engine: &EngineId) -> String {
+    let likely = likely_language(country).filter(|likely| speaks(engine, likely));
+    let also = || also_spoken(country).find(|also| speaks(engine, also));
+    let language = likely.as_deref().or_else(also).unwrap_or("en");
+    format!("{language}-{country}")
 }
 
 fn is_spoken(language: &str, country: &str) -> bool {
     let language = language.split('-').next().unwrap_or(language);
-    main_language(country).split('-').next() == Some(language)
-        || likely_language(country).as_deref() == Some(language)
+    likely_language(country).map_or(language == "en", |likely| likely == language)
         || also_spoken(country).any(|spoken| spoken == language)
 }
 
@@ -172,9 +176,9 @@ pub fn around(point: Point, seed: &IdentitySeed) -> Point {
 /// What a site would find odd. `None`: everything agrees, or the place is not known well
 /// enough to tell.
 #[must_use]
-pub fn question(geo: Option<&Geo>, place: &Place) -> Option<GeoQuestion> {
+pub fn question(identity: &Identity, place: &Place) -> Option<GeoQuestion> {
     let wanted = place.time_zone.as_deref()?;
-    let language = main_language(&place.country);
+    let geo = identity.geo.as_ref();
     let own_zone = geo.map(|geo| geo.time_zone.as_str());
     let own_language = geo
         .and_then(|geo| geo.languages.first())
@@ -184,7 +188,10 @@ pub fn question(geo: Option<&Geo>, place: &Place) -> Option<GeoQuestion> {
         .then(|| difference(own_zone, wanted));
     let language = own_language
         .is_none_or(|own| !is_spoken(own, &place.country))
-        .then(|| difference(own_language, &language));
+        .then(|| {
+            let wanted = main_language(&place.country, &identity.engine());
+            difference(own_language, &wanted)
+        });
     (time_zone.is_some() || language.is_some()).then(|| GeoQuestion {
         place: Some(place.clone()),
         time_zone,
@@ -230,15 +237,17 @@ fn difference(own: Option<&str>, wanted: &str) -> Difference {
 /// of the profile stay where they are spoken: [`question`] does not name them then.
 #[must_use]
 pub fn fitted(identity: &Identity, place: &Place, known: Option<&Geo>) -> Option<Geo> {
-    let known = known.map(|geo| &geo.languages);
-    let known = known.filter(|own| {
-        own.first()
-            .is_some_and(|own| is_spoken(own, &place.country))
-    });
+    let fits = |own: &&Vec<String>| {
+        let main = own.first();
+        main.is_some_and(|main| is_spoken(main, &place.country))
+    };
+    let known = known.map(|geo| &geo.languages).filter(fits);
+    let usual = || {
+        let engine = identity.engine();
+        languages(&main_language(&place.country, &engine), &engine)
+    };
     Some(Geo {
-        languages: known
-            .cloned()
-            .unwrap_or_else(|| languages(&main_language(&place.country), &identity.engine())),
+        languages: known.cloned().unwrap_or_else(usual),
         time_zone: place.time_zone.clone()?,
         geolocation: identity.geo.as_ref().map_or_default(|geo| geo.geolocation),
     })
@@ -246,9 +255,30 @@ pub fn fitted(identity: &Identity, place: &Place, known: Option<&Geo>) -> Option
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::Geolocation;
+    use hp_domain::identity::{Computer, DeviceKind, Geolocation, Os, OsFamily};
 
     use super::*;
+
+    fn identity(geo: Option<Geo>) -> Identity {
+        let computer = Computer {
+            os: Os {
+                family: OsFamily::Windows,
+                version: "11".to_owned(),
+            },
+            cores: 8,
+            memory_gb: None,
+            monitor: None,
+            fonts: [].into(),
+            language: None,
+            time_zone: None,
+        };
+        let seed = IdentitySeed::from_bytes([7; 16]);
+        let engine = EngineId::ALIASMODE;
+        Identity {
+            geo,
+            ..crate::generate(&engine, DeviceKind::This, &computer, seed, 0)
+        }
+    }
 
     fn geo(language: &str, time_zone: &str) -> Geo {
         Geo {
@@ -302,44 +332,43 @@ mod tests {
             ("IT", "it"),
             ("RO", "ro"),
         ] {
-            assert_eq!(main_language(country), format!("{language}-{country}"));
+            for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+                let wanted = format!("{language}-{country}");
+                assert_eq!(main_language(country, &engine), wanted);
+            }
         }
-        assert_eq!(main_language("ZZ"), "en-ZZ");
-        for (country, language) in [("GH", "en"), ("SN", "fr"), ("PY", "es"), ("GL", "da")] {
-            assert_eq!(main_language(country), format!("{language}-{country}"));
+        for (country, chrome, fox) in [
+            ("GH", "en", "en"),
+            ("SN", "fr", "fr"),
+            ("PY", "es", "es"),
+            ("GL", "da", "da"),
+            ("AZ", "ru", "az"),
+            ("IS", "en", "is"),
+            ("ET", "am", "en"),
+            ("ZZ", "en", "en"),
+        ] {
+            let of = |engine| main_language(country, &engine);
+            assert_eq!(of(EngineId::ALIASMODE), format!("{chrome}-{country}"));
+            assert_eq!(of(EngineId::CAMOUCAT), format!("{fox}-{country}"));
         }
     }
 
     #[test]
-    fn every_country_has_a_language_browsers_speak() {
+    fn a_browser_speaks_the_language_it_gets_and_nobody_finds_it_odd() {
         let letters = || ('A'..='Z').map(String::from);
-        for country in
-            letters().flat_map(|first| letters().map(move |second| first.clone() + &second))
-        {
-            let main = main_language(&country);
-            let language = main.split('-').next().unwrap();
-            assert!(
-                OF_COMPUTERS.split(' ').any(|known| known == language),
-                "{main}"
-            );
-            let likely = likely_language(&country);
-            let has_other = likely.is_some_and(|likely| likely != language);
-            assert!(
-                !has_other || also_spoken(&country).next() == Some(language),
-                "{main}"
-            );
+        let countries =
+            letters().flat_map(|first| letters().map(move |other| first.clone() + &other));
+        let mut odd = Vec::new();
+        for country in countries {
+            for engine in [EngineId::ALIASMODE, EngineId::CAMOUCAT] {
+                let main = main_language(&country, &engine);
+                let (language, _) = main.split_once('-').unwrap();
+                if !speaks(&engine, language) || !is_spoken(language, &country) {
+                    odd.push(main);
+                }
+            }
         }
-        for (country, _) in ALSO_SPOKEN {
-            let odd = also_spoken(country)
-                .filter(|also| !OF_COMPUTERS.split(' ').any(|known| known == *also));
-            // They are only accepted, and never given.
-            let odd: Vec<_> = odd.collect();
-            assert!(
-                odd.iter()
-                    .all(|odd| ["ga", "gn", "ku", "mi", "ps"].contains(odd)),
-                "{country} {odd:?}"
-            );
-        }
+        assert_eq!(odd, Vec::<String>::new());
     }
 
     #[test]
@@ -359,13 +388,13 @@ mod tests {
                 place("US", "America/New_York"),
             ),
         ] {
-            assert_eq!(question(Some(&own), &place), None, "{place:?}");
+            assert_eq!(question(&identity(Some(own)), &place), None, "{place:?}");
         }
         let nowhere = Place {
             time_zone: None,
             ..place("DE", "")
         };
-        assert_eq!(question(None, &nowhere), None);
+        assert_eq!(question(&identity(None), &nowhere), None);
     }
 
     #[test]
@@ -403,18 +432,18 @@ mod tests {
 
     #[test]
     fn a_question_names_only_what_differs() {
-        let own = geo("en-US", "America/New_York");
-        let asked = question(Some(&own), &place("US", "America/Chicago")).unwrap();
+        let own = identity(Some(geo("en-US", "America/New_York")));
+        let asked = question(&own, &place("US", "America/Chicago")).unwrap();
         assert_eq!(asked.language, None);
         assert_eq!(asked.time_zone.unwrap().wanted, "America/Chicago");
-        let asked = question(Some(&own), &place("DE", "Europe/Berlin")).unwrap();
+        let asked = question(&own, &place("DE", "Europe/Berlin")).unwrap();
         let language = asked.language.unwrap();
         assert_eq!(
             (language.own.as_deref(), language.wanted.as_str()),
             (Some("en-US"), "de-DE")
         );
         assert_eq!(
-            question(None, &place("DE", "Europe/Berlin"))
+            question(&identity(None), &place("DE", "Europe/Berlin"))
                 .unwrap()
                 .time_zone
                 .unwrap()

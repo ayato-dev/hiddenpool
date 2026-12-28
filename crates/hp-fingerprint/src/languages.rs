@@ -10,6 +10,7 @@ type Lists = [(&'static str, &'static str)];
 
 /// Out of the resources of Chromium.
 const CHROME: &Lists = &[
+    ("am", "am en-GB en"),
     ("ar", "ar en-US en"),
     ("bg", "* bg"),
     ("ca", "* ca"),
@@ -19,12 +20,15 @@ const CHROME: &Lists = &[
     ("en", "* en"),
     ("es", "* es"),
     ("fa", "fa en-US en"),
+    ("gu", "* gu hi-IN hi en-US en"),
     ("ja", "ja en-US en"),
     ("lt", "lt en-US en ru pl"),
+    ("mr", "* mr hi-IN hi en-US en"),
     ("nb", "* nb no nn en-US en"),
     ("sk", "* sk cs en-US en"),
     ("sl", "* sl en-GB en"),
     ("sw", "sw en-GB en"),
+    ("te", "* te hi-IN hi en-US en"),
     ("th", "* th"),
     ("vi", "* vi fr-FR fr en-US en"),
     ("zh-CN", "* zh"),
@@ -34,6 +38,7 @@ const FIREFOX: &Lists = &[
     ("ar", "ar en-US en"),
     ("be", "be en-US en"),
     ("bg", "bg en-US en"),
+    ("bn", "bn en-US en"),
     ("ca", "ca en-US en"),
     ("cs", "cs sk en-US en"),
     ("da", "da en-US en"),
@@ -56,6 +61,7 @@ const FIREFOX: &Lists = &[
     ("my", "my en-GB en"),
     ("nb", "* nb no-NO no nn-NO nn en-US en"),
     ("nl-NL", "nl en-US en"),
+    ("pa", "pa pa-IN en-US en"),
     ("pl", "pl en-US en"),
     ("ro-RO", "ro-RO ro-GB en"),
     ("sk", "sk cs en-US en"),
@@ -65,6 +71,26 @@ const FIREFOX: &Lists = &[
     ("uz", "uz ru en-US en"),
     ("zh-CN", "* zh zh-TW zh-HK en-US en"),
 ];
+
+/// The languages Chrome has an interface in.
+const OF_CHROME: &str = "af am ar bg bn ca cs da de el en es et fa fi fil fr gu he hi hr hu id it \
+                         ja kn ko lt lv ml mr ms nb nl pl pt ro ru sk sl sr sv sw ta te th tr uk ur \
+                         vi zh";
+/// The same of Firefox.
+const OF_FIREFOX: &str = "af ar az be bg bn bs ca cs cy da de el en es et fa fi fr gl gu he hi hr hu \
+                          hy id is it ja ka kk km kn ko lt lv mk mr ms my nb ne nl pa pl pt ro ru si \
+                          sk sl sq sr sv ta te th tr uk ur uz vi zh";
+
+/// Whether a browser can be set up in the `language`. In any other one it goes on writing dates and
+/// numbers in English, and a page sees both.
+pub fn speaks(engine: &EngineId, language: &str) -> bool {
+    let known = if *engine == EngineId::ALIASMODE {
+        OF_CHROME
+    } else {
+        OF_FIREFOX
+    };
+    known.split(' ').any(|known| known == language)
+}
 
 /// What a browser set up in `main` has in its list. `main` is a tag such as `de-DE`; a script
 /// inside it is dropped, as browsers do, and a language alone is that of its home.

@@ -87,7 +87,7 @@ pub fn judge(
     accepted: Option<&Accepted>,
     wish: OnMismatch,
 ) -> Result<Verdict, LaunchProblem> {
-    let Some(asked) = question(identity.geo.as_ref(), place) else {
+    let Some(asked) = question(identity, place) else {
         return Ok(Verdict::Agrees);
     };
     let fitted = fitted(identity, place, known(card, identity));

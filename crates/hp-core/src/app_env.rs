@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use hp_domain::ProfileId;
 use hp_domain::clock::format_utc_date;
 use hp_domain::command::app::AutostartView;
 use hp_domain::command::settings::GeneralSettingsView;
@@ -15,6 +16,18 @@ use hp_platform::paths::{AppMode, DataRoots, canonical_root, data_dir_arguments}
 
 /// The name of our entry among the programs that start with the system.
 const AUTOSTART_NAME: &str = "HiddenPool";
+
+/// The folder beside the browsers where a Mac has the copies that open profiles run from, each under
+/// the id of its profile.
+pub const OPEN: &str = "open.noindex";
+
+/// Whether something in [`OPEN`] is such a copy. On its way out it has another id behind that of the
+/// profile.
+#[must_use]
+pub fn is_browser_copy(name: &str) -> bool {
+    let id = name.split('.').next().unwrap_or_default();
+    id.parse::<ProfileId>().is_ok()
+}
 
 /// The program is leaving this computer: the system must not look for it any more.
 pub fn forget_autostart() -> Result<(), PlatformError> {
@@ -146,10 +159,13 @@ impl AppEnv {
 
     /// Walks the folders, so it belongs on a blocking thread.
     pub(crate) fn storage_usage(&self) -> Vec<FolderUsage> {
+        let roots = &self.roots;
+        // The copies in it take no room of their own.
+        let open = roots.components.join(OPEN);
         let usage = |(kind, path): (FolderKind, &Path)| FolderUsage {
             kind,
             path: path.display().to_string(),
-            bytes: folder_size(path, &[&self.roots.profiles]),
+            bytes: folder_size(path, &[&roots.profiles, &open]),
         };
         self.folders().into_iter().map(usage).collect()
     }

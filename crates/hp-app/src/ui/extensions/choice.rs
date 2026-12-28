@@ -328,14 +328,14 @@ pub fn give(gift: Gift, window: &mut Window, cx: &mut App) {
         let of_group: Vec<ProfileId> = of_group.map(|card| card.id).collect();
         if !of_group.is_empty() {
             let name = i18n::text_with("extensions.group", "name", group.name.as_str(), cx);
-            let color = profiles::label_color(group.color, cx);
+            let color = profiles::label_color(group.color);
             offer(name, Sign::Color(color), counted(&of_group), of_group);
         }
     }
     let mut single: Vec<&ProfileCard> = able;
     single.sort_by_cached_key(|card| hp_domain::text::natural_key(card.name.as_str()));
     for card in single {
-        let portrait = Sign::Portrait(profiles::picture(card, cx));
+        let portrait = Sign::Portrait(profiles::picture(card));
         offer(card.name.to_string().into(), portrait, None, vec![card.id]);
     }
     let placeholder = i18n::text("extensions.for_whom", cx);

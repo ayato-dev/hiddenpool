@@ -740,7 +740,7 @@ impl Create {
         let seed = self.name.read(cx).value();
         let shown = match self.picture {
             Some(chosen) => {
-                let color = label_color(chosen.color, cx);
+                let color = label_color(chosen.color);
                 Picture::chosen(figure(chosen.shape), color, &seed)
             }
             None => Picture::from_id(&seed),

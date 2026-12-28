@@ -3,6 +3,7 @@
 //! hp-ui drawn` draws the files anew.
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
+mod app_icon;
 mod film;
 mod icons;
 

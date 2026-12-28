@@ -219,6 +219,7 @@ fn holders(data: &Path) -> Vec<Holder> {
         holders.extend(engines.map(|engine| (folder.join(engine), VERSIONS)));
         holders.push((folder, name));
     }
+    holders.push((roots.components.join(hp_core::OPEN), hp_core::OPEN));
     let backups = roots.data.join(BACKUPS);
     holders.extend(CopyKind::ALL.map(|kind| (backups.join(kind.as_str()), COPIES)));
     holders.extend(BESIDE_SETTINGS.map(|name| (roots.data.join(name), name)));
@@ -259,6 +260,7 @@ fn is_ours(holder: &str, place: &Path) -> bool {
     let is_id = |name: &str| name.parse::<ProfileId>().is_ok();
     match holder {
         PROFILES => name == ".purge" || is_id(name.split('.').next().unwrap_or_default()),
+        hp_core::OPEN => hp_core::is_browser_copy(name),
         VERSIONS => hp_core::is_installation(place),
         BACKUPS => name == "restore.json",
         COPIES => hp_store::is_copy(name),
@@ -360,6 +362,8 @@ mod tests {
             format!("profiles/{id}/Default"),
             format!("profiles/{id}.sealed/1.hpa"),
             format!("{engines}/aliasmode/159/install.json"),
+            format!("{}/{id}/Shop.app", hp_core::OPEN),
+            format!("{}/{id}.{id}/Shop.app", hp_core::OPEN),
             "tools/tor/.staging-15-a/tor.exe".to_owned(),
             "logs/crash/20261227T120000Z-7.txt".to_owned(),
             "logs/crash/announced".to_owned(),
@@ -419,7 +423,7 @@ mod tests {
         let mut others = others.map(|name| folder.path().join(name));
         others.sort();
         assert_eq!(left, others);
-        for name in ["profiles", engines, "backups/daily", "run"] {
+        for name in ["profiles", engines, hp_core::OPEN, "backups/daily", "run"] {
             assert!(!folder.path().join(name).exists(), "{name}");
         }
     }

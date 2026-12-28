@@ -12,10 +12,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use crate::sys::system::access::open_to_everybody;
-#[cfg(target_os = "macos")]
-pub use crate::sys::system::fake_window::show_until_asked_twice;
 pub use crate::sys::system::fake_window::show_until_closed;
+#[cfg(target_os = "macos")]
+pub use crate::sys::system::fake_window::{names_of, show_until_asked_twice};
 pub use crate::sys::system::process::own_channel;
+#[cfg(windows)]
+pub use crate::sys::windows::fake_window::{Worn, worn_by};
 
 const POLL: Duration = Duration::from_millis(20);
 
@@ -115,6 +117,10 @@ pub fn spawn(exe: &Path, args: &[&str], env: &[(&str, &str)]) -> io::Result<Spaw
 }
 
 impl Spawned {
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     /// `None` while the process is still running after `timeout`.
     pub fn wait_exit(&mut self, timeout: Duration) -> io::Result<Option<ExitStatus>> {
         let deadline = Instant::now() + timeout;

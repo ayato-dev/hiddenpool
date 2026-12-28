@@ -110,7 +110,7 @@ impl ProfilesScreen {
         for group in lists.groups.iter() {
             let count = profiles.count_in(Some(group.id));
             let mut place = place(group.name.to_string().into(), count);
-            place.color = Some(label_color(group.color, cx));
+            place.color = Some(label_color(group.color));
             tabs.push((Tab::Group(group.id), place));
         }
         if !lists.groups.is_empty() {

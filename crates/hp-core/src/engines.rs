@@ -17,7 +17,7 @@ pub(crate) struct EnginesService {
     store: Store,
     pub packages: Packages,
     /// The folder with everything that has been downloaded.
-    components: PathBuf,
+    pub components: PathBuf,
 }
 
 /// Profiles of an older browser and the version they can go on to.

@@ -15,6 +15,7 @@ pub mod pipe;
 pub mod process;
 pub(crate) mod registry;
 pub mod start;
+pub mod taskbar;
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;

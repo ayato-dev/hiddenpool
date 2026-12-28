@@ -1312,3 +1312,117 @@ async fn aliasmode_closes_with_its_last_window() {
 async fn camoucat_closes_with_its_last_window() {
     closes_with_its_last_window("camoucat").await;
 }
+
+/// The person finds each of two open profiles in the taskbar or in the Dock.
+async fn has_its_own_icon(engine: &str) {
+    needs_windows();
+    let browsers = std::env::var("HIDDENPOOL_BROWSERS").unwrap();
+    let core = core_with_real_browsers(Path::new(&browsers)).await;
+    put_base(core.dir.path(), &[BERLIN]);
+    let page = "<!doctype html><title>Shop</title>
+        <button onclick=\"open('/two', '', 'width=500,height=400')\">More</button>";
+    let site = server(page.to_owned()).await;
+    let outside = Outside::default();
+    outside.exits_at(BERLIN.ip).await;
+    outside.names("site.test", site.address);
+    let (route, _server) = way(&core, &outside, Through::Proxy).await;
+    let pages = json!({ "startup": { "pages": ["http://site.test/one"] } });
+    let profiles = json!({ "name": "Shop", "count": 2, "engine": engine, "route_ids": [route],
+        "launch": pages, "launch_mode": "managed" });
+    let profiles = ask(&core, "profile_create", profiles).await["profiles"].take();
+    let ids = json!([profiles[0]["id"], profiles[1]["id"]]);
+    let launch = json!({ "profile_ids": ids, "wait_s": 60 });
+    let opened = ask(&core, "profile_launch", launch).await;
+    assert_eq!(opened[1]["state"], "running", "{opened}");
+    let since = Instant::now();
+    while site.count("/one") < 2 {
+        assert!(since.elapsed() < PATIENCE, "{:?}", site.asked.lock());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    #[cfg(target_os = "macos")]
+    are_in_the_dock(&core, &ids, Path::new(&browsers)).await;
+    #[cfg(windows)]
+    are_in_the_taskbar(&core, &ids, Path::new(&browsers)).await;
+}
+
+/// Under the names of the profiles, from copies that are gone with them.
+#[cfg(target_os = "macos")]
+async fn are_in_the_dock(core: &TestCore, ids: &Value, browsers: &Path) {
+    let folder = browsers.join(hp_core::OPEN);
+    let running = hp_platform::process::running_from(&folder);
+    let running: Vec<_> = running.map(|one| one.pid).collect();
+    let mut names = hp_platform::test_support::names_of(&running);
+    names.sort();
+    assert_eq!(names, ["Shop 1", "Shop 2"]);
+    ask(core, "profile_stop", json!({ "profile_ids": ids })).await;
+    let since = Instant::now();
+    while std::fs::read_dir(&folder).unwrap().next().is_some() {
+        assert!(since.elapsed() < PATIENCE, "a copy stays");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Each under a button of its own with its picture, and the windows its pages open are there too.
+#[cfg(windows)]
+async fn are_in_the_taskbar(core: &TestCore, ids: &Value, browsers: &Path) {
+    use hp_platform::test_support::{Worn, worn_by};
+
+    let folder = browsers.join(hp_core::ENGINES);
+    let numbers_of = |worn: &[Worn]| -> Vec<_> {
+        let drawn = worn.iter().filter(|worn| worn.icon != 0);
+        drawn.filter_map(|worn| worn.number).collect()
+    };
+    let until = async |is_so: &dyn Fn(&[Worn]) -> bool| {
+        let since = Instant::now();
+        loop {
+            let running = hp_platform::process::running_from(&folder);
+            let worn = worn_by(&running.map(|one| one.pid).collect::<Vec<_>>());
+            if is_so(&worn) {
+                return worn;
+            }
+            assert!(since.elapsed() < PATIENCE, "{worn:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let two = until(&|worn| numbers_of(worn) == [1, 2]).await;
+    let picture = json!({ "picture": { "shape": "star", "color": "plum" } });
+    let edit = json!({ "profile_id": ids[0], "patch": picture });
+    ask(core, "profile_update", edit).await;
+    until(&|worn| numbers_of(worn) == [1, 2] && worn != two).await;
+
+    let agent = Caller::Mcp {
+        agent_id: AgentId::new(),
+        name: "Agent".to_owned(),
+    };
+    let call = async |name: &str, params: Value| match core
+        .dispatch(env_for(agent.clone(), name, params))
+        .await
+    {
+        Ok(Reply::Done(value)) => value,
+        other => panic!("{name}: {other:?}"),
+    };
+    let gives = json!({ "profile_id": ids[1], "is_taken": false });
+    ask(core, "profile_take", gives).await;
+    let seen = call("page_snapshot", json!({ "profile_id": ids[1] })).await;
+    let elements = seen["elements"].as_str().unwrap();
+    let mut lines = elements.lines();
+    let button = lines.find(|line| line.contains("button")).unwrap();
+    let is_name = |word: &&str| word.starts_with('e') && word[1..].parse::<u32>().is_ok();
+    let button = button.split(' ').find(is_name).unwrap();
+    let click = json!({ "profile_id": ids[1], "ref": button });
+    call("page_click", click).await;
+    // Chromium gives this one the icon of its site.
+    until(&|worn| matches!(numbers_of(worn)[..], [1, 1 | 2, 2])).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn aliasmode_has_the_icon_of_its_profile() {
+    has_its_own_icon("aliasmode").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a real browser"]
+async fn camoucat_has_the_icon_of_its_profile() {
+    has_its_own_icon("camoucat").await;
+}

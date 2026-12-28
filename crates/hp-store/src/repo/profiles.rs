@@ -684,6 +684,12 @@ impl ProfilesRepo {
         self.store.read(move |conn| get(conn, &keys, id)).await
     }
 
+    /// Those of the profiles that are here, in one go.
+    pub async fn get_all(&self, ids: Vec<ProfileId>) -> Result<Vec<ProfileCard>, StoreError> {
+        let keys = self.store.keys().clone();
+        self.store.read(move |conn| known(conn, &keys, &ids)).await
+    }
+
     /// How many profiles are pinned to each version. Those in the bin may come back, and what a
     /// locked one is pinned to nobody sees.
     pub async fn pins(&self) -> Result<HashMap<Pin, usize>, StoreError> {

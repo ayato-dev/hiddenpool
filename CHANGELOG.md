@@ -22,6 +22,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - "Check fingerprint" also compares the scale, also the one in request headers, the available height of the screen, the version of the system, the battery and the language the browser itself uses.
 - The fingerprint window warns you not to maximize a profile whose resolution is smaller than your monitor: sites would see that the window is larger than the screen.
 - Profiles can be moved to a newer browser. When an update brings a newer Chrome or Firefox, the "Browsers" page shows "Update to Chrome …" next to the older version; the same is in the menu of the selected profiles, for agents and on the command line (`profile_update_browser`). Open profiles are updated after they close, locked ones are counted and stay, and a profile never goes back to an older browser.
+- Every open profile has its own button on the Windows taskbar and its own icon in the Dock: its picture, the logo of its browser in the corner and the number its name ends with, up to two digits on Windows and three on a Mac. It is the same in Alt+Tab and Cmd+Tab. On a Mac a new picture or name shows at the next opening.
+- On a Mac, profiles with a password and disposable profiles keep the icon of the browser, because macOS stores the icon and the name of every program it has shown. On macOS 13 and 14 all profiles keep it.
 
 ### Changed
 
@@ -90,6 +92,7 @@ Kill switch:
 - Calls of an open profile could go past a local client after it had changed its server. They stop now.
 - A local client that came out at another address of your own provider was taken for its server, and one that let only IPv6 past its server went unnoticed.
 - Where one of the services that tell an IP address is blocked, HiddenPool noticed a change of the address late. It asks the next one after two seconds now.
+- On Windows, the menu of a browser's button on the taskbar could start the browser without the profile and its proxy, with your real address. While HiddenPool runs, it only closes windows, and the button cannot be pinned.
 
 Traces outside the profile:
 
@@ -97,6 +100,7 @@ Traces outside the profile:
 - On Windows, Firefox kept visited sites in the menu of its button on the taskbar. It no longer does, and the old menu is deleted at the first start.
 - On a Mac, the system wrote down the window titles of Firefox profiles.
 - What a crash or a power failure had left of a disposable profile stayed on the disk. It is erased at the next start. Temporary files go with the profile, except those of Chrome on a Mac, and neither its earlier fingerprints nor what agents did there is kept.
+- On a Mac, Chrome made a copy of itself outside the folders of HiddenPool at every start, and it could stay there after a forced end.
 
 Extensions:
 

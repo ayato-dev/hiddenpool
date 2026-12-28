@@ -152,7 +152,7 @@ impl ProfilesScreen {
         } else {
             metrics::PICTURE
         };
-        let portrait = Portrait::new(profiles::picture(card, cx), size).works(works);
+        let portrait = Portrait::new(profiles::picture(card), size).works(works);
         let cut = lists.cuts.get(&id);
         let button = opening::button(session, cut.is_some());
         let tells_proxy = columns.has(Column::Proxy);

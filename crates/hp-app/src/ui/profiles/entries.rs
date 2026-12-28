@@ -60,7 +60,7 @@ fn choices<I: Copy + 'static>(
         entries.extend(
             all(lists(cx))
                 .into_iter()
-                .map(|label| entry(label.name, Some(label.id)).color(label_color(label.color, cx))),
+                .map(|label| entry(label.name, Some(label.id)).color(label_color(label.color))),
         );
         entries
     })
@@ -127,7 +127,7 @@ fn label_field(
 ) -> MenuButton {
     let (name, color) = label.unzip();
     let name = name.unwrap_or_else(|| i18n::text(none, cx));
-    let color = color.map(|color| label_color(color, cx));
+    let color = color.map(label_color);
     MenuButton::new(id, name.clone(), chosen(name, color), entries)
 }
 
@@ -194,7 +194,7 @@ pub fn colors(
                 let choose = Rc::clone(&choose);
                 let name = i18n::text(&format!("color.{}", color.as_str()), cx);
                 MenuEntry::item(name, move |window, cx| choose(color, window, cx))
-                    .color(label_color(color, cx))
+                    .color(label_color(color))
                     .chosen(color == current)
             })
             .collect()

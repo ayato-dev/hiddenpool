@@ -4,6 +4,7 @@
 mod card;
 mod launch;
 mod names;
+mod numbering;
 mod picture;
 
 pub use card::{
@@ -17,4 +18,5 @@ pub use launch::{
 pub use names::{
     AgentName, GroupName, HandOverReason, Note, PresetName, ProfileName, RouteName, StageName, Tag,
 };
+pub use numbering::number_of;
 pub use picture::{Picture, Shape};

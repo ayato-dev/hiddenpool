@@ -40,7 +40,7 @@ pub struct Ready {
     onion: bool,
     pub card: ProfileCard,
     pub identity: Identity,
-    program: Program,
+    pub(super) program: Program,
     extensions: Vec<Installed>,
     pub surroundings: Surroundings,
     pub monitor: Option<Monitor>,
@@ -58,7 +58,7 @@ impl Ready {
 }
 
 pub(super) struct Program {
-    executable: PathBuf,
+    pub executable: PathBuf,
     browser_version: String,
 }
 
@@ -531,7 +531,7 @@ impl Parts {
                 extensions: &extensions,
             };
             let mut spec = launch.prepare()?;
-            if card.seal.is_some() || card.kind == ProfileKind::Disposable {
+            if card.is_private() {
                 keep_inside(&mut spec, &folder)?;
             }
             Ok::<_, std::io::Error>(Prepared {

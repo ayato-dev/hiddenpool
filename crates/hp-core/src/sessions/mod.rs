@@ -6,6 +6,8 @@ mod browser;
 mod check;
 mod cookies;
 mod disposable;
+#[cfg(target_os = "macos")]
+mod dock;
 mod gate;
 mod guard;
 mod held;
@@ -14,9 +16,13 @@ mod newest;
 mod opening;
 mod ready;
 mod sealed;
+#[cfg(windows)]
+mod taskbar;
 mod windows;
 
 use std::collections::{HashMap, HashSet};
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -50,7 +56,7 @@ use crate::extensions::ExtensionsService;
 use crate::network::{Entrance, NetworkService, Watch};
 use crate::pages::{Pages, PagesError, Task, Worker};
 use crate::places::Places;
-use crate::profiles::{ProfileFolders, ProfilesService};
+use crate::profiles::{DrawIcon, ProfileFolders, ProfilesService};
 use crate::run_state::{SessionRecord, StateFile};
 use crate::seal::SealService;
 use crate::settings::SettingsService;
@@ -96,7 +102,7 @@ impl Purpose {
 /// What a person wants from an open profile.
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "six wishes that have nothing to do with each other"
+    reason = "wishes that have nothing to do with each other"
 )]
 #[derive(Debug, Clone, Default)]
 struct Wishes {
@@ -122,6 +128,9 @@ struct Wishes {
     is_of_person: bool,
     /// Who had its pages before it closed to open again.
     hold: Option<Hold>,
+    /// Without an icon of its own in the Dock.
+    #[cfg(target_os = "macos")]
+    as_installed: bool,
 }
 
 impl Wishes {
@@ -159,6 +168,11 @@ struct Entry {
     new_address: Option<NewAddress>,
     /// It closes only to open again like this.
     next: Option<Wishes>,
+    #[cfg(windows)]
+    worn: Option<taskbar::Worn>,
+    /// The folder with the copy its browser runs from.
+    #[cfg(target_os = "macos")]
+    copy: Option<PathBuf>,
 }
 
 impl Entry {
@@ -174,6 +188,10 @@ impl Entry {
             route_id: None,
             new_address: None,
             next: None,
+            #[cfg(windows)]
+            worn: None,
+            #[cfg(target_os = "macos")]
+            copy: None,
         }
     }
 
@@ -216,6 +234,7 @@ pub(crate) struct Parts {
     pub places: Places,
     pub state: Arc<StateFile>,
     pub events: Events,
+    pub draw_icon: DrawIcon,
     /// Browsers work without windows: for tests.
     pub are_unseen: bool,
 }
@@ -232,6 +251,10 @@ struct Inner {
     /// The program ends, and no profile opens any more.
     is_ending: AtomicBool,
     windows: Windows,
+    #[cfg(windows)]
+    buttons: taskbar::Buttons,
+    #[cfg(target_os = "macos")]
+    dock: dock::Dock,
 }
 
 /// A cheap handle; clones share one state.
@@ -244,6 +267,8 @@ impl SessionsService {
     pub fn new(parts: Parts) -> Self {
         Self {
             inner: Arc::new(Inner {
+                #[cfg(target_os = "macos")]
+                dock: dock::Dock::new(&parts.engines.components),
                 parts,
                 slots: OnceCell::new(),
                 entries: Mutex::new(HashMap::new()),
@@ -252,6 +277,8 @@ impl SessionsService {
                 turn: tokio::sync::Mutex::default(),
                 is_ending: AtomicBool::new(false),
                 windows: Windows::default(),
+                #[cfg(windows)]
+                buttons: taskbar::Buttons::default(),
             }),
         }
     }
@@ -626,9 +653,13 @@ impl SessionsService {
             let entry = Entry {
                 record: Some(record),
                 route_id: Some(entrance.route_id),
+                #[cfg(target_os = "macos")]
+                copy: self.inner.dock.found(id),
                 ..Entry::new(state, wishes.clone())
             };
             self.entries().insert(id, entry);
+            #[cfg(windows)]
+            self.put_into_taskbar(id, process.identity());
             let browser = Browser::found(process, self.inner.windows.clone());
             self.see_to_the_end(id, move |this| async move {
                 let network = &this.inner.parts.network;
@@ -776,6 +807,8 @@ impl SessionsService {
         if was_open {
             self.note(id, false).await;
         }
+        #[cfg(target_os = "macos")]
+        self.take_from_dock(id);
         // One that goes on works with the same open data.
         if ended.is_err() || !self.opens_again(id) {
             let mut ended = self.seal_again(id, ended).await;
@@ -906,6 +939,8 @@ impl SessionsService {
         let parts = &self.inner.parts;
         let revision = parts.profiles.bump();
         parts.events.tell(CoreEvent::ProfilesChanged { revision });
+        #[cfg(windows)]
+        self.inner.buttons.look_again();
     }
 
     fn checks(&self) -> MutexGuard<'_, HashMap<ProfileId, Checking>> {

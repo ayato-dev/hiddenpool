@@ -50,7 +50,9 @@ fn owner(window: &Window) -> Option<u32> {
 }
 
 /// Those of the processes that the person sees as programs. The helpers of a browser are not.
-fn programs(pids: &[u32]) -> impl Iterator<Item = objc2::rc::Retained<NSRunningApplication>> {
+pub(super) fn programs(
+    pids: &[u32],
+) -> impl Iterator<Item = objc2::rc::Retained<NSRunningApplication>> {
     ids(pids)
         .into_iter()
         .filter_map(NSRunningApplication::runningApplicationWithProcessIdentifier)

@@ -118,6 +118,22 @@ async fn what_is_created_is_what_is_read() {
 }
 
 #[tokio::test]
+async fn several_profiles_are_read_at_once_and_missing_ones_are_left_out() {
+    let (_dir, store) = new_store().await;
+    let cards = create(&store, request("Shop", 3)).await;
+    let mut wanted = ids(&cards[1..]);
+    let mut read = store
+        .profiles()
+        .get_all([&wanted[..], &[ProfileId::new()]].concat())
+        .await
+        .map(|cards| ids(&cards))
+        .unwrap();
+    wanted.sort();
+    read.sort();
+    assert_eq!(read, wanted);
+}
+
+#[tokio::test]
 async fn a_profile_starts_at_the_first_stage_unless_told_otherwise() {
     let (_dir, store) = new_store().await;
     assert_eq!(create(&store, request("A", 1)).await[0].stage_id, None);

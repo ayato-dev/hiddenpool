@@ -48,6 +48,10 @@ const NOT_OF_PHONE: [&str; 2] = ["EyeDropper", "WebHID"];
 /// Google: sign-ins that are bound already go on without it.
 const BINDS_NEW: &str = "EnableBoundSessionCredentials";
 const BINDS: &str = "DeviceBoundSessions";
+/// At every start Chromium makes a copy of itself for its own updates, which it does not get here. The
+/// copy has the name of the profile, and after a forced end it stays outside of all our folders.
+#[cfg(target_os = "macos")]
+const COPY_OF_ITSELF: &str = "MacAppCodeSignClone";
 
 /// For a browser nobody may see. On Windows its window is beside every screen from the
 /// beginning; the last position wins.
@@ -201,6 +205,8 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     if identity.kind().is_phone() {
         without.extend(NOT_OF_PHONE);
     }
+    #[cfg(target_os = "macos")]
+    without.push(COPY_OF_ITSELF);
     // The browser reads only the last of such arguments.
     add(format!("--disable-features={}", without.join(",")));
     // Even when every site is refused: the person can still allow one in the browser.
@@ -525,7 +531,10 @@ mod tests {
                 "--force-device-scale-factor=1",
                 "--fingerprint-locale=de-DE,de",
                 "--fingerprint-timezone=Europe/Berlin",
+                #[cfg(not(target_os = "macos"))]
                 "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions",
+                #[cfg(target_os = "macos")]
+                "--disable-features=EnableBoundSessionCredentials,DeviceBoundSessions,MacAppCodeSignClone",
                 "--proxy-server=socks5://127.0.0.1:40123",
                 "--proxy-bypass-list=<-loopback>",
                 "--host-resolver-rules=MAP * 192.0.2.1 , EXCLUDE 127.0.0.1",
@@ -555,9 +564,11 @@ mod tests {
             let args = arguments(&launch, None, None);
             let args = args.iter().filter_map(|arg| arg.to_str());
             let mut told = args.filter_map(|arg| arg.strip_prefix("--disable-features="));
-            let first = told.next().unwrap().to_owned();
+            let first = told.next().unwrap();
             assert_eq!(told.next(), None, "the browser reads only one of them");
-            first
+            #[cfg(target_os = "macos")]
+            let first = first.strip_suffix(",MacAppCodeSignClone").unwrap();
+            first.to_owned()
         };
         let network = dir.path().join("browser/Default/Network");
         std::fs::create_dir_all(&network).unwrap();

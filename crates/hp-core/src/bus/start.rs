@@ -172,6 +172,7 @@ impl Core {
             network: network.clone(),
             state,
             events: events.clone(),
+            draw_icon: deps.draw_icon,
             are_unseen: deps.are_browsers_unseen,
         };
         let sessions = SessionsService::new(parts);
@@ -248,6 +249,8 @@ impl Core {
         }
         // Browsers that are still open from the last time come before everything else.
         self.inner.sessions.find_again(still_open);
+        #[cfg(windows)]
+        self.inner.sessions.draw_icons();
         let sessions = self.inner.sessions.clone();
         tokio::spawn(async move {
             // Before anybody else holds a profile: these two leave out one that is held.

@@ -4,6 +4,7 @@
 pub mod access;
 pub mod autostart;
 pub mod browsers;
+pub mod bundle;
 pub mod clock;
 pub mod computer;
 pub mod desktop;

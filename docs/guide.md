@@ -31,6 +31,8 @@ The row of a profile shows its proxy with a country flag. Click it to pick anoth
 
 Every profile has a picture that makes it easier to spot in the list. To change the drawing or the color, open the profile and click the picture.
 
+An open profile has the same picture in the Windows taskbar and in the Dock, with the logo of its browser in the corner. If the name ends with a number of one or two digits, as in "Amazon 12", the number is there too; the Dock has room for three. On a Mac, a new picture or name shows the next time the profile opens, and some profiles keep the browser's icon: those with a password and disposable ones, because macOS stores the icon and the name of every program it has shown, and all profiles on macOS 13 and 14.
+
 ## If a proxy stops working
 
 HiddenPool immediately stops the traffic of every open profile that uses the proxy and goes on trying to reach it. A window on top of everything else says why and asks what to do:

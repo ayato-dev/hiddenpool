@@ -1,11 +1,13 @@
 //! The look of HiddenPool: design tokens, the theme, pictures and components on top of
 //! gpui-kit (07 §16, §19). Knows nothing about profiles, routes or settings.
 
+mod app_icon;
 pub mod components;
 #[cfg(test)]
 mod drawn;
 mod flags;
 mod fonts;
+mod icns;
 mod icons;
 mod logo;
 pub mod metrics;
@@ -15,6 +17,7 @@ mod pixels;
 mod text;
 pub mod theme;
 
+pub use app_icon::AppIcon;
 pub use flags::Flag;
 pub use icons::{Glyph, Icon, Icons, Spinner};
 pub use logo::{Logo, LogoPicture};

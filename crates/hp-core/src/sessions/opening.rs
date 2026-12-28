@@ -38,7 +38,7 @@ const UNTRUSTED: u32 = 0xC000_0428;
 pub(super) const STOPPED: LaunchProblem = LaunchProblem::NotOpened(SealProblem::Stopped);
 
 /// An open browser and the way it goes online by.
-struct Opened {
+pub(super) struct Opened {
     browser: Browser,
     entrance: Entrance,
     seen: Seen,
@@ -64,11 +64,24 @@ impl SessionsService {
                 .unless_closed(self.await_browser(id, &wishes))
                 .await?;
         }
+        let opened = self.bring_up(id).await;
+        #[cfg(target_os = "macos")]
+        let opened = self.or_as_installed(id, opened).await;
         let Opened {
             browser,
             entrance,
             seen,
-        } = loop {
+        } = opened?;
+        let since = self.inner.parts.clock.now_ms();
+        self.set(id, SessionState::Running { since });
+        self.note(id, true).await;
+        let guard = self.guard(id, &entrance, &seen, false);
+        self.follow(id, &browser, &entrance, guard, &wishes).await
+    }
+
+    /// Gets everything ready and starts the browser.
+    pub(super) async fn bring_up(&self, id: ProfileId) -> Result<Opened, LaunchProblem> {
+        loop {
             // Somebody may choose another way for it until its browser starts.
             let wishes = self.wishes(id);
             self.set(id, SessionState::Starting);
@@ -79,14 +92,9 @@ impl SessionsService {
                 continue;
             }
             if let Some(opened) = self.start(id, ready, &wishes).await? {
-                break opened;
+                return Ok(opened);
             }
-        };
-        let since = self.inner.parts.clock.now_ms();
-        self.set(id, SessionState::Running { since });
-        self.note(id, true).await;
-        let guard = self.guard(id, &entrance, &seen, false);
-        self.follow(id, &browser, &entrance, guard, &wishes).await
+        }
     }
 
     /// Whether the profile is to go another way by now than this one.
@@ -158,6 +166,8 @@ impl SessionsService {
             LaunchMode::Managed => Hands::Both,
         };
         let language = language(&ready.identity.machine);
+        #[cfg(target_os = "macos")]
+        let ready = self.put_into_dock(ready, wishes).await;
         let prepared = parts.prepare(ready, parts.folders.path(id), &entrance, hands);
         let Prepared {
             spec,
@@ -176,6 +186,8 @@ impl SessionsService {
         let (browser, refused) = Browser::started(child, self.inner.windows.clone());
         let browser = browser.unseen(parts.are_unseen);
         entrance.hold(browser.identity());
+        #[cfg(windows)]
+        self.put_into_taskbar(id, browser.identity());
         // One with a channel does not outlive this program.
         if channel.is_none() {
             self.remember_browser(id, &browser, &entrance, &seen);
@@ -196,6 +208,10 @@ impl SessionsService {
         let pages = match works.await {
             Ok(pages) => pages,
             Err(problem) => {
+                #[cfg(target_os = "macos")]
+                if problem == LaunchProblem::NoWindow && browser.identity().find().is_some() {
+                    self.waits_in_vain(id);
+                }
                 // Without a window there is nothing a person could lose.
                 browser.end().await;
                 return Err(problem);

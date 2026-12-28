@@ -47,6 +47,12 @@ logos! {
 type Drawn = Mutex<HashMap<(Logo, u32), Arc<Image>>>;
 
 impl Logo {
+    /// The drawing with these `attributes`, of its size or its place. `None`: it is pixels already.
+    pub(crate) fn drawing(self, attributes: &str) -> Option<String> {
+        let drawing = std::str::from_utf8(self.file()).ok()?;
+        Some(drawing.replacen("<svg", &format!("<svg {attributes}"), 1))
+    }
+
     /// The logo for `side` pixels on each side. The drawings say nothing of a size, only of
     /// their proportions, and GPUI draws one as large as its file wants it to be. What is not a
     /// drawing but pixels already is scaled on the screen.
@@ -54,16 +60,11 @@ impl Logo {
         static DRAWN: LazyLock<Drawn> = LazyLock::new(Mutex::default);
         let mut drawn = DRAWN.lock().unwrap_or_else(PoisonError::into_inner);
         let image = drawn.entry((self, side)).or_insert_with(|| {
-            let file = self.file();
-            let image = match std::str::from_utf8(file) {
-                Ok(drawing) => {
-                    let sized = format!(r#"<svg width="{side}" height="{side}""#);
-                    let drawing = drawing.replacen("<svg", &sized, 1);
-                    Image::from_bytes(ImageFormat::Svg, drawing.into_bytes())
-                }
-                Err(_) => Image::from_bytes(ImageFormat::Png, file.to_vec()),
-            };
-            Arc::new(image)
+            let sized = self.drawing(&format!(r#"width="{side}" height="{side}""#));
+            Arc::new(match sized {
+                Some(drawing) => Image::from_bytes(ImageFormat::Svg, drawing.into_bytes()),
+                None => Image::from_bytes(ImageFormat::Png, self.file().to_vec()),
+            })
         });
         Arc::clone(image)
     }

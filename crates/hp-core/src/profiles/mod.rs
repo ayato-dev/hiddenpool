@@ -35,6 +35,11 @@ pub(crate) use folders::ProfileFolders;
 /// Reads the computer the profiles run on; [`hp_platform::os::computer`] outside the tests.
 pub type ReadComputer = fn() -> Computer;
 
+/// Draws the icon of an open profile: for the taskbar of Windows rows of RGBA, `SIDE` of
+/// `hp_platform::taskbar` on each side, for the Dock of a Mac an ICNS file. `None`: the browser keeps
+/// its own.
+pub type DrawIcon = fn(&ProfileCard) -> Option<Vec<u8>>;
+
 /// A cheap handle; clones share one state.
 #[derive(Clone)]
 pub(crate) struct ProfilesService {

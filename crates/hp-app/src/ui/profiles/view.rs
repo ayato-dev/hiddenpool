@@ -72,8 +72,7 @@ fn menu(screen: &Entity<ProfilesScreen>, query: SharedString) -> Entries {
             .iter()
             .map(|stage| {
                 let name = stage.name.to_string();
-                entry(name.clone().into(), filter("stage", &name))
-                    .color(label_color(stage.color, cx))
+                entry(name.clone().into(), filter("stage", &name)).color(label_color(stage.color))
             })
             .collect();
         let tags: Vec<MenuEntry> = lists
@@ -310,7 +309,7 @@ impl Column {
                 .min_w_0()
                 .items_center()
                 .gap(DOT_SPACE)
-                .child(dot(label_color(color, cx)))
+                .child(dot(label_color(color)))
                 .child(div().truncate().child(name));
             (label.into_any_element(), told)
         };

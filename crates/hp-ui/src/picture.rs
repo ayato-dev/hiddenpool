@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use sha2::{Digest as _, Sha256};
 
-use crate::pixels::{self, Letters};
+use crate::pixels::{self, Letters, Run};
 use crate::theme::blend;
 use crate::tokens;
 
@@ -383,9 +383,14 @@ impl Picture {
         Self { drawing, color }
     }
 
-    #[cfg(test)]
     pub(crate) fn color(&self) -> Hsla {
         self.color
+    }
+
+    pub(crate) fn runs(&self, awake: bool) -> Vec<Run> {
+        pixels::runs(SIDE, |column, row| {
+            Some(self.part(column, row, awake)?.color(self.color))
+        })
     }
 
     pub(crate) fn part(&self, column: u8, row: u8, awake: bool) -> Option<Part> {
@@ -484,11 +489,7 @@ impl RenderOnce for Portrait {
                 canvas(
                     |_, _, _| (),
                     move |bounds, (), window, _| {
-                        let runs = pixels::runs(SIDE, |column, row| {
-                            let part = picture.part(column, row, awake || works)?;
-                            Some(part.color(body))
-                        });
-                        pixels::paint(bounds, SIDE, runs, window);
+                        pixels::paint(bounds, SIDE, picture.runs(awake || works), window);
                     },
                 )
                 .flex_none()

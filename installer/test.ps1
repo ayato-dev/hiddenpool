@@ -84,6 +84,27 @@ try {
     Invoke-Program @('cli', 'app_quit') *> $null
     Start-Sleep -Seconds 3
 
+    # It runs with data in another place, and the installer knows nothing of them.
+    Start-Process (Join-Path $place 'hiddenpool.exe') -ArgumentList '--background', '--data-dir', "`"$elsewhere`""
+    $env:HIDDENPOOL_DATA_DIR = $elsewhere
+    Wait-Program
+    $env:HIDDENPOOL_DATA_DIR = $data
+    $update = Start-Process $Setup -ArgumentList '/S', '/R' -PassThru
+    Start-Sleep -Seconds 3
+    Assert (-not $update.HasExited) 'the installer waits for a program with other data too'
+    # The one that has asked for the update is not left without a program.
+    $update.WaitForExit()
+    Assert ($update.ExitCode -eq 2) 'it does not wait for ever'
+    Wait-Program
+    Assert $true 'the program that has made room for it runs again'
+    foreach ($folder in $data, $elsewhere) {
+        $env:HIDDENPOOL_DATA_DIR = $folder
+        Invoke-Program @('cli', 'app_quit') *> $null
+    }
+    $env:HIDDENPOOL_DATA_DIR = $data
+    Start-Sleep -Seconds 3
+    Remove-Item -Recurse -Force $elsewhere
+
     # A program with its data in another place comes back to them.
     # -Wait would wait for the program as well.
     (Start-Process $Setup -ArgumentList '/S', '/R', '/DATA', "`"$elsewhere`"" -PassThru).WaitForExit()

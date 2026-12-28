@@ -169,10 +169,8 @@ fn start_and_serve(args: &Args, locale: &mut Locale) -> Result<Option<AfterQuit>
     };
     crash::prune(&roots.crash_reports(), crash::KEPT_REPORTS);
     after::tidy(&exe);
-    if let Some(folder) = roots.mode.chosen_folder(&roots.data)
-        && let Err(error) = hp_platform::installed::remember_data(&exe_dir, folder)
-    {
-        tracing::warn!(%error, "the uninstaller will not know where these data are");
+    if let Err(error) = hp_platform::installed::remember_data(&exe_dir, &roots.data) {
+        tracing::warn!(%error, "the installer will not know where these data are");
     }
 
     // Step 6.

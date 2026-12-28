@@ -619,7 +619,7 @@ impl Core {
     }
 
     /// Runs `work`, which touches the disk or the registry, on a blocking thread.
-    async fn with_env<T: Send + 'static>(
+    pub(super) async fn with_env<T: Send + 'static>(
         &self,
         work: impl FnOnce(&AppEnv) -> T + Send + 'static,
     ) -> Result<T, CommandError> {

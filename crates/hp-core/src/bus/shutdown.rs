@@ -18,6 +18,7 @@ use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::Core;
+use crate::app_env::AppEnv;
 use crate::error::{CoreError, command_error};
 use crate::updates::AfterQuit;
 
@@ -138,6 +139,13 @@ impl Core {
         }
         if self.inner.registry.is_busy().await {
             return Some(NeededBy::Work);
+        }
+        if self
+            .with_env(AppEnv::is_another_open)
+            .await
+            .unwrap_or(false)
+        {
+            return Some(NeededBy::Another);
         }
         let are_at_work = self.inner.agents.are_at_work();
         are_at_work.then_some(NeededBy::Agents)

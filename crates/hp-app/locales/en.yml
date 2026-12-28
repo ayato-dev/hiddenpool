@@ -1825,6 +1825,7 @@ updates:
     browsers: "Version %{version} will be installed when all browsers are closed"
     work: "Version %{version} will be installed when the current operation is finished"
     agents: "Version %{version} will be installed when the agents have finished their work"
+    another: "Version %{version} will be installed when the other HiddenPool is closed"
   restarting: "Installing version %{version}, HiddenPool will restart"
   notes: "What’s new"
   skip: "Skip"

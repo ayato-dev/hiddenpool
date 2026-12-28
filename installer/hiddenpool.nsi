@@ -125,8 +125,7 @@ Function ${un}WaitUntilFree
       ; The program that is being replaced has just been asked to end.
       IntOp $1 $1 + 1
       ${If} $1 > 60
-        SetErrorLevel 2
-        Quit
+        Abort
       ${EndIf}
       Sleep 1000
     ${Else}

@@ -10,6 +10,8 @@ use hp_domain::command::app::AutostartView;
 use hp_domain::command::settings::GeneralSettingsView;
 use hp_domain::command::system::{FolderKind, FolderUsage};
 use hp_platform::PlatformError;
+use hp_platform::installed::data_folders;
+use hp_platform::instance::is_in_use;
 use hp_platform::paths::{AppMode, DataRoots};
 
 /// The name of our entry among the programs that start with the system.
@@ -59,6 +61,14 @@ impl AppEnv {
             command.extend(["--data-dir".to_owned(), folder.display().to_string()]);
         }
         Some(command)
+    }
+
+    /// Whether the program runs from the same folder with other data as well.
+    pub(crate) fn is_another_open(&self) -> bool {
+        let known = self.exe.parent().map(data_folders);
+        let known = known.and_then(Result::ok).unwrap_or_default();
+        let mut others = known.iter().filter(|data| **data != self.roots.data);
+        others.any(|data| is_in_use(data))
     }
 
     pub(crate) fn autostart(&self) -> Result<AutostartView, PlatformError> {

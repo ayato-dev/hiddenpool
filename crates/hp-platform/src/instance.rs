@@ -30,6 +30,12 @@ impl InstanceLock {
     }
 }
 
+/// Whether a program works with the data in this folder now.
+#[must_use]
+pub fn is_in_use(data_root: &Path) -> bool {
+    data_root.is_dir() && matches!(InstanceLock::try_acquire(data_root), Ok(None))
+}
+
 /// First 16 hex characters of SHA-256 over `<user>|<data root, lower case>`.
 #[must_use]
 pub fn instance_id(user: &str, data_root: &Path) -> String {

@@ -113,8 +113,11 @@ fn machine(coded: Option<&str>) -> Value {
     machine.unwrap_or_default()
 }
 
-/// What a page would see of a browser with this machine.
-fn seen(machine: &Value, lies: bool) -> Value {
+/// What a page would see of a browser with this machine and this data.
+fn seen(machine: &Value, data: &Path, lies: bool) -> Value {
+    let settings = std::fs::read(data.join("Default").join("Preferences")).unwrap_or_default();
+    let settings: Value = serde_json::from_slice(&settings).unwrap_or_default();
+    let may_ask = settings["profile"]["default_content_setting_values"]["geolocation"] == 3;
     let locale = &machine["locale"];
     let languages = locale["accept_languages"].as_str().unwrap_or("en");
     let languages: Vec<_> = languages.split(',').collect();
@@ -131,7 +134,7 @@ fn seen(machine: &Value, lies: bool) -> Value {
     json!({
         "page": page, "frame": page, "worker": page,
         "screen": [machine["screen"]["width"], machine["screen"]["height"]],
-        "driven": false, "calls": [], "location": "denied",
+        "driven": false, "calls": [], "location": if may_ask { "prompt" } else { "denied" },
     })
 }
 
@@ -170,7 +173,7 @@ fn main() {
         return;
     }
     if args.iter().any(|arg| arg == "--remote-debugging-pipe") && !is("Deaf") {
-        let seen = seen(&machine, is("Lies"));
+        let seen = seen(&machine, &data, is("Lies"));
         let data = data.clone();
         let speak = move || {
             let code = pages::listen(&seen, &data).map_or(3, |()| 0);

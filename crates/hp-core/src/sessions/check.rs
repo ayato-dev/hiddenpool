@@ -1,7 +1,6 @@
 //! A fingerprint checks itself (04 §11): a browser of its own with an empty folder, on the same
 //! way, tells what a page sees. The data of the profile and its open browser are not touched.
 
-use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +11,7 @@ use hp_domain::command::Ack;
 use hp_domain::command::fingerprints::Checking;
 use hp_domain::identity::{Identity, SelfCheck};
 use hp_domain::session::LaunchProblem;
+use hp_fingerprint::Stand;
 use hp_platform::files::{patiently, remove_folder};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -68,14 +68,10 @@ impl SessionsService {
         };
         let (own, _) = parts.store.identities().get(id).await.map_err(internal)?;
         let (stranger, seen) = self.in_a_strange_browser(id, look).await?;
-        let Stranger {
-            identity,
-            version,
-            exit,
-        } = stranger;
+        let Stranger { identity, stand } = stranger;
         let check = SelfCheck {
             checked_at: parts.clock.now_ms(),
-            findings: hp_fingerprint::compare(&identity, &version, exit, &seen),
+            findings: hp_fingerprint::compare(&identity, &stand, &seen),
         };
         let noted = parts.store.identities().note_check(id, own, check).await;
         noted.map_err(internal)
@@ -99,8 +95,11 @@ impl SessionsService {
         let ready = parts.make_ready(id, &wishes, Arc::new(|_, _| true)).await?;
         let stranger = Stranger {
             identity: ready.identity.clone(),
-            version: ready.browser_version().to_owned(),
-            exit: ready.surroundings.exit,
+            stand: Stand {
+                browser: ready.browser_version().to_owned(),
+                exit: ready.surroundings.exit,
+                has_place: ready.surroundings.point().is_some(),
+            },
         };
         let entrance = parts.entrance(&ready).await?;
         let folder = Folder(parts.folders.temporary());
@@ -113,8 +112,7 @@ impl SessionsService {
 /// The browser of a check.
 pub struct Stranger {
     pub identity: Identity,
-    pub version: String,
-    pub exit: Option<IpAddr>,
+    pub stand: Stand,
 }
 
 async fn look(driver: Driver) -> Result<Value, DriveError> {

@@ -117,9 +117,10 @@ pub struct ScreenSize {
 #[serde(rename_all = "lowercase")]
 pub enum Geolocation {
     /// Sites are refused without a question.
-    #[default]
     Blocked,
-    /// The browser asks the person, and tells the place the profile goes online from.
+    /// The browser asks the person, and tells the place the profile goes online from. So does every
+    /// browser that nobody has set up otherwise.
+    #[default]
     Exit,
     /// The browser asks the person, and tells this very place.
     At(Point),

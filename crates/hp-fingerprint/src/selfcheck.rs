@@ -19,15 +19,20 @@ pub fn probe(stun: &str) -> String {
     PROBE.replace("STUN", stun)
 }
 
-/// Compares what a page has found out with the identity. `browser` is the version of the
-/// browser, `exit` the address sites see.
+/// What an identity is checked in.
+#[derive(Debug, Clone, Default)]
+pub struct Stand {
+    /// The version of the browser.
+    pub browser: String,
+    /// The address sites see.
+    pub exit: Option<IpAddr>,
+    /// Whether anybody knows where that is.
+    pub has_place: bool,
+}
+
+/// Compares what a page has found out with the identity.
 #[must_use]
-pub fn compare(
-    identity: &Identity,
-    browser: &str,
-    exit: Option<IpAddr>,
-    seen: &Value,
-) -> Vec<Finding> {
+pub fn compare(identity: &Identity, stand: &Stand, seen: &Value) -> Vec<Finding> {
     let page = &seen["page"];
     let (cores, memory) = match identity.machine {
         Machine::Camoucat { cores, .. } => (Some(cores), None),
@@ -41,7 +46,7 @@ pub fn compare(
     let agent = page["agent"].as_str().unwrap_or_default();
     let own = identity.user_agent.as_deref();
     let own = own.filter(|own| !names_another(own, identity));
-    let wanted = user_agent(own, &identity.os, &identity.engine(), browser);
+    let wanted = user_agent(own, &identity.os, &identity.engine(), &stand.browser);
     note(Aspect::Browser, told(agent == wanted, &wanted, agent));
     let platform = page["platform"].as_str().unwrap_or_default();
     let wanted = identity.os.family.platform();
@@ -111,6 +116,8 @@ pub fn compare(
         note(Aspect::TimeZone, told(is_so, &geo.time_zone, shown));
         let wanted = match identity.geolocation(OsFamily::HERE) {
             Geolocation::Blocked => "denied",
+            // There is nothing to tell, and the browser would tell the real one.
+            Geolocation::Exit if !stand.has_place => "denied",
             Geolocation::Exit | Geolocation::At(_) => "prompt",
         };
         let shown = seen["location"].as_str();
@@ -124,7 +131,10 @@ pub fn compare(
     for (aspect, key) in [(Aspect::Frame, "frame"), (Aspect::Worker, "worker")] {
         note(aspect, same(page, &seen[key]));
     }
-    note(Aspect::Calls, calls(identity.webrtc, exit, &seen["calls"]));
+    note(
+        Aspect::Calls,
+        calls(identity.webrtc, stand.exit, &seen["calls"]),
+    );
     let driven = seen["driven"].as_bool().unwrap_or(true);
     note(Aspect::Driven, told(!driven, "false", &driven.to_string()));
     findings
@@ -225,14 +235,21 @@ mod tests {
             "platform": "Win32", "cores": cores, "memory": null, "languages": geo.languages,
             "zone": "Europe/Kyiv", "offset": -120 });
         json!({ "page": page, "frame": page, "worker": page, "screen": [1920, 1080],
-            "driven": false, "location": "denied", "calls": [
+            "driven": false, "location": "prompt", "calls": [
                 "candidate:0 1 UDP 2122252543 4e2033db.local 49937 typ host",
                 "candidate:1 1 UDP 1686052863 198.51.100.1 80 typ srflx raddr 0.0.0.0 rport 0" ] })
     }
 
+    fn stand() -> Stand {
+        Stand {
+            browser: "159.0".to_owned(),
+            exit: Some([198, 51, 100, 1].into()),
+            has_place: true,
+        }
+    }
+
     fn wrong(identity: &Identity, seen: &Value) -> Vec<Aspect> {
-        let exit = Some([198, 51, 100, 1].into());
-        let findings = compare(identity, "159.0", exit, seen);
+        let findings = compare(identity, &stand(), seen);
         let wrong = findings.into_iter();
         wrong
             .filter(|found| found.outcome != Outcome::Fine)
@@ -264,6 +281,21 @@ mod tests {
         );
         assert_eq!(break_("/driven", json!(true)), [Aspect::Driven]);
         assert_eq!(break_("/location", json!("granted")), [Aspect::Location]);
+        // Nobody knows where the exit is, so sites have to be refused.
+        let nowhere = Stand {
+            has_place: false,
+            ..stand()
+        };
+        let location = |seen: &Value| {
+            let mut found = compare(&identity, &nowhere, seen).into_iter();
+            found
+                .find(|found| found.aspect == Aspect::Location)
+                .unwrap()
+        };
+        let mut refused = seen(&identity);
+        assert_ne!(location(&refused).outcome, Outcome::Fine);
+        refused["location"] = json!("denied");
+        assert_eq!(location(&refused).outcome, Outcome::Fine);
         let home = json!(["candidate:1 1 UDP 1 192.168.1.5 80 typ host"]);
         assert_eq!(break_("/calls", home), [Aspect::Calls]);
         let behind =
@@ -324,7 +356,7 @@ mod tests {
         own.gpu.renderer = "Apple GPU".to_owned();
         identity.machine = Machine::ALIASMODE;
         let gpu = |seen: &Value| {
-            let found = compare(&identity, "159.0", None, seen).into_iter();
+            let found = compare(&identity, &stand(), seen).into_iter();
             let mut found = found.filter(|found| found.aspect == Aspect::Gpu);
             found.next().unwrap().outcome
         };

@@ -10,7 +10,7 @@ use std::time::Duration;
 use hp_domain::extension::Family;
 use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind, Startup};
-use hp_domain::route::{DatagramCheck, Exit, Place, Way};
+use hp_domain::route::{DatagramCheck, Exit, Place, Point, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
@@ -74,6 +74,11 @@ impl Surroundings {
     /// The address calls are told. What is told stays what it was at the start.
     pub fn told_to_calls(&self) -> Option<IpAddr> {
         self.exit.filter(|_| self.stays == Stays::Long)
+    }
+
+    /// Where the exit is.
+    pub fn point(&self) -> Option<Point> {
+        self.place.as_ref()?.point
     }
 }
 
@@ -428,8 +433,7 @@ impl Parts {
         if ready.card.kind == ProfileKind::Disposable && !ready.goes_on {
             self.begin_anew(id, &folder).await?;
         }
-        let place = ready.surroundings.place.as_ref();
-        let point = place.and_then(|place| place.point);
+        let point = ready.surroundings.point();
         let network = Network {
             port: entrance.record.port,
             datagrams: entrance.record.datagrams,

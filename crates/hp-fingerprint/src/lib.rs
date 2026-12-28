@@ -35,7 +35,7 @@ pub use languages::languages;
 pub use offer::choices;
 pub use place::{agreed, around, fitted, is_same_zone, main_language, question};
 pub use read::{read, taken_over};
-pub use selfcheck::{compare, probe};
+pub use selfcheck::{Stand, compare, probe};
 
 /// Changes when the same seed begins to give another identity.
 pub const DATA_VERSION: &str = "base-4";

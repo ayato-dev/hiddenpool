@@ -1,7 +1,6 @@
 //! What the core has to know about the running program, and what follows from it: starting
 //! with the system, the text for bug reports and the space the data takes.
 
-use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -120,28 +119,24 @@ impl AppEnv {
         })
     }
 
-    /// The folders with the data, each once. Those that do not exist yet are left out.
+    /// The folders with the data. Those that do not exist yet are left out.
     #[must_use]
     pub fn folders(&self) -> Vec<(FolderKind, &Path)> {
         let roots = &self.roots;
-        let mut told = HashSet::new();
-        [
+        let folders = [
             (FolderKind::Data, &*roots.data),
             (FolderKind::Profiles, &*roots.profiles),
-            (FolderKind::Components, &*roots.components),
-        ]
-        .into_iter()
-        .filter(|(_, path)| told.insert(*path) && path.is_dir())
-        .collect()
+        ];
+        let folders = folders.into_iter().filter(|(_, path)| path.is_dir());
+        folders.collect()
     }
 
     /// Walks the folders, so it belongs on a blocking thread.
     pub(crate) fn storage_usage(&self) -> Vec<FolderUsage> {
-        let roots = &self.roots;
         let usage = |(kind, path): (FolderKind, &Path)| FolderUsage {
             kind,
             path: path.display().to_string(),
-            bytes: folder_size(path, &[&roots.data, &roots.profiles, &roots.components]),
+            bytes: folder_size(path, &[&self.roots.profiles]),
         };
         self.folders().into_iter().map(usage).collect()
     }

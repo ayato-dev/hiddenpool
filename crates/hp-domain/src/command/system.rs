@@ -99,7 +99,6 @@ pub enum FolderKind {
     /// Settings, the database and the logs.
     Data,
     Profiles,
-    Components,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

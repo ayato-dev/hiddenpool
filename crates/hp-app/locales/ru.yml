@@ -183,7 +183,6 @@ settings:
   folder:
     data: "Настройки и база данных"
     profiles: "Профили"
-    components: "Браузеры и компоненты"
     open: "Открыть"
     counting: "Подсчёт размера…"
   copies:

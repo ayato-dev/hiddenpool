@@ -183,7 +183,6 @@ settings:
   folder:
     data: "Settings and database"
     profiles: "Profiles"
-    components: "Browsers and components"
     open: "Open"
     counting: "Calculating size…"
   copies:

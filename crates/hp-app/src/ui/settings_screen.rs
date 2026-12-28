@@ -474,7 +474,6 @@ impl SettingsScreen {
             let title = match kind {
                 FolderKind::Data => "settings.folder.data",
                 FolderKind::Profiles => "settings.folder.profiles",
-                FolderKind::Components => "settings.folder.components",
             };
             let mut sizes = self.sizes.iter().flatten();
             let size = sizes.find(|folder| folder.kind == *kind);

@@ -11,6 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $place = Join-Path $env:LOCALAPPDATA "Programs\$Product"
+$new = Join-Path $place 'hiddenpool.new'
 $another = "$place in another place"
 $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product"
 $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$Product.lnk"
@@ -49,6 +50,15 @@ function Wait-Program {
     Invoke-Program @('cli', 'system_status') 2>&1 | Out-Host
     Get-ChildItem -Recurse -File (Join-Path $env:HIDDENPOOL_DATA_DIR 'logs') | Get-Content -Tail 60 | Out-Host
     throw 'the program does not start'
+}
+# Begins an installation and comes back as soon as the new file is beside its place.
+function Start-Unpacking([string] $file) {
+    $begun = Start-Process $Setup -ArgumentList '/S' -PassThru
+    while (-not (Test-Path (Join-Path $new $file))) {
+        if ($begun.HasExited) { throw 'it is over already' }
+        Start-Sleep -Milliseconds 5
+    }
+    $begun
 }
 
 try {
@@ -100,20 +110,25 @@ try {
     Start-Sleep -Seconds 3
 
     # An update that is cut off, as when the computer is switched off.
-    $new = Join-Path $place 'hiddenpool.new'
-    $cut = Start-Process $Setup -ArgumentList '/S' -PassThru
-    while (-not (Test-Path (Join-Path $new 'hiddenpool.exe'))) {
-        if ($cut.HasExited) { throw 'nothing was cut off' }
-        Start-Sleep -Milliseconds 5
-    }
-    $cut.Kill()
-    $cut.WaitForExit()
+    $update = Start-Unpacking 'hiddenpool.exe'
+    $update.Kill()
+    $update.WaitForExit()
     Start-Process (Join-Path $place 'hiddenpool.exe') -ArgumentList '--background'
     Wait-Program
     Assert $true 'the old version is whole and runs'
     Assert (-not (Test-Path $new)) 'what has come of the new one is swept'
     Invoke-Program @('cli', 'app_quit') *> $null
     Start-Sleep -Seconds 3
+
+    # Somebody opens the program while a newer one is on its way.
+    $update = Start-Unpacking 'hiddenpool.exe'
+    Start-Process (Join-Path $place 'hiddenpool.exe') -ArgumentList '--background'
+    Wait-Program
+    Start-Sleep -Seconds 3
+    Assert (-not $update.HasExited) 'the installer waits for this one too'
+    Invoke-Program @('cli', 'app_quit') *> $null
+    $update.WaitForExit()
+    Assert ($update.ExitCode -eq 0) 'it is installed after that'
 
     # Into another folder and back again.
     Assert ((Invoke-Setup $Setup @('/S', '/FOLDER', "`"$another`"")) -eq 0) 'it is installed into another folder'

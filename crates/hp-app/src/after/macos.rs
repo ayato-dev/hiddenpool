@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use hp_platform::desktop::bundle_of;
 use hp_platform::files::{flush, remove_folder};
 
+use super::alone;
+
 /// `from` is what the new `HiddenPool.app` has in it. Either all of it comes or nothing
 /// changes: the new one is made beside the old one, and once it is on the disk, the names are given
-/// over.
-pub fn replace(from: &Path, exe: &Path) -> io::Result<()> {
+/// over. `data`: the program works with them.
+pub fn replace(from: &Path, exe: &Path, data: &Path) -> io::Result<()> {
     let own = bundle_of(exe).ok_or_else(|| io::Error::other("the program is not in a bundle"))?;
     let [new, old] = [beside(&own, "new"), beside(&own, "old")];
     let program = exe.strip_prefix(&own).map_err(io::Error::other)?;
@@ -23,8 +25,9 @@ pub fn replace(from: &Path, exe: &Path) -> io::Result<()> {
     let mut files = Vec::new();
     let put = copy(from, &new, &mut files)
         .and_then(|()| flush(&files))
-        .and_then(|()| fs::rename(&own, &old))
         .and_then(|()| {
+            let _alone = alone(data)?;
+            fs::rename(&own, &old)?;
             fs::rename(&new, &own).inspect_err(|_| {
                 if let Err(error) = fs::rename(&old, &own) {
                     tracing::error!(%error, "the program does not come back to its place");
@@ -84,6 +87,11 @@ mod tests {
         program
     }
 
+    /// Nobody else has opened the program.
+    fn put(from: &Path, exe: &Path) -> io::Result<()> {
+        replace(from, exe, tempfile::tempdir().unwrap().path())
+    }
+
     fn names(folder: &Path) -> Vec<String> {
         let entries = fs::read_dir(folder).unwrap();
         entries
@@ -100,7 +108,7 @@ mod tests {
         fs::write(own.join("Contents").join("not-needed"), "").unwrap();
         // The one before was cut off.
         fs::create_dir(folder.path().join(".HiddenPool.app.new")).unwrap();
-        replace(new.path(), &program).unwrap();
+        put(new.path(), &program).unwrap();
         assert_eq!(fs::read_to_string(&program).unwrap(), "new");
         let mode = program.metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
@@ -113,7 +121,18 @@ mod tests {
         let (new, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         fs::write(new.path().join("NOTICE"), "new").unwrap();
         let program = fill(&folder.path().join("HiddenPool.app"), "old");
-        assert!(replace(new.path(), &program).is_err());
+        assert!(put(new.path(), &program).is_err());
+        assert_eq!(fs::read_to_string(&program).unwrap(), "old");
+        assert_eq!(names(folder.path()), ["HiddenPool.app"]);
+    }
+
+    #[test]
+    fn a_program_that_runs_again_keeps_its_files() {
+        let [new, folder, data] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        fill(new.path(), "new");
+        let program = fill(&folder.path().join("HiddenPool.app"), "old");
+        let _runs = alone(data.path()).unwrap();
+        assert!(replace(new.path(), &program, data.path()).is_err());
         assert_eq!(fs::read_to_string(&program).unwrap(), "old");
         assert_eq!(names(folder.path()), ["HiddenPool.app"]);
     }
@@ -128,7 +147,7 @@ mod tests {
             fs::set_permissions(folder.path(), mode).unwrap();
         };
         allow(0o555);
-        let replaced = replace(new.path(), &program);
+        let replaced = put(new.path(), &program);
         allow(0o755);
         assert!(replaced.is_err());
         assert_eq!(fs::read_to_string(&program).unwrap(), "old");

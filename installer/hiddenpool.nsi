@@ -97,10 +97,10 @@ LangString SomeStay ${LANG_RUSSIAN} "Не удалось удалить част
 Var Present
 ; What it is asked before anything is done to it.
 Var Question
-; Where its files wait until all the new ones are in place.
+; Where its files wait until all the new ones are in place. Empty: nothing has changed yet.
 Var Aside
-; Whether all the new files lie beside their places.
-Var IsReady
+; How many of the new files are in place.
+Var Changed
 Var RemovesData
 Var DataBox
 ; The folders with data that could not be deleted.
@@ -226,13 +226,14 @@ FunctionEnd
     ${EndIf}
     Sleep 250
   ${Loop}
+  IntOp $Changed $Changed + 1
 !macroend
 
-; What lies in its place is new when it does not wait beside it any more.
+; The first of them have changed. The next one is where it was or aside.
 !macro PutBack name
-  ${If} $IsReady = 1
-  ${AndIfNot} ${FileExists} "$INSTDIR\${NEW}\${name}"
+  ${If} $Changed > 0
     Delete "$INSTDIR\${name}"
+    IntOp $Changed $Changed - 1
   ${EndIf}
   Rename "$Aside\${name}" "$Present\${name}"
 !macroend
@@ -257,18 +258,6 @@ Section
   ${IfNot} ${FileExists} "$Present\${EXE}"
     StrCpy $Present $INSTDIR
   ${EndIf}
-  StrCpy $Question "instance-status"
-  Call WaitUntilFree
-
-  ; A new folder each time: a helper may still run from the last one.
-  ClearErrors
-  CreateDirectory "$Present\${OLD}"
-  GetTempFileName $Aside "$Present\${OLD}"
-  Delete $Aside
-  CreateDirectory $Aside
-  ${If} ${Errors}
-    Abort
-  ${EndIf}
 
   ; This takes seconds, and the installation may be cut off meanwhile. So nothing changes until all of
   ; it is there, and then only names do.
@@ -286,7 +275,20 @@ Section
     Abort
   ${EndIf}
   !insertmacro ForEachFile Flush
-  StrCpy $IsReady 1
+
+  ; As late as this: until now anybody could open the program, and it needs the files it has begun with.
+  StrCpy $Question "instance-status"
+  Call WaitUntilFree
+
+  ; A new folder each time: a helper may still run from the last one.
+  ClearErrors
+  CreateDirectory "$Present\${OLD}"
+  GetTempFileName $Aside "$Present\${OLD}"
+  Delete $Aside
+  CreateDirectory $Aside
+  ${If} ${Errors}
+    Abort
+  ${EndIf}
   !insertmacro ForEachFile Change
   SetOutPath "$INSTDIR"
   RMDir "$INSTDIR\${NEW}"
@@ -333,12 +335,14 @@ FunctionEnd
 
 ; Everything is as it was before, and the person gets the program back.
 Function .onInstFailed
-  !insertmacro ForEachFile PutBack
+  ${If} $Aside != ""
+    !insertmacro ForEachFile PutBack
+    ; Only empty folders go.
+    RMDir "$Aside"
+    RMDir "$Present\${OLD}"
+  ${EndIf}
   SetOutPath "$TEMP"
   RMDir /r "$INSTDIR\${NEW}"
-  ; Only empty folders go.
-  RMDir "$Aside"
-  RMDir "$Present\${OLD}"
   RMDir "$INSTDIR"
   StrCpy $INSTDIR $Present
   Call StartAgain

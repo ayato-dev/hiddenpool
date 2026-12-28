@@ -4,9 +4,11 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hp_platform::files::{flush, patiently, remove_folder};
+
+use super::alone;
 
 /// Where the files of a newer version wait for their places. The installer has the same folder.
 pub const NEW: &str = "hiddenpool.new";
@@ -14,26 +16,19 @@ pub const NEW: &str = "hiddenpool.new";
 /// here are the files of the version before. The installer has the same folder.
 const OLD: &str = "hiddenpool.old";
 
-/// Puts the files of `from` beside `exe`, all of them or none.
-pub fn replace(from: &Path, exe: &Path) -> io::Result<()> {
+/// Puts the files of `from` beside `exe`, all of them or none. `data`: the program works with them.
+pub fn replace(from: &Path, exe: &Path, data: &Path) -> io::Result<()> {
     let own = exe.parent();
     let own = own.ok_or_else(|| io::Error::other("the program has no folder"))?;
     let (new, old) = (own.join(NEW), own.join(OLD));
-    for folder in [&new, &old] {
-        remove_folder(folder)?;
-        fs::create_dir(folder)?;
-    }
+    remove_folder(&new)?;
+    remove_folder(&old)?;
     let put = copy(from, &new).and_then(|mut names| {
         // Until the program itself changes, it is the one before.
         names.sort_by_key(|name| Some(&**name) == exe.file_name());
-        let put = names.iter().try_for_each(|name| {
-            let place = own.join(name);
-            if place.exists() {
-                fs::rename(&place, old.join(name))?;
-            }
-            patiently(|| fs::rename(new.join(name), &place))
-        });
-        put.inspect_err(|_| put_back(&names, own))
+        let _alone = alone(data)?;
+        fs::create_dir(&old)?;
+        exchange(&names, own)
     });
     // The program that runs stays until `tidy`.
     for folder in [new, old] {
@@ -44,6 +39,7 @@ pub fn replace(from: &Path, exe: &Path) -> io::Result<()> {
 
 /// Answers with the names of the files, which are on the disk by then.
 fn copy(from: &Path, into: &Path) -> io::Result<Vec<OsString>> {
+    fs::create_dir(into)?;
     let mut names = Vec::new();
     for entry in fs::read_dir(from)? {
         let entry = entry?;
@@ -57,42 +53,51 @@ fn copy(from: &Path, into: &Path) -> io::Result<Vec<OsString>> {
     Ok(names)
 }
 
-fn put_back(names: &[OsString], own: &Path) {
-    for name in names {
-        let [place, new, old] =
-            [own.to_path_buf(), own.join(NEW), own.join(OLD)].map(|folder| folder.join(name));
-        let back = if old.exists() {
-            fs::rename(old, place)
-        } else if new.exists() {
-            Ok(())
-        } else {
-            // The version before has had no such file.
-            fs::remove_file(place)
-        };
-        if let Err(error) = back {
-            tracing::error!(%error, "a file of the program does not come back");
+/// The new files take the places of the old ones. If one of them does not, all go back.
+fn exchange(names: &[OsString], own: &Path) -> io::Result<()> {
+    let mut moved = Vec::new();
+    let mut give = |from: PathBuf, to: PathBuf| -> io::Result<()> {
+        patiently(|| fs::rename(&from, &to))?;
+        moved.push((from, to));
+        Ok(())
+    };
+    let put = names.iter().try_for_each(|name| {
+        let place = own.join(name);
+        if place.exists() {
+            give(place.clone(), own.join(OLD).join(name))?;
+        }
+        give(own.join(NEW).join(name), place)
+    });
+    if put.is_err() {
+        for (from, to) in moved.iter().rev() {
+            if let Err(error) = fs::rename(to, from) {
+                tracing::error!(%error, "a file of the program does not come back");
+            }
         }
     }
+    put
 }
 
 /// What a newer version has left of the one before, here or by the installer, and what one that was
 /// cut off has left of itself. Versions up to 0.2.2 have left files instead of folders. A helper of
 /// an agent may still be running from there; then the next start does it.
 pub fn tidy(exe: &Path) {
-    let folder = exe.parent().map(fs::read_dir);
-    let entries = folder.into_iter().flatten().flatten().flatten();
-    for path in entries.map(|entry| entry.path()) {
-        let is_left = path.extension() == Some(OsStr::new("old")) || path.ends_with(NEW);
-        let is_ours = path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("hiddenpool"));
-        if is_left && is_ours {
+    let Some(own) = exe.parent() else { return };
+    for path in fs::read_dir(own).into_iter().flatten().flatten() {
+        let path = path.path();
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        if path.extension() == Some(OsStr::new("old")) && name.starts_with("hiddenpool") {
             let _ = if path.is_dir() {
                 fs::remove_dir_all(path)
             } else {
                 fs::remove_file(path)
             };
         }
+    }
+    // Whoever is still filling the folder holds it, and then it keeps its name.
+    let old = own.join(OLD);
+    if fs::rename(own.join(NEW), &old).is_ok() {
+        let _ = remove_folder(&old);
     }
 }
 
@@ -103,6 +108,11 @@ mod tests {
     use hp_platform::test_support::spawn;
 
     use super::*;
+
+    /// Nobody else has opened the program.
+    fn put(from: &Path, exe: &Path) -> io::Result<()> {
+        replace(from, exe, tempfile::tempdir().unwrap().path())
+    }
 
     fn read(folder: &Path, name: &str) -> Option<String> {
         fs::read_to_string(folder.join(name)).ok()
@@ -134,7 +144,7 @@ mod tests {
         // The one before was cut off.
         fs::create_dir(own.join(NEW)).unwrap();
         fs::write(own.join(NEW).join("THIRD_PARTY_LICENSES.txt"), "half").unwrap();
-        replace(new.path(), &exe).unwrap();
+        put(new.path(), &exe).unwrap();
         assert_eq!(read(own, "hiddenpool.exe").unwrap(), "new");
         assert_eq!(read(own, "NOTICE").unwrap(), "new");
         // Nothing of the old version is left, and what is not ours is there.
@@ -166,7 +176,7 @@ mod tests {
         fs::copy(Path::new(&system).join("System32/ping.exe"), &exe).unwrap();
         fs::write(new.path().join("hiddenpool.exe"), "new").unwrap();
         let mut runs = spawn(&exe, &["-n", "60", "127.0.0.1"], &[]).unwrap();
-        replace(new.path(), &exe).unwrap();
+        put(new.path(), &exe).unwrap();
         assert!(runs.is_running());
         assert_eq!(read(own, "hiddenpool.exe").unwrap(), "new");
         assert_eq!(names(own), ["hiddenpool.exe", OLD]);
@@ -190,10 +200,57 @@ mod tests {
         }
         let mut options = fs::OpenOptions::new();
         let held = options.read(true).share_mode(1).open(&exe).unwrap();
-        assert!(replace(new.path(), &exe).is_err());
+        assert!(put(new.path(), &exe).is_err());
         drop(held);
         assert_eq!(names(own), ["a.exe", "b.exe"]);
         assert_eq!(read(own, "a.exe").unwrap(), "old");
         assert_eq!(read(own, "b.exe").unwrap(), "old");
+    }
+
+    #[test]
+    fn a_program_that_runs_again_keeps_its_files() {
+        let [new, own, data] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let (own, exe) = (own.path(), own.path().join("hiddenpool.exe"));
+        fs::write(new.path().join("hiddenpool.exe"), "new").unwrap();
+        fs::write(&exe, "old").unwrap();
+        let _runs = alone(data.path()).unwrap();
+        assert!(replace(new.path(), &exe, data.path()).is_err());
+        assert_eq!(names(own), ["hiddenpool.exe"]);
+        assert_eq!(read(own, "hiddenpool.exe").unwrap(), "old");
+    }
+
+    /// An antivirus has taken two of the new files away.
+    #[test]
+    fn without_a_new_file_the_old_version_stays_whole() {
+        let folder = tempfile::tempdir().unwrap();
+        let own = folder.path();
+        for folder in [NEW, OLD] {
+            fs::create_dir(own.join(folder)).unwrap();
+        }
+        fs::write(own.join(NEW).join("a.exe"), "new").unwrap();
+        let files = ["a.exe", "b.exe", "c.exe"];
+        for name in files {
+            fs::write(own.join(name), "old").unwrap();
+        }
+        assert!(exchange(&files.map(OsString::from), own).is_err());
+        for name in files {
+            assert_eq!(read(own, name).unwrap(), "old");
+        }
+    }
+
+    /// Somebody opens the program while a newer one is on its way.
+    #[test]
+    fn a_version_that_still_comes_is_not_swept() {
+        let folder = tempfile::tempdir().unwrap();
+        let (own, new) = (folder.path(), folder.path().join(NEW));
+        fs::create_dir(&new).unwrap();
+        fs::write(new.join("NOTICE"), "new").unwrap();
+        let comes = fs::File::create(new.join("hiddenpool.exe")).unwrap();
+        tidy(&own.join("hiddenpool.exe"));
+        assert_eq!(names(&new), ["NOTICE", "hiddenpool.exe"]);
+        // It was cut off.
+        drop(comes);
+        tidy(&own.join("hiddenpool.exe"));
+        assert_eq!(names(own), [] as [&str; 0]);
     }
 }

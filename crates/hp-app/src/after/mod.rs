@@ -9,18 +9,20 @@ mod place;
 mod place;
 
 use std::ffi::OsString;
+use std::io;
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::process::ExitCode;
 
 use anyhow::Context as _;
 use hp_core::{AfterQuit, NewVersion};
+use hp_platform::instance::InstanceLock;
 
 #[cfg(not(target_os = "macos"))]
 pub use self::place::NEW;
 pub use self::place::tidy;
 use crate::args::Args;
-use crate::paths::{data_arguments, folder_for_others};
+use crate::paths::{data_arguments, folder_for_others, resolve_root};
 #[cfg(target_os = "macos")]
 use crate::uninstall;
 
@@ -53,7 +55,8 @@ pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
             version: NewVersion::Files(folder),
             starts,
         } => {
-            let replaced = place::replace(&folder, &exe);
+            let replaced =
+                resolve_root(args).and_then(|(data, _)| Ok(place::replace(&folder, &exe, &data)?));
             if starts {
                 // Whatever has come of it, the person gets a program back.
                 start(&exe, args)?;
@@ -69,6 +72,13 @@ pub fn follow(after: AfterQuit, args: &Args) -> anyhow::Result<()> {
             hp_platform::desktop::to_trash(&bundle).context("the program is not in the bin")
         }
     }
+}
+
+/// While the files of a newer version came, anybody could open the program, and it needs those it has
+/// begun with. Nobody can as long as the answer lives.
+fn alone(data: &Path) -> io::Result<InstanceLock> {
+    let lock = InstanceLock::try_acquire(data).map_err(io::Error::other)?;
+    lock.ok_or_else(|| io::Error::other("the program runs again"))
 }
 
 fn start(exe: &Path, args: &Args) -> anyhow::Result<()> {

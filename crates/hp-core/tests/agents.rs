@@ -16,7 +16,7 @@ use common::{TestCore, build_core, ui_env};
 use hp_core::TestHooks;
 use hp_domain::RouteId;
 use hp_domain::agent::{Area, Rights, Rule};
-use hp_domain::command::{CommandBus as _, CommandName, Reply};
+use hp_domain::command::{CommandBus as _, CommandName, OperationOutcome, Reply};
 use hp_domain::profile::EngineId;
 use hp_engines::Packages;
 use rmcp::model::{CallToolRequest, CallToolRequestParams, ClientRequest};
@@ -366,6 +366,35 @@ async fn a_browser_of_the_person_that_does_not_close_yet_is_still_theirs() {
     assert_eq!(asked["command"], "profile_stop_delete");
     assert_eq!(state(&core).await["state"], "closing");
     ask(&core, "profile_stop", force).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_the_person_makes_of_a_profile_is_broken_off_only_with_their_word() {
+    let core = core().await;
+    let claude = agent(&core, "Claude", "work").await;
+    let id = profile(&core).await;
+    let folder = core.dir.path().join("profiles").join(id.as_str().unwrap());
+    std::fs::create_dir_all(folder.join("browser/Default")).unwrap();
+    std::fs::write(folder.join("browser/Default/large"), vec![7; 48 << 20]).unwrap();
+    let file = core.dir.path().join("mine.hiddenpool");
+    let export = json!({ "profile_ids": [id], "path": file, "password": "seven quiet lamps" });
+    let export = core.dispatch(ui_env("profile_export", export)).await;
+    let Ok(Reply::Started(export)) = export else {
+        panic!("{export:?}")
+    };
+    let is_moving = |list: &Value| list[0]["state"] == "moving";
+    until(&core, "session_list", json!({}), is_moving).await;
+    let (told, asked) = tokio::join!(
+        claude.call("profile_stop", json!({ "profile_ids": [id] })),
+        answers(&core, false, "no")
+    );
+    assert_eq!(code(&told), "CONSENT_REFUSED");
+    assert_eq!(asked["command"], "profile_stop_delete");
+    let ended = core.wait(export.op_id, Duration::from_secs(60)).await;
+    assert!(
+        matches!(ended, Ok(OperationOutcome::Succeeded(_))),
+        "{ended:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

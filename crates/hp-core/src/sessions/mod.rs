@@ -396,18 +396,16 @@ impl SessionsService {
         })
     }
 
-    /// The person has opened one of these for themselves, or has taken it from an agent.
+    /// The person has opened one of these for themselves, has taken it from an agent or writes it
+    /// into a file.
     pub fn with_person(&self, ids: &[ProfileId]) -> bool {
         let entries = self.entries();
         ids.iter().filter_map(|id| entries.get(id)).any(|entry| {
-            // One that closes may still ask them whether to leave a page.
-            let has_browser = matches!(
-                entry.state,
-                SessionState::Running { .. } | SessionState::Closing { .. }
-            );
             let hold = entry.pages.as_deref().map(Pages::hold);
             let is_held = matches!(hold, None | Some(Hold::Person { .. }));
-            entry.state.is_active() && entry.wishes.is_of_person || has_browser && is_held
+            // One that an agent opens has no pages yet.
+            let is_theirs = entry.wishes.is_of_person || is_held && !entry.state.is_opening();
+            entry.state.is_active() && is_theirs
         })
     }
 

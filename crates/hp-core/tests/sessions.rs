@@ -24,6 +24,7 @@ use hp_platform::process::{Process, SpawnSpec, environment_without, spawn};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
+use tokio::runtime::Runtime;
 
 async fn ask(core: &TestCore, name: &str, params: Value) -> Result<Value, CommandError> {
     match core.dispatch(ui_env(name, params)).await? {
@@ -432,29 +433,39 @@ async fn a_browser_found_again_is_closed_only_when_its_helpers_have_written_ever
 /// "Relaunch" in the settings of the browser. The new one would have no network.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_that_begins_anew_goes_on_in_its_profile() {
-    for name in ["Relaunches", "Relaunches after a crash of the program"] {
-        let mut core = core_with_browser().await;
+    let open = async |name| {
+        let core = core_with_browser().await;
         let card = one(&core, name).await;
         launch(&core, &card).await;
         until(&core, &card, runs).await;
-        let first = port(&core, &card);
-        let mut before = None;
-        if name.ends_with("program") {
-            let TestCore { dir, core: old, .. } = core;
-            before = Some(old);
-            core = core_in(dir, TestHooks::default()).await;
-        }
-        until(&core, &card, |state| !runs(state)).await;
-        until(&core, &card, runs).await;
-        assert!(!lives_anew(&core, &card), "{name}");
-        let args = std::fs::read_to_string(data(&core, &card).join("args.txt")).unwrap();
-        assert!(args.contains("--restore-last-session"), "{args}");
-        assert_ne!(port(&core, &card), first);
-        assert!(answers(port(&core, &card)).await);
-        stop(&core, &card, false).await;
-        until(&core, &card, |state| state.is_none()).await;
-        drop(before);
-    }
+        (core, card)
+    };
+    let (core, card) = open("Relaunches").await;
+    goes_on_after_a_relaunch(&core, &card, port(&core, &card)).await;
+
+    // With a crash of the program in between. Nothing of the first one lives on, or it would go on
+    // with the browser as well.
+    let program = Runtime::new().unwrap();
+    let opened = program.spawn(async move { open("Relaunches later").await });
+    let (core, card) = opened.await.unwrap();
+    let first = port(&core, &card);
+    program.shutdown_background();
+    let core = core_in(core.dir, TestHooks::default()).await;
+    until(&core, &card, runs).await;
+    goes_on_after_a_relaunch(&core, &card, first).await;
+}
+
+/// `first`: the port it has now.
+async fn goes_on_after_a_relaunch(core: &TestCore, card: &ProfileCard, first: u16) {
+    until(core, card, |state| !runs(state)).await;
+    until(core, card, runs).await;
+    assert!(!lives_anew(core, card), "{}", card.name);
+    let args = std::fs::read_to_string(data(core, card).join("args.txt")).unwrap();
+    assert!(args.contains("--restore-last-session"), "{args}");
+    assert_ne!(port(core, card), first);
+    assert!(answers(port(core, card)).await);
+    stop(core, card, false).await;
+    until(core, card, |state| state.is_none()).await;
 }
 
 /// Whether the browser runs that has begun anew by itself.

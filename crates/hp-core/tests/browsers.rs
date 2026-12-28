@@ -552,6 +552,9 @@ async fn what_a_crash_has_left_of_a_disposable_profile_is_erased_before_it_gets_
     engine(&core, "engine_install").await.unwrap();
     assert_eq!(update(&core, &ids).await, told(0, 20, 0));
     engine(&core, "engine_cancel").await.unwrap();
+    // It would change them itself as soon as the browser is there.
+    core.dispatch(ui_env("app_quit", json!({}))).await.unwrap();
+    core.shutdown_signal().wait().await;
     put_browser(&core, "159.0");
     let left = |id| core.dir.path().join(format!("profiles/{id}"));
     let left: Vec<PathBuf> = ids.iter().map(left).collect();

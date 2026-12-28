@@ -76,18 +76,24 @@ async fn carry(args: &Args) -> anyhow::Result<Result<(), Failure>> {
         }
         start_the_program(args)?;
     }
-    let (since, mut up_since) = (Instant::now(), None);
+    // Whether the program runs, and since when that is so.
+    let (mut was_up, mut since) = (false, Instant::now());
     loop {
         match bridge(&pipe, &key, &mut input, &mut output).await {
             Ok(()) => return Ok(Ok(())),
             Err(BridgeError::UnknownKey) => return Ok(Err(Failure::UnknownKey)),
             Err(BridgeError::Closed) => {
-                if PipeClient::connect(&control, Duration::ZERO).await.is_ok() {
-                    if up_since.get_or_insert_with(Instant::now).elapsed() > OPENS_IN {
-                        return Ok(Err(Failure::Closed));
-                    }
-                } else if since.elapsed() > STARTS_IN {
-                    return Ok(Err(Failure::NotRunning));
+                let is_up = PipeClient::connect(&control, Duration::ZERO).await.is_ok();
+                if is_up != was_up {
+                    (was_up, since) = (is_up, Instant::now());
+                }
+                let (patience, failure) = if is_up {
+                    (OPENS_IN, Failure::Closed)
+                } else {
+                    (STARTS_IN, Failure::NotRunning)
+                };
+                if since.elapsed() > patience {
+                    return Ok(Err(failure));
                 }
                 tokio::time::sleep(LOOK_EVERY).await;
             }

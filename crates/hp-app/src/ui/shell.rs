@@ -1,11 +1,14 @@
 //! What the window shows: the menu with the sections and the page of the open one (07 §2.1).
 
+use std::path::PathBuf;
+
 use gpui_kit::base::active_focus_trap;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::InputState;
 #[cfg(not(target_os = "macos"))]
 use gpui_kit::deferred;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Task, Window, div, px,
 };
@@ -26,7 +29,7 @@ use hp_ui::{Icon, Mark, TextRole, TextStyled as _, ThemeMode, metrics, motion, t
 
 use super::actions::{
     CopyReport, FocusSearch, LockProfiles, NextRegion, OpenAgents, OpenEngines, OpenExtensions,
-    OpenPalette, OpenProfiles, OpenRoutes, OpenSettings, Quit, ShowShortcuts, StopAgents,
+    OpenFile, OpenPalette, OpenProfiles, OpenRoutes, OpenSettings, Quit, ShowShortcuts, StopAgents,
     SwitchTheme, keys_of,
 };
 use super::agents::{AgentsScreen, asks};
@@ -62,8 +65,9 @@ impl Shell {
         let subscriptions = vec![
             cx.observe_in(&section, window, |this, _, window, cx| {
                 name_window(window, cx);
-                // The page that had the keyboard is gone; its keys belong to the new one.
-                if !this.menu.is_focused(window) {
+                // The page that had the keyboard is gone; its keys belong to the new one. A dialog
+                // over the pages keeps them.
+                if !this.menu.is_focused(window) && !window.has_active_dialog(cx) {
                     window.focus(&this.home(cx), cx);
                 }
                 cx.notify();
@@ -172,6 +176,30 @@ impl Shell {
                 extensions.update(cx, |extensions, cx| extensions.focus_search(window, cx));
             }
             Section::Engines | Section::Agents => {}
+        }
+    }
+
+    /// What is thrown anywhere on the window. Profiles in a file are taken on every page, and the
+    /// rest is for the page that is open.
+    fn take_files(&self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let ours = files.iter().find(|file| transfer::is_ours(file));
+        match *Ui::global(cx).section.read(cx) {
+            Section::Routes if ours.is_none() => {
+                let files = files.to_vec();
+                let proxies = self.proxies.clone();
+                proxies.update(cx, |proxies, cx| proxies.take_files(files, window, cx));
+            }
+            Section::Extensions if ours.is_none() => {
+                let sources = files.iter().map(|file| file.display().to_string());
+                let (sources, extensions) = (sources.collect(), self.extensions.clone());
+                extensions.update(cx, |extensions, cx| extensions.take(sources, window, cx));
+            }
+            // Its window tells when there are no profiles in a file.
+            _ => {
+                if let Some(file) = ours.or(files.first()) {
+                    transfer::open_file(file.clone(), window, cx);
+                }
+            }
         }
     }
 
@@ -298,12 +326,16 @@ impl Render for Shell {
             .on_action(|_: &CopyReport, window, cx| copy_report(window, cx))
             .on_action(|_: &Quit, _, cx| super::quit(cx))
             .on_action(|_: &LockProfiles, _, cx| password::lock_all(cx))
+            .on_action(|_: &OpenFile, window, cx| transfer::choose_file(window, cx))
             .on_action(|_: &StopAgents, _, cx| super::agents::stop_all(cx))
             .on_action(cx.listener(|this, _: &NextRegion, window, cx| {
                 this.next_region(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.focus_search(window, cx);
+            }))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.take_files(files.paths(), window, cx);
             }))
             .child(self.menu(window, cx))
             .child(

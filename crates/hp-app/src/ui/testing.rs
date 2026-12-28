@@ -5,14 +5,16 @@
     reason = "test helpers outside #[test] functions"
 )]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    App, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, Window, px,
+    App, Bounds, Entity, ExternalPaths, FileDropEvent, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    Window, point, px,
 };
 use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, ShutdownSignal};
 use hp_domain::command::profiles::ProfileCreate;
@@ -412,6 +414,21 @@ impl Page {
             .window
             .update(|window, _| window.debug_a11y_tree_json());
         Told(serde_json::from_str(&tree.unwrap()).unwrap())
+    }
+
+    /// Lets go of these files in the middle of the window.
+    pub fn drop_files(&mut self, files: impl IntoIterator<Item = PathBuf>) {
+        let paths = ExternalPaths(files.into_iter().collect());
+        let size = self.window.update(|window, _| window.viewport_size());
+        let position = point(size.width / 2., size.height / 2.);
+        // After a key GPUI takes nothing for being under the pointer until the pointer has moved.
+        self.window
+            .simulate_mouse_move(position, None, Modifiers::default());
+        let entered = FileDropEvent::Entered { position, paths };
+        self.window.simulate_event(entered);
+        self.window
+            .simulate_event(FileDropEvent::Submit { position });
+        self.settle();
     }
 
     /// Whether nothing is painted over this element, which has a ground of its own. A click does

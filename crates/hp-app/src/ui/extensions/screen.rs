@@ -6,10 +6,9 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
-    uniform_list,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, uniform_list,
 };
 use hp_domain::ExtensionId;
 use hp_domain::command::extensions::{ExtensionCheckUpdates, ExtensionUpdates};
@@ -497,12 +496,6 @@ impl Render for ExtensionsScreen {
         div()
             .key_context(EXTENSIONS)
             .on_action(cx.listener(|this, _: &NewExtension, window, cx| this.show_add(window, cx)))
-            // A package or a folder may be thrown anywhere on the page.
-            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                let paths = files.paths().iter();
-                let sources = paths.map(|path| path.display().to_string()).collect();
-                this.take(sources, window, cx);
-            }))
             .flex()
             .flex_col()
             .flex_1()

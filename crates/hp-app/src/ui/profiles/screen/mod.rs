@@ -10,9 +10,9 @@ use std::time::Duration;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, ScrollStrategy,
-    Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollHandle, ScrollStrategy, Styled as _,
+    Subscription, Task, UniformListScrollHandle, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfileBulkUpdate, ProfileClone, ProfileRestore, ProfileTrash};
@@ -32,7 +32,7 @@ use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::undo::{self, Undo};
 use super::view;
 use super::{entries, fingerprint, gate, password, presets, purge, send};
-use crate::ui::actions::{NewProfile, OpenFile, PROFILES, UndoChange};
+use crate::ui::actions::{NewProfile, PROFILES, UndoChange};
 use crate::ui::card::{OpensCards, card};
 use crate::ui::cookies;
 use crate::ui::extensions;
@@ -664,13 +664,6 @@ impl Render for ProfilesScreen {
             .on_action(cx.listener(|this, _: &UndoChange, _, cx| {
                 this.store.update(cx, ProfilesStore::undo);
             }))
-            .on_action(|_: &OpenFile, window, cx| transfer::choose_file(window, cx))
-            .on_drop(|files: &ExternalPaths, window, cx| {
-                let ours = files.paths().iter().find(|path| transfer::is_ours(path));
-                if let Some(path) = ours {
-                    transfer::open_file(path.clone(), window, cx);
-                }
-            })
             .flex()
             .flex_col()
             .flex_1()

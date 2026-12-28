@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, div, px, uniform_list,
@@ -306,6 +306,7 @@ impl ProxiesScreen {
         self.add.clone()
     }
 
+    /// Files of a VPN and lists.
     pub fn take_files(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.show_add(window, cx);
         self.add
@@ -865,10 +866,6 @@ impl Render for ProxiesScreen {
         div()
             .key_context(PROXIES)
             .on_action(cx.listener(|this, _: &NewProxy, window, cx| this.show_add(window, cx)))
-            // Files of a VPN and lists may be thrown anywhere on the page.
-            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                this.take_files(files.paths().to_vec(), window, cx);
-            }))
             .flex()
             .flex_col()
             .flex_1()

@@ -32,6 +32,7 @@ use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::{chosen, engine_name, entries, undo};
 use crate::ui::proxies::pick::{Offer, ProxyList};
 use crate::ui::proxies::words;
+use crate::ui::section::{self, Section};
 use crate::ui::{Ui, card, files, i18n, window};
 
 enum State {
@@ -95,6 +96,8 @@ pub fn open(path: PathBuf, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
+    // There they will be.
+    section::open(Section::Profiles, cx);
     let import = cx.new(|cx| Import::new(path, window, cx));
     show(&import, window, cx);
     import.update(cx, |import, cx| import.look(window, cx));

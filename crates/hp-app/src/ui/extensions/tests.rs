@@ -1,7 +1,7 @@
 //! The page of extensions as a person uses it.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
-use gpui_kit::{ExternalPaths, FileDropEvent, TestAppContext, point};
+use gpui_kit::TestAppContext;
 use hp_domain::command::extensions::{
     ExtensionAdd, ExtensionList, ExtensionSetCreate, ProfileExtensions,
 };
@@ -254,15 +254,7 @@ fn every_package_that_is_dropped_is_added(cx: &mut TestAppContext) {
     page.go_to(Section::Extensions);
     let root = tempfile::tempdir().unwrap();
     let drop_files = |page: &mut Page, names: &[&str]| {
-        let paths = names.iter().map(|name| root.path().join(name));
-        let paths = ExternalPaths(paths.collect());
-        let size = page.window.update(|window, _| window.viewport_size());
-        let position = point(size.width / 2., size.height / 2.);
-        page.window
-            .simulate_event(FileDropEvent::Entered { position, paths });
-        page.window
-            .simulate_event(FileDropEvent::Submit { position });
-        page.settle();
+        page.drop_files(names.iter().map(|name| root.path().join(name)));
         page.window.debug_bounds("card-close").is_some()
     };
     for name in ["Notes", "Tabs"] {

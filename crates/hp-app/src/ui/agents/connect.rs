@@ -218,8 +218,12 @@ fn copy(id: impl Into<ElementId>, recipe: &Recipe, look: ActionLook, cx: &App) -
 
 /// Every text below the words about its place. The place of several versions is told once.
 fn blocks(recipes: &[Recipe], cx: &App) -> Vec<AnyElement> {
-    // The buttons of all of them are in sight at once.
-    let height = px(if recipes.len() > 1 { 140. } else { 260. });
+    // All of them are in sight at once, with what is below.
+    let height = px(match recipes.len() {
+        1 => 260.,
+        2 => 140.,
+        _ => 110.,
+    });
     let mut blocks = Vec::new();
     let mut told = None;
     for (ix, recipe) in recipes.iter().enumerate() {

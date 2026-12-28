@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Rights};
-use hp_domain::command::agents::{AgentCreate, AgentRenew, NewKey};
+use hp_domain::command::agents::{AgentCreate, AgentList, AgentRenew, NewKey};
 use hp_domain::command::{Command, Request};
 use hp_domain::profile::AgentName;
 use hp_ui::components::action::{Action, ActionLook};
@@ -149,6 +149,20 @@ pub fn forget(card: &AgentCard, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Programs that start ours find it again when it has moved since the last time.
+pub fn lead_again(cx: &App) {
+    let ui = Ui::global(cx);
+    let (list, places) = (ui.core.call(AgentList {}), ui.places.clone());
+    let work = async move {
+        let Ok(list) = list.await else { return };
+        for agent in &list.agents {
+            let program = Program::of(agent.name.as_str());
+            program.lead_again(&places, &agent.hint, |key| programs::way(&list, key));
+        }
+    };
+    cx.background_spawn(work).detach();
 }
 
 /// What to put where, for whoever does it with their own hands.

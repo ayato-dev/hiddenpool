@@ -346,6 +346,40 @@ fn an_entry_that_stays_is_told() {
     assert_eq!(Program::Claude.disconnect(&places, "zZ9x", &[]), NOWHERE);
 }
 
+/// The program was moved to another folder with everything that is in it.
+#[test]
+fn a_program_that_starts_ours_finds_it_in_its_new_place() {
+    let (home, places) = somebody();
+    let [old, new] = ["old", "new"].map(|name| home.path().join(name).display().to_string());
+    let from = |program: &str, key: &str| Way {
+        program: program.to_owned(),
+        key: key.to_owned(),
+        ..way()
+    };
+    let desktop = "roaming/Claude/claude_desktop_config.json";
+    for (program, shape, file) in [
+        (Program::Claude, Shape::ClaudeDesktop, desktop),
+        (Program::Codex, Shape::Codex, ".codex/config.toml"),
+    ] {
+        let file = home.path().join(file);
+        program.connect(&places, &from(&old, &way().key)).unwrap();
+        let before = fs::read_to_string(&file).unwrap();
+        let lead = |hint: &str| {
+            program.lead_again(&places, hint, |key| from(&new, key));
+            fs::read_to_string(&file).unwrap()
+        };
+        // It is an agent of somebody else's data.
+        assert_eq!(lead("zZ9x"), before);
+        // Another copy of the program with the same data.
+        fs::write(&old, "").unwrap();
+        assert_eq!(lead("aB3d"), before);
+        fs::remove_file(&old).unwrap();
+        let after = lead("aB3d");
+        assert_eq!(shape.program(&after), Some(PathBuf::from(&new)));
+        assert_eq!(keys(&after).collect::<Vec<_>>(), [way().key]);
+    }
+}
+
 /// Claude Code does not take a second server with the same name.
 #[test]
 fn a_command_for_the_terminal_takes_the_old_entry_away_first() {

@@ -12,6 +12,7 @@ mod store;
 mod tests;
 mod words;
 
+pub use connect::lead_again;
 #[cfg(feature = "test-support")]
 pub use connect::pretend_new_key;
 pub use screen::{AgentsScreen, stop_all};

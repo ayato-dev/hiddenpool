@@ -231,6 +231,7 @@ fn launch(start: Start, failure: Failure, cx: &mut App) {
         headless: start.headless,
     };
     cx.set_global(ui);
+    agents::lead_again(cx);
     appearance::init(cx);
     actions::init(cx);
     #[cfg(target_os = "macos")]

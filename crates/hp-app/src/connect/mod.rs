@@ -318,6 +318,25 @@ impl Program {
         files.into_iter().map(|(_, file)| file).collect()
     }
 
+    /// Our program has moved, and this one still starts it from where it was. Its entry is led to
+    /// where it is now: the `way` in with the key the entry has already.
+    pub fn lead_again(self, places: &Places, hint: &str, way: impl Fn(&str) -> Way) {
+        for (shape, file) in places.files(self) {
+            let text = read(&file).unwrap_or_default();
+            let ours = shape.ours(&text);
+            let Some(key) = keys(&ours).find(|key| key.ends_with(hint)) else {
+                continue;
+            };
+            if shape.program(&text).is_none_or(|program| program.exists()) {
+                continue;
+            }
+            match change(shape, &file, Some(&way(key))) {
+                Ok(()) => tracing::info!(program = ?self, "a program finds ours again"),
+                Err(error) => tracing::warn!(%error, "a program looks for ours where it was"),
+            }
+        }
+    }
+
     /// What a person tells the program with their own hands.
     pub fn by_hand(self, places: &Places, way: &Way) -> Vec<Recipe> {
         let mut files = places.files(self);
@@ -567,6 +586,16 @@ impl Shape {
             Ok(entries) => entries.into_iter().flatten().collect(),
             Err(Unreadable) => text.to_owned(),
         }
+    }
+
+    /// The program our entry starts. Most programs go to an address instead.
+    fn program(self, text: &str) -> Option<PathBuf> {
+        if !matches!(self, Self::ClaudeDesktop | Self::Codex) {
+            return None;
+        }
+        let path = [self.paths().first()?, &["command"][..]].concat();
+        let program = self.text_at(text, &path).ok()??;
+        Some(program.into())
     }
 
     /// The text of the settings with our entry, or without it when there is no `way`. What the

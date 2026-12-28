@@ -9,7 +9,7 @@ use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Render,
     Window,
 };
-use hp_domain::command::profiles::{ProfilePart, ProfilePatch, ProfileUpdate};
+use hp_domain::command::profiles::{ProfileBulkUpdate, ProfilePart};
 use hp_domain::command::routes::RouteDistribute;
 use hp_domain::command::sessions::{ProfileLaunch, ProfileReroute};
 use hp_domain::engine::EngineVersion;
@@ -160,13 +160,12 @@ pub(super) fn ask_about_direct(
                 move |window, cx| {
                     window.close_dialog(cx);
                     if *never_again.read(cx) {
-                        for profile_id in bare.clone() {
-                            let patch = ProfilePatch {
-                                skip_direct_prompt: Some(true),
-                                ..ProfilePatch::default()
-                            };
-                            send(ProfileUpdate { profile_id, patch }, cx, |_, _, _| {});
-                        }
+                        let quiet = ProfileBulkUpdate {
+                            profile_ids: bare.clone(),
+                            set_skip_direct_prompt: Some(true),
+                            ..ProfileBulkUpdate::default()
+                        };
+                        send(quiet, cx, |_, _, _| {});
                     }
                     go(all.clone(), OnMismatch::Ask, true, cx);
                 },

@@ -284,6 +284,25 @@ async fn whoever_ignores_new_addresses_goes_on_until_they_say_otherwise() {
 }
 
 #[tokio::test]
+async fn many_profiles_are_not_asked_about_a_proxy_any_more() {
+    let (_dir, store) = new_store().await;
+    let cards = create(&store, request("A", 3)).await;
+    let quiet = ProfileBulkUpdate {
+        profile_ids: ids(&cards[..2]),
+        set_skip_direct_prompt: Some(true),
+        ..ProfileBulkUpdate::default()
+    };
+    store.profiles().bulk_update(quiet).await.unwrap();
+    let all = store.profiles().list(false).await.unwrap();
+    let is_quiet = |id| {
+        all.iter()
+            .any(|card| card.id == id && card.skip_direct_prompt)
+    };
+    let are_quiet: Vec<_> = cards.iter().map(|card| is_quiet(card.id)).collect();
+    assert_eq!(are_quiet, [true, true, false]);
+}
+
+#[tokio::test]
 async fn a_change_of_many_is_all_or_nothing_and_can_be_undone() {
     let (_dir, store) = new_store().await;
     let group = store

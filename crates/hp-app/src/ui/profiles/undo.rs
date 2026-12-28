@@ -154,6 +154,8 @@ fn touched_by_all(change: &ProfileBulkUpdate) -> BTreeSet<ProfilePart> {
         set_ignores_new_address,
         add_tags,
         remove_tags,
+        // An answer to a question.
+        set_skip_direct_prompt: _,
     } = change;
     let has_tags = !add_tags.is_empty() || !remove_tags.is_empty();
     touched([

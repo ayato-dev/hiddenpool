@@ -252,6 +252,7 @@ impl Command {
                 let patch = &request.patch;
                 patch.skip_direct_prompt == Some(true) || patch.route_id == Some(RouteId::DIRECT)
             }
+            Self::ProfileBulkUpdate(request) => request.set_skip_direct_prompt == Some(true),
             Self::RouteDelete(request) => request.reassign_to == Some(RouteId::DIRECT),
             Self::RouteDistribute(request) => request.route_ids.contains(&RouteId::DIRECT),
             _ => false,
@@ -530,6 +531,9 @@ mod tests {
         assert_eq!(areas("profile_update", named), [Area::Edit]);
         let quiet = patch(json!({ "skip_direct_prompt": true }));
         assert_eq!(areas("profile_update", quiet), [Area::Edit, Area::Direct]);
+        let all_quiet = json!({ "profile_ids": [id], "set_skip_direct_prompt": true });
+        let both = [Area::Edit, Area::Direct];
+        assert_eq!(areas("profile_bulk_update", all_quiet), both);
         // No address of this computer is shown for it.
         let ignores = json!({ "ignores_new_address": true });
         assert_eq!(areas("profile_update", patch(ignores)), [Area::Edit]);

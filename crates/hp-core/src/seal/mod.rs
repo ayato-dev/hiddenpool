@@ -41,7 +41,8 @@ struct Inner {
     measure: Measure,
     /// Open profiles whose key is to be forgotten as soon as they are sealed.
     leaving: Mutex<HashSet<ProfileId>>,
-    /// Just unpacked, and no browser has touched them: they need no new archive.
+    /// Their open data are the same as their archive and need no new one: just unpacked, and no
+    /// browser has touched them, or just sealed, and something keeps their folder where it is.
     fresh: Mutex<HashSet<ProfileId>>,
     /// Whoever works with the files of a profile does it alone.
     turns: Mutex<HashMap<ProfileId, Arc<AsyncMutex<()>>>>,
@@ -317,9 +318,7 @@ impl SealService {
         let seals = self.inner.store.seals();
         let unlocked = seals.key(id).ok_or(SealProblem::Locked)?;
         let folders = self.inner.folders.clone();
-        // What lies in the open is never older than the archive: the start of the program has
-        // taken away whatever is.
-        let is_there = folders.path(id).exists();
+        let is_there = self.is_unpacked(&row).await?;
         // Without the key of the secrets the profile opens all the same. Only a crash is worse
         // then: somebody has to give the password before it is sealed again.
         let vault = self.inner.vault.key().await;
@@ -408,8 +407,11 @@ impl SealService {
         if locked(&self.inner.survivors).remove(&id) {
             kept.extend(files::own(&self.inner.folders, id, unlocked.key.id));
         }
-        self.clear_up(id, kept).await?;
-        Ok(true)
+        let cleared = self.clear_up(id, kept).await;
+        if cleared.is_err() && self.inner.folders.path(id).exists() {
+            locked(&self.inner.fresh).insert(id);
+        }
+        cleared.map(|()| true)
     }
 
     async fn pack(
@@ -469,6 +471,23 @@ impl SealService {
         }
         let folders = self.inner.folders.clone();
         blocking(move || files::drop_half(&folders, id).map(|()| !folders.path(id).exists())).await
+    }
+
+    /// Whether the newest data of the profile lie in its folder. One the database does not speak of
+    /// goes first: a browser nobody follows may have left something there after they were sealed.
+    async fn is_unpacked(&self, row: &SealRow) -> Result<bool, SealProblem> {
+        let folder = self.inner.folders.path(row.profile_id);
+        if row.is_open || !folder.exists() {
+            return Ok(folder.exists());
+        }
+        match self.tidy(row).await {
+            Err(_) if folder.exists() && self.is_fresh(row.profile_id) => Ok(true),
+            tidied => tidied.map(|is_tidy| !is_tidy),
+        }
+    }
+
+    fn is_fresh(&self, id: ProfileId) -> bool {
+        locked(&self.inner.fresh).contains(&id)
     }
 
     /// Whether something of the profile is in the open, even if the database knows better.
@@ -541,7 +560,7 @@ impl SealService {
         let (envelope, unlocked) = with.new_key(id)?;
         let folders = self.inner.folders.clone();
         // Open data are newer than their archive; a new profile has neither.
-        let known = if folders.path(id).exists() {
+        let known = if self.is_unpacked(&row).await? {
             0
         } else {
             files::to_open(&folders, id, row.generation, old.key.id)?

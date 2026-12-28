@@ -394,6 +394,55 @@ async fn open_data_that_are_in_no_archive_are_sealed_and_not_called_so_before() 
     assert_eq!(cookies.unwrap(), b"held cookies");
 }
 
+/// A browser nobody follows writes to its old place after its data were sealed.
+#[tokio::test]
+async fn what_somebody_leaves_beside_the_archive_is_not_taken_for_the_data() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    let folder = seals.inner.folders.path(id);
+    let leave = || {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("Local State"), "{}").unwrap();
+    };
+    leave();
+    seals.change(id, &lock, nobody()).await.unwrap();
+    leave();
+    seals.open(id, nobody()).await.unwrap();
+    let cookies = std::fs::read(folder.join("cookies"));
+    assert_eq!(cookies.unwrap(), b"cookies");
+    assert!(!folder.join("Local State").exists());
+}
+
+/// A document that was opened from the browser may keep it there.
+#[tokio::test]
+async fn a_profile_opens_again_while_something_keeps_its_folder() {
+    let desk = Desk::new();
+    let seals = desk.start().await;
+    let (id, lock) = (profile(&seals).await, lockable(&seals).await);
+    seals.give(id, &lock, nobody()).await.unwrap();
+    seals.open(id, nobody()).await.unwrap();
+    seals.touched(id);
+    let cookies = seals.inner.folders.path(id).join("cookies");
+    std::fs::write(&cookies, "new cookies").unwrap();
+    let way_out = desk.dir.path().join("profiles/.purge");
+    std::fs::remove_dir_all(&way_out).unwrap();
+    std::fs::write(&way_out, "").unwrap();
+    assert!(seals.close(id, nobody()).await.is_err());
+    assert_eq!(archives(&seals, id), [2]);
+
+    seals.open(id, nobody()).await.unwrap();
+    assert_eq!(std::fs::read(&cookies).unwrap(), b"new cookies");
+    seals.touched(id);
+    std::fs::write(&cookies, "newer cookies").unwrap();
+    std::fs::remove_file(way_out).unwrap();
+    assert!(seals.close(id, nobody()).await.unwrap());
+    assert!(!cookies.exists());
+    seals.open(id, nobody()).await.unwrap();
+    assert_eq!(std::fs::read(&cookies).unwrap(), b"newer cookies");
+}
+
 /// Something stands where an archive is on its way out.
 #[tokio::test]
 async fn a_password_is_not_taken_away_before_its_archives_are() {

@@ -47,7 +47,7 @@ use crate::profiles::{ProfileFolders, ProfilesService};
 use crate::run_state::{SessionRecord, StateFile};
 use crate::seal::SealService;
 use crate::settings::SettingsService;
-use browser::{Browser, LOOK_EVERY};
+use browser::Browser;
 pub(crate) use cookies::{CookieWork, CookiesDone};
 pub(crate) use guard::Seen;
 use held::Place;
@@ -525,8 +525,10 @@ impl SessionsService {
     }
 
     async fn wait_while(&self, ids: &[ProfileId], is_so: impl Fn(&SessionState) -> bool) {
+        let mut news = self.inner.parts.events.subscribe();
         while self.any(ids, &is_so) {
-            tokio::time::sleep(LOOK_EVERY).await;
+            // Whatever has passed unheard, the next look tells.
+            let _ = news.recv().await;
         }
     }
 

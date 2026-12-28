@@ -268,7 +268,7 @@ impl Program {
         })
     }
 
-    /// Agents are called after their program, unless the person has renamed them.
+    /// Agents are called after their program, with a number when there are several.
     pub fn of(name: &str) -> Self {
         // What it was called by older versions.
         if name.starts_with("Codex") {

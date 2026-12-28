@@ -235,13 +235,12 @@ impl AgentsService {
     pub async fn update(&self, request: AgentUpdate) -> Result<AgentCard, CoreError> {
         let AgentUpdate {
             agent_id,
-            name,
             rights,
             forget,
         } = request;
         let agents = self.inner.store.agents();
         let old = agents.get(agent_id).await?.rights;
-        let card = agents.update(agent_id, name, rights, forget).await?;
+        let card = agents.update(agent_id, rights, forget).await?;
         // It may be in the middle of what it may not do any more.
         if card.rights.takes_away_from(&old) {
             self.show_out(Some(agent_id));

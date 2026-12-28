@@ -88,7 +88,6 @@ impl AgentsStore {
             let rights = change(this.agent(id)?.rights.clone());
             Some(AgentUpdate {
                 agent_id: id,
-                name: None,
                 rights: Some(rights),
                 forget: None,
             })

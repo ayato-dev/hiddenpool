@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use hp_platform::test_support::show_until_closed;
 use serde_json::{Value, json};
 
@@ -104,26 +106,31 @@ fn start_helper(data: &Path) -> std::io::Result<Option<ChildStdin>> {
     Ok(helper.spawn()?.stdin)
 }
 
-/// What a page would see of a browser with these arguments.
-fn seen(args: &[String], lies: bool) -> Value {
-    let value = |name: &str| {
-        let name = format!("--fingerprint-{name}=");
-        args.iter().find_map(|arg| arg.strip_prefix(&name))
-    };
-    let number = |name: &str| value(name).and_then(|value| value.parse::<u16>().ok());
-    let languages: Vec<_> = value("locale").unwrap_or("en").split(',').collect();
+/// The machine `AliasMode` is told.
+fn machine(coded: Option<&str>) -> Value {
+    let machine = coded.and_then(|coded| STANDARD.decode(coded).ok());
+    let machine = machine.and_then(|machine| serde_json::from_slice(&machine).ok());
+    machine.unwrap_or_default()
+}
+
+/// What a page would see of a browser with this machine.
+fn seen(machine: &Value, lies: bool) -> Value {
+    let locale = &machine["locale"];
+    let languages = locale["accept_languages"].as_str().unwrap_or("en");
+    let languages: Vec<_> = languages.split(',').collect();
+    let zone = locale["timezone"].as_str().filter(|_| !lies);
+    let memory = machine["memory"]["total_bytes"].as_u64();
     let page = json!({
-        "agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) \
-                  Chrome/159.0.0.0 Safari/537.36",
-        "platform": "Win32",
-        "cores": number("hardware-concurrency").unwrap_or(8),
-        "memory": number("device-memory").unwrap_or(8),
+        "agent": machine["browser"]["user_agent"],
+        "platform": machine["platform"]["navigator_platform"],
+        "cores": machine["cpu"]["logical_cores"].as_u64().unwrap_or(8),
+        "memory": memory.map_or(8, |bytes| bytes >> 30),
         "languages": languages,
-        "zone": value("timezone").filter(|_| !lies).unwrap_or("Asia/Tokyo"),
+        "zone": zone.unwrap_or("Asia/Tokyo"),
     });
     json!({
         "page": page, "frame": page, "worker": page,
-        "screen": [number("screen-width"), number("screen-height")],
+        "screen": [machine["screen"]["width"], machine["screen"]["height"]],
         "driven": false, "calls": [], "location": "denied",
     })
 }
@@ -151,7 +158,9 @@ fn main() {
     let label = value("--aliasmode-window-label=").unwrap_or_default();
     let _lock = hold(&data);
     let _ = open_tabs(&data, &args);
-    let _ = std::fs::write(data.join("args.txt"), args.join("\n"));
+    let machine = machine(value("--apostate-profile="));
+    let told = format!("{}\n{machine}", args.join("\n"));
+    let _ = std::fs::write(data.join("args.txt"), told);
     let is = |name: &str| label.starts_with(name);
     if is("Refuses") {
         eprintln!("[1:2:ERROR] apostate: the seed is not to my taste");
@@ -161,7 +170,7 @@ fn main() {
         return;
     }
     if args.iter().any(|arg| arg == "--remote-debugging-pipe") && !is("Deaf") {
-        let seen = seen(&args, is("Lies"));
+        let seen = seen(&machine, is("Lies"));
         let data = data.clone();
         let speak = move || {
             let code = pages::listen(&seen, &data).map_or(3, |()| 0);

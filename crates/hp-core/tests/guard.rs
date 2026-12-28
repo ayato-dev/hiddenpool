@@ -341,10 +341,7 @@ async fn a_profile_goes_on_the_way_the_person_says() {
     until(&core, "it opens again", is_open).await;
     let started = args(&core, &id);
     assert!(started.contains("--restore-last-session"), "{started}");
-    assert!(
-        started.contains("--fingerprint-timezone=Asia/Tokyo"),
-        "{started}"
-    );
+    assert!(started.contains(r#""timezone":"Asia/Tokyo""#), "{started}");
     assert!(page(&core, &id).await.unwrap().contains("198.51.100.2"));
     let card = ask(&core, "profile_get", json!({ "profile_id": id })).await;
     assert_eq!(card["route_id"], second);
@@ -365,10 +362,7 @@ async fn a_profile_goes_on_the_way_the_person_says() {
     let again = until(&core, "it opens", |session| session["state"] == "running").await;
     assert_eq!(again["route_id"], second);
     let started = args(&core, &id);
-    assert!(
-        started.contains("--fingerprint-timezone=Asia/Tokyo"),
-        "{started}"
-    );
+    assert!(started.contains(r#""timezone":"Asia/Tokyo""#), "{started}");
     assert!(!started.contains("--restore-last-session"), "{started}");
 }
 
@@ -383,7 +377,7 @@ async fn a_profile_that_starts_anew_through_its_own_proxy_stays_fitted_to_its_ne
     let own = route(&core, proxy(&home, Kind::Socks5, "", "").await).await;
     let other = route(&core, proxy(&abroad, Kind::Socks5, "", "").await).await;
     let id = open(&core, &own).await;
-    let tells = |zone: &str| args(&core, &id).contains(&format!("--fingerprint-timezone={zone}"));
+    let tells = |zone: &str| args(&core, &id).contains(&format!(r#""timezone":"{zone}""#));
     assert!(tells("America/Chicago"));
 
     let goes_on = async |route: &Value, zone: &str| {

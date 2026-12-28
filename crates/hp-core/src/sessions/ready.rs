@@ -261,6 +261,7 @@ impl Parts {
         let identities = self.store.identities();
         let (identity, _) = identities.get(id).await.map_err(internal(id))?;
         let computer = self.profiles.read_computer().await.map_err(internal(id))?;
+        let identity = hp_fingerprint::whole(identity, &computer);
         let changes = hp_fingerprint::outgrown(&identity, &computer);
         if changes.is_empty() {
             return Ok((identity, computer.monitor));

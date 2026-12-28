@@ -186,21 +186,22 @@ pub enum Machine {
         /// The only font families pages can find. Empty for a system whose fonts are not known.
         fonts: Vec<String>,
     },
-    /// The engine derives its machine from the seed by itself, except for what is told here.
     AliasMode {
+        /// `None`: as many as this computer has.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cores: Option<u16>,
-        /// In gigabytes.
+        /// In gigabytes. `None`: as much as this computer has.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         memory: Option<u16>,
-        /// The only font families pages can find. Empty: as the engine draws them.
+        /// The only font families pages can find. Empty for a profile of this computer from version
+        /// 0.2.2 or older: the engine draws all of it from the seed but for what is told here.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         fonts: Vec<String>,
     },
 }
 
 impl Machine {
-    /// Everything as the engine draws it.
+    /// Everything as the engine draws it from the seed.
     pub const ALIASMODE: Self = Self::AliasMode {
         cores: None,
         memory: None,
@@ -260,6 +261,14 @@ impl Identity {
         self.device
             .as_ref()
             .map_or(DeviceKind::This, |device| device.kind)
+    }
+
+    /// Whether `AliasMode` draws the machine around the graphics card of this computer from the seed. It
+    /// did so up to version 0.2.2, and sites that know such a profile go on seeing the same one.
+    #[must_use]
+    pub fn is_drawn(&self) -> bool {
+        let is_told = self.device.is_some() || self.user_agent.is_some();
+        !is_told && matches!(&self.machine, Machine::AliasMode { fonts, .. } if fonts.is_empty())
     }
 
     /// The graphics card sites see on a computer with the system `here`. `None`: the real one.

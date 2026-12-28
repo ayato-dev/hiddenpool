@@ -166,7 +166,21 @@ pub fn edited(
     {
         device.model.clear();
     }
-    Ok(new)
+    Ok(self::whole(new, computer))
+}
+
+/// Whoever has words of their own for this computer has the browser told the whole of it. Up to
+/// version 0.2.2 the fonts were not among that, and pages found all that are installed.
+#[must_use]
+pub fn whole(mut identity: Identity, computer: &Computer) -> Identity {
+    let has_own_words = identity.device.is_none() && identity.user_agent.is_some();
+    if let Machine::AliasMode { fonts, .. } = &mut identity.machine
+        && has_own_words
+        && fonts.is_empty()
+    {
+        *fonts = stock_fonts(&computer.os, &computer.fonts);
+    }
+    identity
 }
 
 /// Another version of the system.
@@ -384,9 +398,9 @@ pub fn grown_into(identity: &Identity, computer: &Computer) -> Identity {
             ComputerChange::Screen { .. } => parts.screen = offered.screens.last().copied(),
             ComputerChange::System { real, .. } => {
                 // Another version of Windows comes with other fonts.
-                if let Machine::Camoucat { fonts, .. } = &mut new.machine {
-                    *fonts = stock_fonts(&real, &computer.fonts);
-                }
+                let (Machine::Camoucat { fonts, .. } | Machine::AliasMode { fonts, .. }) =
+                    &mut new.machine;
+                *fonts = stock_fonts(&real, &computer.fonts);
                 new.os = real;
                 continue;
             }
@@ -452,7 +466,7 @@ mod tests {
         let machine = Machine::AliasMode {
             cores: Some(8),
             memory: Some(4),
-            fonts: Vec::new(),
+            fonts: stock_fonts(&computer.os, &computer.fonts),
         };
         assert_eq!((new.machine, new.screen), (machine, parts.screen));
         assert_eq!((new.seed, new.geo), (alias.seed, alias.geo.clone()));

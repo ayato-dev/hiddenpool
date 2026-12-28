@@ -1,8 +1,8 @@
-//! The whole machine for `AliasMode`: what a page, its workers and the headers tell of a device
-//! that is not this computer. The engine takes from this computer whatever is missing here, so
-//! everything that differs between devices has to be said.
+//! The whole machine for `AliasMode`: what a page, its workers and the headers tell of a device. The
+//! engine takes from this computer whatever is missing here, so everything that differs between
+//! devices has to be said, and of this computer all that would give the person away.
 
-use hp_domain::identity::{Device, DeviceKind, Gpu, Identity, Machine, OsFamily, user_agent};
+use hp_domain::identity::{Device, DeviceKind, Gpu, Identity, Machine, Os, OsFamily, user_agent};
 use hp_domain::profile::EngineId;
 use serde_json::{Map, Value, json};
 
@@ -202,11 +202,6 @@ const PHONE_EXTENSIONS: [&str; 23] = [
     "WEBGL_multi_draw",
 ];
 
-/// Whether the engine has to be told the whole machine instead of drawing it from the seed.
-pub fn is_needed(identity: &Identity) -> bool {
-    identity.device.is_some() || identity.user_agent.is_some()
-}
-
 pub fn describe(launch: &Launch<'_>) -> Value {
     let identity = launch.identity;
     let own = identity.user_agent.as_deref();
@@ -232,7 +227,7 @@ pub fn describe(launch: &Launch<'_>) -> Value {
             tell("memory", json!({ "total_bytes": bytes }));
         }
         if !fonts.is_empty() {
-            let generic = generic_fonts(identity.kind());
+            let generic = generic_fonts(kind_of(identity));
             tell(
                 "fonts",
                 json!({ "enumeration_allowlist": fonts, "generic_family_map": generic }),
@@ -246,29 +241,42 @@ pub fn describe(launch: &Launch<'_>) -> Value {
             json!({ "accept_languages": languages, "timezone": geo.time_zone }),
         );
     }
-    if let Some(screen) = screen(launch) {
-        tell("screen", screen);
+    tell("screen", screen(launch));
+    for (key, value) in around(identity) {
+        tell(key, value);
     }
-    if let Some(device) = &identity.device {
-        for (key, value) in of_device(device, identity) {
-            tell(key, value);
-        }
+    for (key, value) in card(identity, OsFamily::HERE) {
+        tell(key, value);
     }
     Value::Object(machine)
 }
 
-fn screen(launch: &Launch<'_>) -> Option<Value> {
+/// What this computer is by its system.
+fn kind_of(identity: &Identity) -> DeviceKind {
+    match (identity.kind(), identity.os.family) {
+        (DeviceKind::This, OsFamily::Macos) => DeviceKind::Mac,
+        (DeviceKind::This, _) => DeviceKind::Windows,
+        (kind, _) => kind,
+    }
+}
+
+/// The scale and the colours of this computer are those of its monitor, and what its bars leave of the
+/// screen is what a window can fill.
+fn screen(launch: &Launch<'_>) -> Value {
     let identity = launch.identity;
-    let size = identity.screen?;
-    let (top, below) = launch.bars();
-    let mut screen = json!({
-        "width": size.width,
-        "height": size.height,
-        "avail_width": size.width,
-        "avail_height": size.height.saturating_sub(top + below),
-        "avail_left": 0,
-        "avail_top": top,
-    });
+    // Whatever stands beside the monitor here.
+    let mut screen = json!({ "is_extended": false });
+    if let Some(size) = identity.screen {
+        screen["width"] = json!(size.width);
+        screen["height"] = json!(size.height);
+    }
+    if let Some(size) = launch.other_screen() {
+        let (top, below) = launch.bars();
+        screen["avail_width"] = json!(size.width);
+        screen["avail_height"] = json!(size.height.saturating_sub(top + below));
+        screen["avail_left"] = json!(0);
+        screen["avail_top"] = json!(top);
+    }
     if let Some(device) = &identity.device {
         let is_mac = device.kind == DeviceKind::Mac;
         let is_wide = is_mac || device.kind == DeviceKind::Iphone;
@@ -276,36 +284,34 @@ fn screen(launch: &Launch<'_>) -> Option<Value> {
         screen["color_depth"] = json!(if is_mac { 30 } else { 24 });
         screen["color_gamut"] = json!(if is_wide { "p3" } else { "srgb" });
         screen["hdr"] = json!(false);
-        // Whatever stands beside the monitor here.
-        screen["is_extended"] = json!(false);
     }
-    Some(screen)
+    screen
 }
 
-fn of_device(device: &Device, identity: &Identity) -> Vec<(&'static str, Value)> {
-    let family = identity.os.family;
-    let version = identity.os.version.as_str();
-    let (pointer, hover) = if device.kind.is_phone() {
+/// The system and what is plugged in. Around this computer there are only the usual things: all
+/// profiles of a person would have the real ones in common, and the charge of one battery.
+fn around(identity: &Identity) -> [(&'static str, Value); 9] {
+    let kind = kind_of(identity);
+    let device = identity.device.as_ref();
+    let (pointer, hover) = if kind.is_phone() {
         ("coarse", false)
     } else {
         ("fine", true)
     };
-    // Only a phone tells sites its model, and every iPhone the same one.
-    let model = match device.kind {
-        DeviceKind::Android => &*device.model,
-        DeviceKind::Iphone => "iPhone",
-        _ => "",
-    };
-    let mut told = vec![
-        ("platform", platform(device, family, version, model)),
-        ("battery", battery(device.battery)),
-        ("media", inputs(device)),
-        ("speech", json!({ "voices": voices(device.kind) })),
+    let inputs = device.map_or_else(
+        || inputs(kind, "", 1, 1),
+        |device| inputs(kind, &device.model, device.cameras, device.microphones),
+    );
+    [
+        ("platform", platform(identity)),
+        ("battery", battery(device.and_then(|device| device.battery))),
+        ("media", inputs),
+        ("speech", json!({ "voices": voices(kind) })),
         (
             "audio",
-            json!({ "hardware_buffer_frames": sound_buffer(device.kind) }),
+            json!({ "hardware_buffer_frames": sound_buffer(kind) }),
         ),
-        ("keyboard", json!({ "layout_map": keyboard(device.kind) })),
+        ("keyboard", json!({ "layout_map": keyboard(kind) })),
         ("input", json!({ "pointer_type": pointer, "hover": hover })),
         (
             "network",
@@ -317,9 +323,7 @@ fn of_device(device: &Device, identity: &Identity) -> Vec<(&'static str, Value)>
             }),
         ),
         ("theme", json!({ "prefers_dark": false })),
-    ];
-    told.extend(card(identity, OsFamily::HERE));
-    told
+    ]
 }
 
 /// How much sound goes to the system at once, in frames: a page hears it as the delay. Computers
@@ -399,35 +403,49 @@ fn card(identity: &Identity, here: OsFamily) -> Vec<(&'static str, Value)> {
 }
 
 /// What the headers `Sec-CH-UA-*` tell too.
-fn platform(device: &Device, family: OsFamily, version: &str, model: &str) -> Value {
-    let (name, architecture, bitness, version) = match family {
-        // The number Windows gives itself inside.
-        OsFamily::Windows if version == "10" => ("Windows", "x86", "64", "10.0.0".to_owned()),
-        OsFamily::Windows => ("Windows", "x86", "64", "19.0.0".to_owned()),
-        OsFamily::Macos => {
-            let processor = if has_chip_of_apple(&device.gpu) {
-                "arm"
-            } else {
-                "x86"
-            };
-            ("macOS", processor, "64", format!("{version}.0"))
-        }
-        OsFamily::Linux => ("Linux", "x86", "64", String::new()),
-        OsFamily::Android => ("Android", "", "", format!("{version}.0.0")),
-        OsFamily::Ios => ("iOS", "", "", format!("{version}.0")),
+fn platform(identity: &Identity) -> Value {
+    let Os { family, version } = &identity.os;
+    let name = match family {
+        OsFamily::Windows => "Windows",
+        OsFamily::Macos => "macOS",
+        OsFamily::Linux => "Linux",
+        OsFamily::Android => "Android",
+        OsFamily::Ios => "iOS",
     };
-    let is_phone = device.kind.is_phone();
-    json!({
+    let is_phone = identity.kind().is_phone();
+    let mut platform = json!({
         "name": name,
         "navigator_platform": family.platform(),
-        "version": version,
-        "architecture": architecture,
-        "bitness": bitness,
-        "model": model,
+        "model": "",
         "mobile": is_phone,
         "form_factors": [if is_phone { "Mobile" } else { "Desktop" }],
         "wow64": false,
-    })
+    });
+    // Those of this computer the browser finds out by itself.
+    if let Some(device) = &identity.device {
+        let (architecture, bitness, version) = match family {
+            // The number Windows gives itself inside.
+            OsFamily::Windows if version == "10" => ("x86", "64", "10.0.0".to_owned()),
+            OsFamily::Windows => ("x86", "64", "19.0.0".to_owned()),
+            OsFamily::Macos if has_chip_of_apple(&device.gpu) => {
+                ("arm", "64", format!("{version}.0"))
+            }
+            OsFamily::Macos => ("x86", "64", format!("{version}.0")),
+            OsFamily::Linux => ("x86", "64", String::new()),
+            OsFamily::Android => ("", "", format!("{version}.0.0")),
+            OsFamily::Ios => ("", "", format!("{version}.0")),
+        };
+        platform["architecture"] = json!(architecture);
+        platform["bitness"] = json!(bitness);
+        platform["version"] = json!(version);
+        // Only a phone tells sites its model, and every iPhone the same one.
+        match device.kind {
+            DeviceKind::Android => platform["model"] = json!(device.model),
+            DeviceKind::Iphone => platform["model"] = json!("iPhone"),
+            _ => {}
+        }
+    }
+    platform
 }
 
 /// The cards of one maker whose numbers begin with the same digits are one family.
@@ -600,20 +618,20 @@ fn battery(charge: Option<u8>) -> Value {
 }
 
 /// Pages learn the names only from a person who lets them listen.
-fn inputs(device: &Device) -> Value {
-    let (microphone, speaker) = match device.kind {
-        DeviceKind::Mac if device.model.starts_with("air") => (
+fn inputs(kind: DeviceKind, model: &str, cameras: u8, microphones: u8) -> Value {
+    let (microphone, speaker) = match kind {
+        DeviceKind::Mac if model.starts_with("air") => (
             "MacBook Air Microphone (Built-in)",
             "MacBook Air Speakers (Built-in)",
         ),
-        DeviceKind::Mac if device.model.starts_with("imac") => {
+        DeviceKind::Mac if model.starts_with("imac") => {
             ("iMac Microphone (Built-in)", "iMac Speakers (Built-in)")
         }
         // What stands beside it is plugged in.
-        DeviceKind::Mac if device.model.starts_with("mini") => {
+        DeviceKind::Mac if model.starts_with("mini") => {
             ("USB Microphone", "Mac mini Speakers (Built-in)")
         }
-        DeviceKind::Mac if device.model.starts_with("studio") => {
+        DeviceKind::Mac if model.starts_with("studio") => {
             ("USB Microphone", "Mac Studio Speakers (Built-in)")
         }
         DeviceKind::Mac => (
@@ -632,12 +650,12 @@ fn inputs(device: &Device) -> Value {
         ),
     };
     let mut devices = Vec::new();
-    for count in 0..device.microphones {
+    for count in 0..microphones {
         let group = format!("sound-{count}");
         devices.push(json!({ "kind": "audioinput", "label": microphone, "group": group }));
     }
-    for count in 0..device.cameras {
-        let (label, facing) = match (device.kind, count) {
+    for count in 0..cameras {
+        let (label, facing) = match (kind, count) {
             (DeviceKind::Iphone, 0) => ("Front Camera".to_owned(), "user"),
             (DeviceKind::Iphone, _) => ("Back Camera".to_owned(), "environment"),
             (DeviceKind::Android, 0) => ("camera 1, facing front".to_owned(), "user"),
@@ -655,8 +673,8 @@ fn inputs(device: &Device) -> Value {
     }
     devices.push(json!({ "kind": "audiooutput", "label": speaker, "group": "sound-0" }));
     json!({
-        "audioinput_count": device.microphones,
-        "videoinput_count": device.cameras,
+        "audioinput_count": microphones,
+        "videoinput_count": cameras,
         "audiooutput_count": 1,
         "devices": devices,
     })
@@ -739,11 +757,11 @@ fn keyboard(kind: DeviceKind) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use base64::Engine as _;
-    use hp_domain::identity::{Os, ScreenSize};
+    use hp_domain::identity::ScreenSize;
     use hp_domain::profile::LaunchOptions;
 
     use super::*;
-    use crate::launch::tests::{identity, launch};
+    use crate::launch::tests::{identity, launch, monitor};
 
     fn device(kind: DeviceKind, model: &str, renderer: &str) -> Identity {
         let mut identity = identity(Machine::AliasMode {
@@ -779,7 +797,7 @@ mod tests {
         let identity = device(DeviceKind::Android, "Pixel 8", "Mali-G715");
         let options = LaunchOptions::default();
         let machine = describe(&launch(&identity, &options));
-        assert!(is_needed(&identity));
+        assert!(!identity.is_drawn());
         let agent = machine["browser"]["user_agent"].as_str().unwrap();
         assert!(agent.contains("Android 10; K") && agent.contains("Chrome/159.0.0.0 Mobile"));
         let platform = &machine["platform"];
@@ -827,13 +845,7 @@ mod tests {
         assert!(!has(&mac["webgpu"]["features"], "texture-compression-astc"));
         assert_eq!(mac["webgpu"]["info"]["architecture"], "rdna-1");
         let processor = |renderer| {
-            let identity = device(DeviceKind::Mac, "pro-16-2019", renderer);
-            let told = platform(
-                identity.device.as_ref().unwrap(),
-                OsFamily::Macos,
-                "26.2",
-                "",
-            );
+            let told = platform(&device(DeviceKind::Mac, "pro-16-2019", renderer));
             (told["architecture"].clone(), told["model"].clone())
         };
         assert_eq!(processor(amd), (json!("x86"), json!("")));
@@ -1050,17 +1062,66 @@ mod tests {
         }
     }
 
+    /// Whatever all profiles of a person would have in common besides the graphics card.
     #[test]
-    fn this_computer_with_other_words_keeps_its_own_things() {
-        let mut identity = identity(Machine::ALIASMODE);
-        assert!(!is_needed(&identity));
-        identity.user_agent = Some("Mozilla/5.0 (Windows NT 10.0) Chrome/1.0.0.0".into());
+    fn this_computer_shows_itself_and_nothing_of_the_person() {
+        let machine = |fonts: &[&str]| Machine::AliasMode {
+            cores: None,
+            memory: None,
+            fonts: fonts.iter().copied().map(str::to_owned).collect(),
+        };
+        let mut this = identity(machine(&["Arial"]));
         let options = LaunchOptions::default();
-        let machine = describe(&launch(&identity, &options));
-        let agent = "Mozilla/5.0 (Windows NT 10.0) Chrome/159.0.0.0";
-        assert_eq!(machine["browser"]["user_agent"], agent);
-        for missing in ["gpu", "platform", "battery", "cpu"] {
-            assert!(machine.get(missing).is_none(), "{missing}");
+        for agent in [None, Some("Mozilla/5.0 (Windows NT 10.0) Chrome/1.0.0.0")] {
+            this.user_agent = agent.map(str::to_owned);
+            assert!(!this.is_drawn());
+            let told = describe(&launch(&this, &options));
+            let named = told["browser"]["user_agent"].as_str().unwrap();
+            assert!(named.contains("Chrome/159.0.0.0"), "{named}");
+            assert_eq!(told["battery"], json!({ "present": false }));
+            assert_eq!(told["media"]["videoinput_count"], 1);
+            assert_eq!(told["fonts"]["enumeration_allowlist"], json!(["Arial"]));
+            assert_eq!(told["screen"]["is_extended"], false);
+            for usual in ["speech", "audio", "keyboard", "network", "theme"] {
+                assert!(told[usual].is_object(), "{usual}");
+            }
+            // The browser and its headers know them better.
+            for real in [
+                "gpu",
+                "webgpu",
+                "gl_limits",
+                "gl_extensions",
+                "cpu",
+                "memory",
+            ] {
+                assert!(told.get(real).is_none(), "{real}");
+            }
+            for (part, real) in [
+                ("platform", "version"),
+                ("platform", "architecture"),
+                ("screen", "device_pixel_ratio"),
+                ("screen", "avail_height"),
+            ] {
+                assert!(told[part].get(real).is_none(), "{part}.{real}");
+            }
         }
+        this.os.family = OsFamily::Macos;
+        let told = describe(&launch(&this, &options));
+        assert_eq!(told["platform"]["name"], "macOS");
+        assert_eq!(told["keyboard"]["layout_map"]["IntlBackslash"], "§");
+        assert_eq!(told["audio"]["hardware_buffer_frames"], 256);
+        // Beside another screen the monitor and its bars do not show.
+        let real = this.screen.map(monitor);
+        this.screen = Some(ScreenSize {
+            width: 1440,
+            height: 900,
+        });
+        let smaller = Launch {
+            monitor: real,
+            ..launch(&this, &options)
+        };
+        let told = describe(&smaller);
+        assert_eq!(told["screen"]["width"], 1440);
+        assert!(told["screen"]["avail_height"].as_u64().unwrap() < 900);
     }
 }

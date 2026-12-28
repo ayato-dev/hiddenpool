@@ -10,7 +10,7 @@ use hp_domain::identity::{
 use hp_domain::profile::EngineId;
 use hp_fingerprint::{
     Draw, built, choices, edited, generate, grown_into, languages, outgrown, stock_fonts,
-    taken_over,
+    taken_over, whole,
 };
 
 /// What the seed 07…07 draws for its hardware, worked out by a separate implementation of
@@ -171,11 +171,59 @@ fn an_identity_tells_the_truth_about_the_system_and_the_screen() {
             height: 1152
         })
     );
-    assert_eq!(identity.machine, Machine::ALIASMODE);
+    // The processor and the memory go with the real graphics card, the fonts tell nothing of the person.
+    let machine = Machine::AliasMode {
+        cores: None,
+        memory: None,
+        fonts: stock_fonts(&windows("11"), &computer().fonts),
+    };
+    assert_eq!(identity.machine, machine);
+    assert!(!identity.is_drawn());
     let geo = identity.geo.unwrap();
     assert_eq!(geo.time_zone, "Europe/Berlin");
     assert_eq!(geo.languages[0], "de-DE");
     assert_eq!(identity.created_at, 5);
+}
+
+/// Sites know such a profile from version 0.2.2 or older by the machine the engine drew.
+#[test]
+fn a_profile_the_engine_has_drawn_stays_as_it_is() {
+    let old = Identity {
+        machine: Machine::ALIASMODE,
+        ..generate(
+            &EngineId::ALIASMODE,
+            DeviceKind::This,
+            &computer(),
+            seed(1),
+            5,
+        )
+    };
+    assert!(old.is_drawn());
+    assert_eq!(outgrown(&old, &computer()), []);
+    assert_eq!(whole(old.clone(), &computer()), old);
+    let edit = |edit: &str| {
+        let edit: IdentityEdit = serde_json::from_str(edit).unwrap();
+        edited(&old, &edit, &computer()).unwrap()
+    };
+    assert!(edit(r#"{ "cores": 8 }"#).is_drawn());
+    let fonts = |identity: &Identity| match &identity.machine {
+        Machine::AliasMode { fonts, .. } | Machine::Camoucat { fonts, .. } => fonts.clone(),
+    };
+    // With words of its own the browser is told everything, and the fonts of the person are not to show.
+    let agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0.0.0 Safari/537.36";
+    let own = edit(&format!(r#"{{ "user_agent": "{agent}" }}"#));
+    let stock = stock_fonts(&computer().os, &computer().fonts);
+    assert_eq!((own.is_drawn(), fonts(&own)), (false, stock.clone()));
+    let from_before = Identity {
+        user_agent: own.user_agent.clone(),
+        ..old.clone()
+    };
+    assert_eq!(whole(from_before, &computer()), own);
+    // The person agrees to a change after the computer has got another Windows.
+    let mut updated = old;
+    updated.os = windows("10");
+    let fitted = grown_into(&updated, &computer());
+    assert_eq!((fitted.is_drawn(), fonts(&fitted)), (false, stock));
 }
 
 #[test]

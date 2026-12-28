@@ -273,14 +273,11 @@ async fn a_new_profile_takes_the_place_of_its_proxy() {
     shop.runs("fail").await;
     let args = shop.args().unwrap();
     for wanted in [
-        "--fingerprint-timezone=America/Chicago",
-        "--fingerprint-locale=en-US,en",
-        "--proxy-bypass-list=<-loopback>",
+        r#""timezone":"America/Chicago""#,
+        r#""accept_languages":"en-US,en""#,
+        "--proxy-bypass-list=<-loopback>\n",
     ] {
-        assert!(
-            args.lines().any(|arg| arg == wanted),
-            "no {wanted} in {args}"
-        );
+        assert!(args.contains(wanted), "no {wanted} in {args}");
     }
     assert!(!args.contains("--disable-quic"), "the datagrams came back");
 
@@ -336,17 +333,13 @@ async fn a_proxy_that_moved_is_a_question() {
     assert!(
         shop.args()
             .unwrap()
-            .contains("--fingerprint-timezone=America/Chicago")
+            .contains(r#""timezone":"America/Chicago""#)
     );
     shop.close().await;
     shop.runs("fail").await;
     shop.close().await;
     shop.runs("align").await;
-    assert!(
-        shop.args()
-            .unwrap()
-            .contains("--fingerprint-timezone=Asia/Tokyo")
-    );
+    assert!(shop.args().unwrap().contains(r#""timezone":"Asia/Tokyo""#));
     shop.close().await;
     shop.outside.exits_at(CHICAGO.ip).await;
     shop.check().await;
@@ -437,11 +430,7 @@ async fn addresses_of_one_place_are_one_place() {
         .says("b.test", page_with(&OSAKA.ip.to_string()))
         .await;
     shop.runs("fail").await;
-    assert!(
-        shop.args()
-            .unwrap()
-            .contains("--fingerprint-timezone=Asia/Tokyo")
-    );
+    assert!(shop.args().unwrap().contains(r#""timezone":"Asia/Tokyo""#));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -472,8 +461,8 @@ async fn without_a_proxy_the_profile_takes_the_place_of_the_computer() {
     shop.core.computer_is_at(TOKYO.ip).await;
     shop.runs("fail").await;
     let args = shop.args().unwrap();
-    let wanted = "--fingerprint-timezone=Asia/Tokyo";
-    assert!(args.lines().any(|arg| arg == wanted), "{args}");
+    let wanted = r#""timezone":"Asia/Tokyo""#;
+    assert!(args.contains(wanted), "{args}");
     shop.close().await;
 
     // The VPN is off, or another one is on.
@@ -486,7 +475,7 @@ async fn without_a_proxy_the_profile_takes_the_place_of_the_computer() {
     assert!(
         shop.args()
             .unwrap()
-            .contains("--fingerprint-timezone=America/Chicago")
+            .contains(r#""timezone":"America/Chicago""#)
     );
 }
 
@@ -503,10 +492,7 @@ async fn an_unknown_place_of_the_computer_does_not_stop_anybody() {
     shop.core.computer_is_at(Ipv4Addr::new(9, 9, 9, 9)).await;
     shop.runs("fail").await;
     let args = shop.args().unwrap();
-    assert!(
-        args.contains("--fingerprint-timezone=Europe/Berlin"),
-        "{args}"
-    );
+    assert!(args.contains(r#""timezone":"Europe/Berlin""#), "{args}");
     assert!(!args.contains("--fingerprint-webrtc-ip"), "{args}");
     assert!(!args.contains("--disable-quic"), "the datagrams came back");
     shop.close().await;
@@ -595,10 +581,8 @@ async fn profiles_in_tor_have_places_of_their_own() {
     ask(&shop.core, "profile_update", patch).await;
     let zone = |shop: &Shop| {
         let args = shop.args().unwrap();
-        let zone = args
-            .lines()
-            .find_map(|arg| arg.strip_prefix("--fingerprint-timezone="));
-        zone.unwrap().to_owned()
+        let machine: Value = serde_json::from_str(args.lines().last().unwrap()).unwrap();
+        machine["locale"]["timezone"].as_str().unwrap().to_owned()
     };
     shop.runs("fail").await;
     assert_eq!(zone(&shop), "America/Chicago");
@@ -664,8 +648,8 @@ async fn a_profile_goes_through_a_server_of_xray() {
 
     shop.runs("fail").await;
     let args = shop.args().unwrap();
-    let wanted = "--fingerprint-timezone=Asia/Tokyo";
-    assert!(args.lines().any(|arg| arg == wanted), "{args}");
+    let wanted = r#""timezone":"Asia/Tokyo""#;
+    assert!(args.contains(wanted), "{args}");
     // Neither the port of the profile nor that of Xray can be noticed by a page.
     let closed = args
         .lines()
@@ -761,8 +745,8 @@ async fn a_profile_goes_through_the_vpn_of_a_file() {
     ask(&shop.core, "profile_update", patch).await;
     shop.runs("fail").await;
     let args = shop.args().unwrap();
-    let wanted = "--fingerprint-timezone=Asia/Tokyo";
-    assert!(args.lines().any(|arg| arg == wanted), "{args}");
+    let wanted = r#""timezone":"Asia/Tokyo""#;
+    assert!(args.contains(wanted), "{args}");
     shop.close().await;
 
     let wrong = json!({ "text": vpn.conf().replace("Endpoint", "Ende") });
@@ -789,11 +773,8 @@ async fn without_a_proxy_a_profile_follows_the_proxy_of_windows() {
         *WINDOWS.lock().unwrap() = Some(clash.to_string());
         shop.runs("align").await;
         let args = shop.args().unwrap();
-        let wanted = format!("--fingerprint-timezone={zone}");
-        assert!(
-            args.lines().any(|arg| arg == wanted),
-            "no {wanted} in {args}"
-        );
+        let wanted = format!(r#""timezone":"{zone}""#);
+        assert!(args.contains(&wanted), "no {wanted} in {args}");
         shop.close().await;
     }
 }

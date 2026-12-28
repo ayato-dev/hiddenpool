@@ -184,13 +184,16 @@ impl Parts<'_> {
         rows
     }
 
-    /// What is shown for a part nobody has chosen: as this computer, the browser draws it.
+    /// What is shown for a part nobody has chosen.
     pub fn drawn(&self) -> SharedString {
+        if !self.identity.is_drawn() {
+            return text("as_computer", self.cx);
+        }
         let browser = engine_name(self.engine);
         i18n::text_with("profiles.fingerprint.drawn", "browser", &browser, self.cx)
     }
 
-    /// A row of numbers. 0 stands for what the browser decides.
+    /// A row of numbers. 0 stands for that of this computer.
     fn numbers(
         &self,
         id: &'static str,

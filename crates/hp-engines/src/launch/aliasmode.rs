@@ -1,5 +1,4 @@
-//! `AliasMode` (02 §6): the fingerprint goes into the arguments. This computer is drawn by the
-//! engine from the seed; another device is told whole, see [`machine`].
+//! `AliasMode` (02 §6): the fingerprint goes into the arguments, see [`machine`].
 
 mod machine;
 
@@ -142,10 +141,7 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
     let mut add = |arg: String| args.push(arg.into());
     add("--no-first-run".to_owned());
     add("--no-default-browser-check".to_owned());
-    if machine::is_needed(identity) {
-        let machine = STANDARD.encode(machine::describe(launch).to_string());
-        add(format!("--apostate-profile={machine}"));
-    } else {
+    if identity.is_drawn() {
         add(format!("--fingerprint={}", identity.seed.to_hex()));
         let platform = match identity.os.family {
             OsFamily::Windows | OsFamily::Android | OsFamily::Ios => "windows",
@@ -174,6 +170,9 @@ fn arguments(launch: &Launch<'_>, cores: Option<u16>, memory: Option<u16>) -> Ve
             add(format!("--fingerprint-locale={}", geo.languages.join(",")));
             add(format!("--fingerprint-timezone={}", geo.time_zone));
         }
+    } else {
+        let machine = STANDARD.encode(machine::describe(launch).to_string());
+        add(format!("--apostate-profile={machine}"));
     }
     if identity.noise {
         // Being there is enough: any value would switch it on as well.

@@ -77,7 +77,7 @@ A fingerprint is created together with the profile, and its language and time zo
 
 | Device | What sites see | Keep in mind |
 |---|---|---|
-| Real | The graphics card and screen of your computer | Raises the fewest questions, but such profiles look alike. To tell them apart, set **Canvas and audio** to **Noise, unique to each profile** |
+| Real | Your computer: its graphics card, processor, memory, screen and version of the system. Fonts, cameras and microphones are the usual ones, not yours | Raises the fewest questions, but such profiles look alike. To tell them apart, set **Canvas and audio** to **Noise, unique to each profile** |
 | Windows | Another computer, different for every profile | |
 | Mac | Another Mac: an Intel one if your computer has an Intel or AMD processor, an Apple silicon one on a Mac with Apple silicon | Sites can recognize a processor by how it computes, so you can't choose the other kind |
 | Linux | Another computer running Linux | Few visitors use it |

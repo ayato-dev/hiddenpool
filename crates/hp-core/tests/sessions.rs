@@ -144,10 +144,7 @@ async fn a_profile_opens_and_closes() {
     launch(&core, &card).await;
     until(&core, &card, runs).await;
     let args = std::fs::read_to_string(data(&core, &card).join("args.txt")).unwrap();
-    assert!(
-        args.contains("--fingerprint-timezone=Europe/Berlin"),
-        "{args}"
-    );
+    assert!(args.contains(r#""timezone":"Europe/Berlin""#), "{args}");
     assert!(answers(port(&core, &card)).await);
     // Asking for an open one again changes nothing.
     launch(&core, &card).await;
@@ -622,8 +619,8 @@ async fn a_disposable_profile_begins_from_nothing_each_time() {
             );
         }
         let args = std::fs::read_to_string(data(&core, &card).join("args.txt")).unwrap();
-        let seed = args.lines().find(|arg| arg.starts_with("--fingerprint="));
-        seeds.push(seed.unwrap().to_owned());
+        let machine: Value = serde_json::from_str(args.lines().last().unwrap()).unwrap();
+        seeds.push(machine["id"].clone());
         until(&core, &card, |state| state.is_none()).await;
         // "Erase" means now, not at the next start.
         assert!(!data(&core, &card).exists());
@@ -649,7 +646,7 @@ async fn nobody_learns_later_what_a_disposable_profile_has_passed_for() {
     until(&core, &card, runs).await;
     let seen = fingerprint(&core, &card).await["identity"]["seed"].take();
     let args = std::fs::read_to_string(data(&core, &card).join("args.txt")).unwrap();
-    assert!(args.contains("--fingerprint="));
+    assert!(args.contains(seen.as_str().unwrap()), "{args}");
     // What the browser throws down lies where it is erased with the rest.
     assert!(data(&core, &card).with_file_name("tmp").is_dir());
     stop(&core, &card, false).await;

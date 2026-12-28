@@ -28,7 +28,7 @@ use hp_domain::profile::EngineId;
 
 pub use devices::models;
 pub use draw::Draw;
-pub use edit::{built, edited, grown_into, outgrown};
+pub use edit::{built, edited, grown_into, outgrown, whole};
 pub use fonts::stock_fonts;
 pub use geo::{GeoBase, GeoError};
 pub use languages::languages;
@@ -106,12 +106,18 @@ fn of_this_computer(
     seed: IdentitySeed,
     now_ms: i64,
 ) -> Identity {
+    let fonts = stock_fonts(&computer.os, &computer.fonts);
     let machine = if *engine == EngineId::ALIASMODE {
-        Machine::ALIASMODE
+        // It names the graphics card, and what else is in the computer has to go with that.
+        Machine::AliasMode {
+            cores: None,
+            memory: None,
+            fonts,
+        }
     } else {
         Machine::Camoucat {
             cores: cores(&seed, computer.cores),
-            fonts: stock_fonts(&computer.os, &computer.fonts),
+            fonts,
         }
     };
     let geo = computer

@@ -17,6 +17,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - "Downloaded files" is a choice of its own when you export or import profiles. They went along with the cookies before, and nothing said so.
 - After an export, HiddenPool names the extensions you installed inside Chrome itself: they have to be installed again on the other computer.
 - "Restore previous" shows the device of each fingerprint beside its time.
+- When a local client such as Happ or Clash is switched off and lets traffic through directly, HiddenPool asks before it opens a profile behind it. If it cannot tell for sure, it says that the proxy may be switched off, and asks once.
+- The window of a proxy shows its IPv6 address and warns when it comes out in another country. A WireGuard profile goes without IPv6 then.
 
 ### Changed
 
@@ -40,6 +42,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - A new file of a VPN you have already added replaces its settings: obfuscation, DNS, MTU. Before, the answer was "already added", and nothing changed.
 - HiddenPool no longer uses a proxy that is named only in the `HTTPS_PROXY` variable. It goes by the proxy of the system or the one chosen in Settings.
 - In the command line, `engine_install --wait` and `engine_check --wait` answer when the browser is installed or checked. `hiddenpool mcp` ends with code 5 when HiddenPool is not running or did not start in time.
+- The services that see the address of this computer are never asked about a proxy, so none of them can tell who is behind a profile.
+- A proxy in a Tailscale network is watched like one at home.
+- An agent needs the permission to go online without a proxy to open a profile behind a proxy that is switched off.
 
 ### Fixed
 
@@ -59,6 +64,10 @@ Kill switch:
 - When the local client was also the proxy of the whole computer, a change of its server was taken for a client that is switched off.
 - After a crash of HiddenPool, open browsers whose proxy had been edited meanwhile were closed, and new profiles without a proxy could pass by a system proxy switched on since.
 - A profile in Camoucat used an HTTP proxy that was typed into the settings of Firefox or came with imported data, instead of its own.
+- "Continue with the new IP address" and a change of the proxy could lead an open profile through a local client that was switched off. HiddenPool checks it first and says what sites would see.
+- Calls of an open profile could go past a local client after it had changed its server. They stop now.
+- A local client that came out at another address of your own provider was taken for its server, and one that let only IPv6 past its server went unnoticed.
+- Where one of the services that tell an IP address is blocked, HiddenPool noticed a change of the address late. It asks the next one after two seconds now.
 
 Traces outside the profile:
 
@@ -106,6 +115,8 @@ Network:
 - A download of an update, an extension or a subscription stayed with the old proxy when you chose another one.
 - On a Mac, HiddenPool ran out of open files at about forty profiles and could take a working browser for a closed one.
 - Problems with Tor and with the GeoIP database were explained with Xray and GitHub.
+- A page could tell by the time of the answer that addresses of the home network are closed. It waits now as it does without a proxy.
+- A SOCKS5 proxy that is silent about UDP held up the start of a profile. It takes three seconds at most now.
 
 Proxies and subscriptions:
 

@@ -7,8 +7,8 @@ use hp_domain::route::tor::{Bridges, Tor};
 use hp_domain::route::tunnel::{Tunnel, TunnelProblem};
 use hp_domain::route::xray::{ServerProblem, Speech};
 use hp_domain::route::{
-    CheckReport, ConfProblem, DatagramCheck, Exit, HopProblem, LineProblem, NetProblem, Place,
-    Protocol, ProxyProblem, RouteCard, Way,
+    Bare, CheckReport, ConfProblem, DatagramCheck, Exit, HopProblem, LineProblem, NetProblem,
+    Place, Protocol, ProxyProblem, RouteCard, Way,
 };
 
 use crate::ui::{Ui, engines, i18n};
@@ -158,8 +158,20 @@ pub fn program(program: &EngineVersion, cx: &App) -> Option<(SharedString, bool)
 
 /// Why profiles cannot go this way.
 pub fn trouble(report: &CheckReport, way: &Way, cx: &App) -> Option<SharedString> {
+    if report.bare == Bare::Yes {
+        return Some(i18n::text("broken.why.bare", cx));
+    }
     if report.works() {
-        return None;
+        // Where names are looked up here, pages simply go without IPv6 then.
+        let country = report.ipv6_country.as_ref();
+        let country = country.filter(|_| !matches!(way, Way::Tunnel(_)))?;
+        let country = self::country(country, cx);
+        return Some(i18n::text_with(
+            "proxies.problem.ipv6",
+            "country",
+            &country,
+            cx,
+        ));
     }
     Some(match report.problem {
         // A VPN server never says what it does not like.
@@ -212,7 +224,8 @@ pub fn net_problem(problem: NetProblem, cx: &App) -> SharedString {
         | NetProblem::SiteSilent
         | NetProblem::SiteNotFound
         | NetProblem::NoNetwork
-        | NetProblem::Forbidden => "exit_unknown",
+        | NetProblem::Forbidden
+        | NetProblem::Nowhere => "exit_unknown",
     };
     i18n::text(&format!("proxies.problem.{key}"), cx)
 }

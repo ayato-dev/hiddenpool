@@ -61,7 +61,7 @@ impl Datagrams {
         // Many servers answer "at my own address" with zeros, some with an address of their
         // home network. Neither may send our datagrams to this computer or its neighbours: they
         // go where the server has answered.
-        let found = dial::addresses(dialer, &relay.host, policy::allows_address).await;
+        let found = dial::addresses(dialer, &relay.host, policy::sift).await;
         let first = found.ok().and_then(|found| found.first().copied());
         let relay = SocketAddr::new(first.unwrap_or(server.ip()), relay.port);
         Ok(Self::Socks5 {
@@ -95,7 +95,7 @@ impl Datagrams {
                     if dialer.is_gone() {
                         return None;
                     }
-                    let found = dial::addresses(&*dialer, &host, policy::allows_address).await;
+                    let found = dial::addresses(&*dialer, &host, policy::sift).await;
                     let mut found = found.ok()?.into_iter();
                     found.find(|ip| ip.is_ipv4() || has_six).map(at)
                 })

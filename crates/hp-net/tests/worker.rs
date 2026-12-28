@@ -1,16 +1,21 @@
 //! The network process as the application sees it.
 #![allow(clippy::unwrap_used, reason = "a broken helper must fail its test")]
 
+use std::net::Ipv4Addr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::RouteId;
+use hp_domain::route::{CheckReport, DatagramCheck};
 use hp_ipc::server::HELLO;
 use hp_ipc::worker::{
     HEALTH, Hello, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN, LISTENER_SHUT, Listeners,
-    MAJOR, NOT_READY, PORT_UNAVAILABLE, ROUTE_FAILED, ROUTE_START, SHUTDOWN, STATE_DUMP,
-    STATS_TICK, UNAUTHORIZED, WorkerInit,
+    MAJOR, NOT_READY, PORT_UNAVAILABLE, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, SHUTDOWN,
+    STATE_DUMP, STATS_TICK, UNAUTHORIZED, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcError, RpcRequest};
+use hp_net::System;
+use hp_net::check::Services;
 use hp_net::worker::{self, WorkerExit};
 use hp_platform::pipe::{ClientEnd, PipeClient, pipe_name};
 use hp_platform::process::{SpawnSpec, spawn};
@@ -26,6 +31,13 @@ const SOON: Duration = Duration::from_secs(5);
 const KEY: &str = "the key of this start";
 
 fn start(hops: Vec<hp_domain::route::Hop>) -> (String, JoinHandle<WorkerExit>) {
+    start_among(Services::default(), hops)
+}
+
+fn start_among(
+    services: Services,
+    hops: Vec<hp_domain::route::Hop>,
+) -> (String, JoinHandle<WorkerExit>) {
     let worker_id = Uuid::new_v4();
     let pipe = pipe_name("0123456789abcdef", &format!("w-{}", worker_id.simple()));
     let init = WorkerInit {
@@ -42,7 +54,9 @@ fn start(hops: Vec<hp_domain::route::Hop>) -> (String, JoinHandle<WorkerExit>) {
     // As it goes through the standard input of a real process.
     let bytes = init.expose_for_bootstrap().unwrap();
     let init = worker::read_init(bytes.expose().as_slice()).unwrap();
-    (pipe, tokio::spawn(worker::run(init)))
+    let patience = Duration::from_secs(30);
+    let running = worker::run_with(init, Arc::new(|| Arc::new(System)), services, patience);
+    (pipe, tokio::spawn(running))
 }
 
 /// A program that lives for a minute.
@@ -99,7 +113,7 @@ impl App {
     }
 
     async fn open(&self, id: Uuid, port: u16, avoid: &[u16]) -> Result<u16, RpcError> {
-        let params = json!({ "listener_id": id, "port": port, "avoid_ports": avoid, "datagrams": true,
+        let params = json!({ "listener_id": id, "port": port, "avoid_ports": avoid, "datagrams": true, "ipv6": true,
                 "is_shut": false });
         let opened = self.call(LISTENER_OPEN, params).await?;
         Ok(opened["port"].as_u64().unwrap().try_into().unwrap())
@@ -217,6 +231,70 @@ async fn an_entrance_opens_counts_and_closes() {
         timeout(SOON, running).await.unwrap().unwrap(),
         WorkerExit::Done
     );
+}
+
+/// A glance is enough to see that a program beside us sends datagrams past its server by now.
+#[tokio::test]
+async fn a_glance_follows_the_datagrams_of_a_program_beside_us() {
+    let (server, ours) = (
+        Ipv4Addr::new(198, 51, 100, 1),
+        Ipv4Addr::new(203, 0, 113, 7),
+    );
+    let outside = Outside::default();
+    outside.exits_at(server).await;
+    let socks = proxy(&outside, Kind::Socks5, "", "").await;
+    let (pipe, _running) = start_among(Outside::services(), vec![hop(Kind::Socks5, socks, "", "")]);
+    let app = App::enter(&pipe).await;
+    let id = Uuid::new_v4();
+    app.open(id, 0, &[]).await.unwrap();
+    let looks = async |depth: &str| {
+        let wanted = json!({ "depth": depth, "now_ms": 1, "listener_id": id });
+        let report = app.call(ROUTE_CHECK, wanted).await.unwrap();
+        let report: CheckReport = serde_json::from_value(report).unwrap();
+        assert_eq!(report.ip(), Some(server.into()));
+        (report.datagrams, app.dump().await.listeners[0].datagrams)
+    };
+    assert_eq!(looks("glance").await, (DatagramCheck::Yes, true));
+    outside.stun("stun.test", ours).await;
+    let elsewhere = DatagramCheck::OtherAddress { ip: ours.into() };
+    assert_eq!(looks("glance").await, (elsewhere, false));
+    // Whoever they show this computer to is not asked again and again.
+    outside.asked();
+    assert_eq!(looks("glance").await, (DatagramCheck::No, false));
+    let asked = outside.asked();
+    assert!(!asked.iter().any(|name| name == "stun.test"), "{asked:?}");
+    // What is written down of the proxy has to be true all the same.
+    assert_eq!(looks("launch").await, (elsewhere, false));
+}
+
+/// They end for good, so a hiccup of the way must not be enough.
+#[tokio::test]
+async fn one_silence_does_not_end_the_datagrams() {
+    let outside = Outside::default();
+    let server = Ipv4Addr::new(198, 51, 100, 1);
+    outside.exits_at(server).await;
+    let socks = proxy(&outside, Kind::Socks5, "", "").await;
+    let (pipe, _running) = start_among(Outside::services(), vec![hop(Kind::Socks5, socks, "", "")]);
+    let app = App::enter(&pipe).await;
+    let id = Uuid::new_v4();
+    app.open(id, 0, &[]).await.unwrap();
+    let nobody = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    for comes_back in [true, false] {
+        outside.names("stun.test", nobody.local_addr().unwrap());
+        let wanted = json!({ "depth": "glance", "now_ms": 1, "listener_id": id });
+        let back = async {
+            // By then nobody waits for the first answer any more.
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            if comes_back {
+                outside.stun("stun.test", server).await;
+            }
+        };
+        let (report, ()) = tokio::join!(app.call(ROUTE_CHECK, wanted), back);
+        report.unwrap();
+        assert_eq!(app.dump().await.listeners[0].datagrams, comes_back);
+    }
 }
 
 #[tokio::test]

@@ -18,6 +18,7 @@ use hp_domain::command::fingerprints::{
 use hp_domain::command::profiles::{
     GroupCreate, ProfileClone, ProfilePatch, ProfileTrash, ProfileUpdate, StageCreate,
 };
+use hp_domain::command::routes::RouteCreate;
 use hp_domain::engine::EngineState;
 use hp_domain::error::{CommandError, ErrorCode};
 use hp_domain::identity::{Computer, DeviceKind, DeviceParts, Monitor, Os, OsFamily};
@@ -25,8 +26,9 @@ use hp_domain::profile::{
     EngineId, GroupName, LabelColor, ProfileKind, ProfileName, Shape, StageName,
 };
 use hp_domain::session::{LaunchProblem, NetworkState, Session, SessionState};
-use hp_domain::settings::{ListOrder, ProfileListSettings};
+use hp_domain::settings::{DirectPolicy, ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
+use serde_json::json;
 
 use super::screen::{ProfilesScreen, Work};
 use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening, presets};
@@ -523,6 +525,43 @@ fn a_question_that_comes_back_at_once_is_asked_again(cx: &mut TestAppContext) {
     });
     page.settle();
     assert!(page.has_dialog());
+}
+
+/// Whoever has forbidden to go without a proxy is offered no way around that.
+#[gpui_kit::test]
+fn a_proxy_that_is_switched_off_is_asked_about(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1)[0].id;
+    let proxy = json!({ "kind": "proxy", "protocol": "socks5", "host": "127.0.0.1", "port": 1080 });
+    let proxy = serde_json::from_value::<RouteCreate>(proxy).unwrap();
+    let patch = json!({ "profile_id": id, "patch": { "route_id": page.ask(proxy).id } });
+    page.ask(serde_json::from_value::<ProfileUpdate>(patch).unwrap());
+    let asks = |is_sure| {
+        let problem = LaunchProblem::Bare {
+            is_sure,
+            place: None,
+        };
+        vec![session(id, SessionState::Failed(problem))]
+    };
+    page.press("home");
+    page.press("secondary-enter");
+    page.click("browser-yes");
+    page.hear(asks(true));
+    page.click("gate-bare");
+    let waits = SessionState::AwaitsBrowser;
+    assert_eq!(page.lists().session(id), Some(&waits));
+
+    page.window.update(|_, cx| {
+        let settings = Ui::global(cx).settings.clone();
+        settings.update(cx, |settings, cx| {
+            settings.set_direct_policy(DirectPolicy::Deny, cx);
+        });
+    });
+    page.settle();
+    page.hear(asks(false));
+    assert!(page.has_dialog());
+    assert!(page.window.debug_bounds("gate-bare").is_none());
+    assert!(page.window.debug_bounds("gate-choose").is_some());
 }
 
 #[gpui_kit::test]

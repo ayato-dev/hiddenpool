@@ -1,6 +1,7 @@
 //! Datagrams of a browser between its entrance and the way out.
 
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::time::Duration;
 
 use futures::stream::FuturesUnordered;
@@ -38,8 +39,11 @@ pub async fn serve(
     // A name that takes long holds up only what is meant for it.
     let mut searches = FuturesUnordered::new();
     let mut idle_since = Instant::now();
+    let mut end = pin!(gate.has_no_datagrams());
+    let mut is_over = false;
     loop {
         tokio::select! {
+            () = &mut end, if !is_over => (way, is_over) = (Datagrams::Nowhere, true),
             _ = control.read_u8() => return,
             () = sleep_until(idle_since + IDLE) => return,
             received = relay.recv_from(&mut outgoing) => {
@@ -69,7 +73,7 @@ pub async fn serve(
                     let mut found = Box::pin(async move {
                         let target = found.await?;
                         let judged = gate.judge.lets(&gate.route, &target.host);
-                        judged.await.then_some(target)
+                        judged.await.is_ok().then_some(target)
                     });
                     match (&mut found).now_or_never() {
                         Some(Some(target)) => way.send(&target, data).await,

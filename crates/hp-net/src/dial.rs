@@ -3,17 +3,19 @@
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::pin;
 use std::time::Duration;
 
-use futures::StreamExt;
 use futures::future::BoxFuture;
-use futures::stream::FuturesUnordered;
+use futures::stream::{self, FuturesUnordered, Stream, StreamExt as _};
 use hp_domain::host::Host;
 use hp_domain::route::NetProblem;
 use socket2::{SockRef, TcpKeepalive};
 use tokio::net::{TcpStream, UdpSocket};
+use tokio::time::sleep;
 
 use crate::Target;
+use crate::policy::Closed;
 
 /// How long an address has before the next one is tried as well (RFC 8305).
 const HEAD_START: Duration = Duration::from_millis(250);
@@ -84,7 +86,7 @@ pub fn prepared(stream: TcpStream) -> io::Result<TcpStream> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Miss {
     NotFound,
-    Forbidden,
+    Closed(Closed),
     Refused,
     Silent,
     NoNetwork,
@@ -95,7 +97,7 @@ impl Miss {
     pub fn of_site(self) -> NetProblem {
         match self {
             Self::NotFound => NetProblem::SiteNotFound,
-            Self::Forbidden => NetProblem::Forbidden,
+            Self::Closed(closed) => closed.into(),
             Self::Refused => NetProblem::SiteRefused,
             Self::Silent => NetProblem::SiteSilent,
             Self::NoNetwork => NetProblem::NoNetwork,
@@ -105,7 +107,7 @@ impl Miss {
     /// A server on the way there is not reached.
     pub fn of_server(self) -> NetProblem {
         match self {
-            Self::NotFound | Self::Forbidden => NetProblem::ServerNotFound,
+            Self::NotFound | Self::Closed(_) => NetProblem::ServerNotFound,
             Self::Refused => NetProblem::ServerRefused,
             Self::Silent => NetProblem::ServerSilent,
             Self::NoNetwork => NetProblem::NoNetwork,
@@ -125,41 +127,31 @@ impl From<io::Error> for Miss {
     }
 }
 
-/// The addresses of `host` that `allowed` lets through.
-pub async fn addresses(
-    dialer: &dyn Dialer,
-    host: &Host,
-    allowed: fn(IpAddr) -> bool,
-) -> Result<Vec<IpAddr>, Miss> {
-    let mut found = match host {
+/// Leaves the addresses somebody may go to. A server is the person's own, so any will do: `Ok`.
+pub type Sift = fn(Vec<IpAddr>) -> Result<Vec<IpAddr>, Closed>;
+
+/// The addresses of `host` that the `sift` lets through.
+pub async fn addresses(dialer: &dyn Dialer, host: &Host, sift: Sift) -> Result<Vec<IpAddr>, Miss> {
+    let found = match host {
         Host::Ip(address) => vec![*address],
         Host::Name(name) => dialer.lookup(name).await.map_err(|_| Miss::NotFound)?,
     };
     if found.is_empty() {
         return Err(Miss::NotFound);
     }
-    found.retain(|address| allowed(*address));
-    if found.is_empty() {
-        Err(Miss::Forbidden)
-    } else {
-        Ok(found)
-    }
+    sift(found).map_err(Miss::Closed)
 }
 
-/// The first address of a server. It is the person's own, so any will do.
+/// The first address of a server.
 pub async fn server(dialer: &dyn Dialer, server: &Target) -> Result<SocketAddr, Miss> {
-    let found = addresses(dialer, &server.host, |_| true).await?;
+    let found = addresses(dialer, &server.host, Ok).await?;
     let first = found.first().ok_or(Miss::NotFound)?;
     Ok((*first, server.port).into())
 }
 
 /// Connects to the first address of `target` that answers.
-pub async fn reach(
-    dialer: &dyn Dialer,
-    target: &Target,
-    allowed: fn(IpAddr) -> bool,
-) -> Result<TcpStream, Miss> {
-    let found = addresses(dialer, &target.host, allowed).await?;
+pub async fn reach(dialer: &dyn Dialer, target: &Target, sift: Sift) -> Result<TcpStream, Miss> {
+    let found = addresses(dialer, &target.host, sift).await?;
     let connect = |ip| dialer.connect((ip, target.port).into());
     race(found, connect).await.map_err(Miss::from)
 }
@@ -171,23 +163,34 @@ where
 {
     let mut found = taking_turns(found);
     found.truncate(MOST_TRIED);
-    let mut rest = found.into_iter();
-    let mut waiting = FuturesUnordered::new();
+    let mut tries = pin!(in_turn(found.into_iter().map(connect), HEAD_START));
     let mut failure = io::Error::from(io::ErrorKind::TimedOut);
-    loop {
-        match rest.next() {
-            Some(address) => waiting.push(connect(address)),
-            None if waiting.is_empty() => return Err(failure),
-            None => {}
-        }
-        tokio::select! {
-            Some(done) = waiting.next() => match done {
-                Ok(stream) => return Ok(stream),
-                Err(error) => failure = error,
-            },
-            () = tokio::time::sleep(HEAD_START), if rest.len() > 0 => {}
+    while let Some(done) = tries.next().await {
+        match done {
+            Ok(stream) => return Ok(stream),
+            Err(error) => failure = error,
         }
     }
+    Err(failure)
+}
+
+/// What each of them comes to, as soon as anybody knows. The next one begins when one has ended,
+/// or after a `head_start`.
+pub fn in_turn<F: Future>(
+    each: impl ExactSizeIterator<Item = F>,
+    head_start: Duration,
+) -> impl Stream<Item = F::Output> {
+    let begun = (each, FuturesUnordered::new());
+    stream::unfold(begun, move |(mut each, mut begun)| async move {
+        loop {
+            begun.extend(each.next());
+            tokio::select! {
+                Some(done) = begun.next() => return Some((done, (each, begun))),
+                () = sleep(head_start), if each.len() > 0 => {}
+                else => return None,
+            }
+        }
+    })
 }
 
 /// IPv4 and IPv6 in turns, beginning with the kind the system put first.

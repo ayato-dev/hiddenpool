@@ -14,7 +14,8 @@ use hp_domain::command::transfer::{FileContents, FilePart, FileProfile};
 use hp_domain::engine::EngineState;
 use hp_domain::identity::{ComputerChange, DeviceKind, ScreenSize};
 use hp_domain::profile::{EngineId, ProfileCard};
-use hp_domain::session::LaunchProblem;
+use hp_domain::route::Place;
+use hp_domain::session::{CutReason, LaunchProblem};
 use hp_domain::settings::{Language, Theme};
 use hp_domain::update::{Release, UpdateState};
 use hp_domain::{ProfileId, RouteId};
@@ -83,6 +84,7 @@ pub enum Scene {
     DirectQuestion,
     PlaceQuestion,
     ComputerQuestion,
+    BareQuestion,
     ForeignQuestion,
     ProfilesLocked,
     ProfileLocked,
@@ -181,6 +183,7 @@ impl Scene {
             Self::DirectQuestion,
             Self::PlaceQuestion,
             Self::ComputerQuestion,
+            Self::BareQuestion,
             Self::ForeignQuestion,
             Self::ProfilesLocked,
             Self::ProfileLocked,
@@ -427,6 +430,10 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::ComputerQuestion => {
             ask_about(smaller_computer(), window, cx);
         }
+        Scene::BareQuestion => {
+            let (is_sure, place) = (false, Some(warsaw()));
+            ask_about(LaunchProblem::Bare { is_sure, place }, window, cx);
+        }
         Scene::ProfilesLocked
         | Scene::ProfileLocked
         | Scene::PasswordUnlock
@@ -551,6 +558,17 @@ fn smaller_computer() -> LaunchProblem {
         },
     ];
     LaunchProblem::Computer { changes }
+}
+
+/// Where a proxy comes out.
+fn warsaw() -> Place {
+    Place {
+        country: "PL".to_owned(),
+        city: Some("Warsaw".to_owned()),
+        time_zone: Some("Europe/Warsaw".to_owned()),
+        point: None,
+        network: Some("Example Net".to_owned()),
+    }
 }
 
 /// Devices to choose from, one put together by hand, and those put aside.
@@ -853,8 +871,10 @@ pub struct Small {
 
 #[derive(Debug, Clone, Copy)]
 enum Tells {
-    /// Of a proxy that has broken off, or has gone to another country.
-    Stopped { has_moved: bool },
+    /// Of a proxy that has broken off.
+    Stopped,
+    /// Of one that has gone to another country, or that may be switched off.
+    Moved { may_be_bare: bool },
     /// Of proxies with other addresses, and of profiles whose browsers still fit them or not.
     Changed {
         proxies: usize,
@@ -864,9 +884,10 @@ enum Tells {
 }
 
 impl Small {
-    pub const ALL: [Self; 17] = {
-        const STOPPED: Tells = Tells::Stopped { has_moved: false };
-        const MOVED: Tells = Tells::Stopped { has_moved: true };
+    pub const ALL: [Self; 18] = {
+        const STOPPED: Tells = Tells::Stopped;
+        const MOVED: Tells = Tells::Moved { may_be_bare: false };
+        const UNSURE: Tells = Tells::Moved { may_be_bare: true };
         const ONE: Tells = Tells::changed(1, 1, true);
         const UNFIT: Tells = Tells::changed(1, 1, false);
         const MANY: Tells = Tells::changed(1, 8, false);
@@ -876,6 +897,7 @@ impl Small {
             Self::new("broken-asks", STOPPED, Moment::Asks),
             Self::new("broken-long", STOPPED, Moment::Asks).with_long_names(),
             Self::new("broken-moved", MOVED, Moment::Asks),
+            Self::new("broken-unsure", UNSURE, Moment::Asks),
             Self::new("broken-picks", STOPPED, Moment::Picks),
             Self::new("broken-works", STOPPED, Moment::Works),
             Self::new("broken-fails", STOPPED, Moment::Fails),
@@ -921,18 +943,10 @@ impl Small {
                 store.pretend_long_names();
             }
             match self.tells {
-                Tells::Stopped { has_moved: false } => {
-                    store.pretend_broken(cx).into_iter().collect()
-                }
-                Tells::Stopped { has_moved: true } => {
-                    let place = hp_domain::route::Place {
-                        country: "PL".to_owned(),
-                        city: Some("Warsaw".to_owned()),
-                        time_zone: Some("Europe/Warsaw".to_owned()),
-                        point: None,
-                        network: None,
-                    };
-                    let why = hp_domain::session::CutReason::Moved { place };
+                Tells::Stopped => store.pretend_broken(cx).into_iter().collect(),
+                Tells::Moved { may_be_bare } => {
+                    let place = warsaw();
+                    let why = CutReason::Moved { place, may_be_bare };
                     store.pretend_cut(why, cx).into_iter().collect()
                 }
                 Tells::Changed {
@@ -952,7 +966,7 @@ impl Small {
             is_ticked,
             ..
         } = self;
-        let is_stopped = matches!(tells, Tells::Stopped { .. });
+        let is_stopped = !matches!(tells, Tells::Changed { .. });
         let opening = open_beside(SIZE, cx, move |cx| {
             Broken::pretend(is_stopped, route_ids, moment, is_ticked, cx)
         });

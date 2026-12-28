@@ -9,7 +9,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::network::NetworkService;
+use crate::network::{NetworkService, Passage};
 use crate::settings::SettingsService;
 
 /// A cheap handle; clones share one state.
@@ -59,11 +59,13 @@ impl WayOut for ProgramWay {
             if chosen.is_none() && self.network.system_proxy().is_none() {
                 return Line::straight(left);
             }
+            let passage = Passage {
+                datagrams: false,
+                ipv6: true,
+                approved: None,
+            };
             let route_id = chosen.unwrap_or(RouteId::DIRECT);
-            let entrance = self
-                .network
-                .open(route_id, Uuid::new_v4(), false, None)
-                .await;
+            let entrance = self.network.open(route_id, Uuid::new_v4(), passage).await;
             let entrance = entrance.map_err(|problem| NoLine {
                 cause: format!("{problem:?}"),
                 is_proxied: chosen.is_some(),

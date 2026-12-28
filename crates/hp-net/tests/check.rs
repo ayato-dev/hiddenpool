@@ -5,14 +5,15 @@
     reason = "a broken helper must fail its test"
 )]
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, NetProblem, Protocol};
-use hp_net::check::{Depth, Probes, check, glance};
-use hp_net::world::{Kind, Outside, Spy, hop, named_hop, page_with, proxy, through};
-use hp_net::{Route, Unexplored};
+use hp_net::check::{Depth, Probes, Services, check, glance};
+use hp_net::world::{Kind, Outside, Spy, hop, named_hop, page_with, proxy, straight, through};
+use hp_net::{Route, Target, Unexplored};
 use tokio::net::TcpListener;
 
 const EXIT: &str = "198.51.100.20";
@@ -84,7 +85,7 @@ async fn a_glance_asks_one_service_and_no_more() {
     let outside = world().await;
     let server = proxy(&outside, Kind::Socks5, "", "").await;
     let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
-    let seen = glance(&route, &Outside::probes().v4, 7).await;
+    let seen = glance(&route, &Outside::probes(), false, 7).await;
     assert_eq!((seen.ip(), seen.problem), (EXIT.parse().ok(), None));
     assert_eq!(outside.asked().len(), 1);
 
@@ -92,11 +93,23 @@ async fn a_glance_asks_one_service_and_no_more() {
     let closed = nobody.local_addr().unwrap();
     drop(nobody);
     let route = through(&Spy::default(), vec![hop(Kind::Socks5, closed, "", "")]);
-    let problem = glance(&route, &Outside::probes().v4, 7)
-        .await
-        .problem
-        .unwrap();
+    let seen = glance(&route, &Outside::probes(), false, 7).await;
+    let problem = seen.problem.unwrap();
     assert!(problem.problem.is_about_the_proxy(), "{problem:?}");
+}
+
+/// It says nothing, and somebody waits to hear whether a profile goes past its proxy.
+#[tokio::test]
+async fn a_silent_service_does_not_hold_up_a_glance() {
+    let outside = world().await;
+    let nobody = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    outside.names("a.test", nobody.local_addr().unwrap());
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let route = through(&Spy::default(), vec![hop(Kind::Socks5, server, "", "")]);
+    let since = Instant::now();
+    let seen = glance(&route, &Outside::probes(), false, 7).await;
+    assert_eq!((seen.ip(), seen.problem), (EXIT.parse().ok(), None));
+    assert!(since.elapsed() < Duration::from_secs(5));
 }
 
 #[tokio::test]
@@ -126,7 +139,7 @@ async fn silence_about_datagrams_is_an_answer() {
     assert_eq!(report.ip(), EXIT.parse().ok());
     assert_eq!(report.datagrams, DatagramCheck::No);
     assert!(report.latency_ms.is_some() && !report.told.is_empty());
-    assert!(since.elapsed() < SHORT.limit);
+    assert!(since.elapsed() < Duration::from_secs(5), "somebody waits");
 }
 
 /// Whatever takes too long, the rest is told.
@@ -276,11 +289,56 @@ async fn what_is_no_proxy_is_said_so() {
 /// Whoever sees both would know who is behind a profile.
 #[test]
 fn no_service_sees_a_profile_and_the_address_of_the_computer() {
-    let probes = Probes::default();
-    let others = [&probes.v4, &probes.v6, &probes.places]
+    let firms = |probes: &Probes| -> HashSet<String> {
+        let pages = [&probes.v4, &probes.v6, &probes.places].into_iter();
+        let pages = pages.flatten().chain([&probes.v4_spare, &probes.ping]);
+        let targets = pages.map(|page| &page.target).chain(&probes.stun);
+        // One firm may have several names.
+        let firm = |target: &Target| {
+            let name = target.host.to_string();
+            let mut labels: Vec<_> = name.rsplit('.').take(2).collect();
+            labels.reverse();
+            labels.join(".")
+        };
+        targets.map(firm).collect()
+    };
+    let Services { own, hidden } = Services::default();
+    let both = firms(&own);
+    let both: Vec<_> = both.intersection(&firms(&hidden)).cloned().collect();
+    assert_eq!(both, Vec::<String>::new());
+}
+
+/// Whichever way the worker asks, only those services hear of it that may.
+#[tokio::test]
+async fn a_way_that_shows_the_computer_has_services_of_its_own() {
+    let services = Outside::services();
+    let outside = Outside::default();
+    outside.exits_at(EXIT.parse().unwrap()).await;
+    let spy = Spy::default();
+    // Datagrams of the straight way would really go out.
+    let pages = outside
+        .all()
         .into_iter()
-        .flatten();
-    let others = others.chain([&probes.v4_spare, &probes.ping]);
-    let mut hosts = others.map(|page| &page.target.host);
-    assert!(hosts.all(|host| probes.own.iter().all(|own| own.target.host != *host)));
+        .filter(|name| !name.ends_with("stun.test"));
+    for (name, last) in pages.zip(1..) {
+        let public = Ipv4Addr::new(93, 184, 216, last).into();
+        spy.names(&name, &[public]);
+        spy.leads(public, outside.address_of(&name));
+    }
+    let bare = straight(&spy);
+    let report = check(&bare, services.of(&bare), SHORT, 7).await;
+    assert_eq!(report.ip(), EXIT.parse().ok());
+    let seen = spy.seen();
+    let mut asked = seen.iter().filter_map(|seen| seen.strip_prefix("lookup "));
+    assert!(asked.all(|name| name.starts_with("own-")), "{seen:?}");
+
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let hidden = through(&spy, vec![hop(Kind::Socks5, server, "", "")]);
+    let report = check(&hidden, services.of(&hidden), SHORT, 7).await;
+    assert!(report.works());
+    let asked = outside.asked();
+    assert!(
+        !asked.iter().any(|name| name.starts_with("own-")),
+        "{asked:?}"
+    );
 }

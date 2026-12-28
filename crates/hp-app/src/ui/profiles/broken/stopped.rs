@@ -40,33 +40,33 @@ pub fn waiting(cx: &App) -> Option<RouteId> {
     })
 }
 
+/// What has happened, as its texts are called.
+fn name(cut: &Cut) -> &'static str {
+    match cut.why {
+        CutReason::Moved { .. } if cut.route_id == RouteId::DIRECT => "own_moved",
+        CutReason::Moved {
+            may_be_bare: true, ..
+        } => "unsure",
+        _ => cut.why.name(),
+    }
+}
+
 /// That nothing goes out, and why, in one line.
 pub fn line(cut: &Cut, cx: &App) -> SharedString {
-    let key = match &cut.why {
-        CutReason::Proxy { .. } => "proxy",
-        CutReason::Moved { .. } if cut.route_id == RouteId::DIRECT => "own_moved",
-        CutReason::Moved { .. } => "moved",
-        CutReason::Bare => "bare",
-        CutReason::Unclear => "unclear",
-    };
-    i18n::text(&format!("broken.line.{key}"), cx)
+    i18n::text(&format!("broken.line.{}", name(cut)), cx)
 }
 
 /// The same in full.
 fn reason(cut: &Cut, cx: &App) -> SharedString {
+    let key = format!("broken.why.{}", name(cut));
     match &cut.why {
         CutReason::Proxy { problem, .. } => {
-            let problem = words::net_problem(*problem, cx);
-            i18n::text_with("broken.why.proxy", "problem", &problem, cx)
+            i18n::text_with(&key, "problem", &words::net_problem(*problem, cx), cx)
         }
-        CutReason::Moved { place } => {
-            let is_straight = cut.route_id == RouteId::DIRECT;
-            let key = if is_straight { "own_moved" } else { "moved" };
-            let place = words::place(place, cx);
-            i18n::text_with(&format!("broken.why.{key}"), "place", &place, cx)
+        CutReason::Moved { place, .. } => {
+            i18n::text_with(&key, "place", &words::place(place, cx), cx)
         }
-        CutReason::Bare => i18n::text("broken.why.bare", cx),
-        CutReason::Unclear => i18n::text("broken.why.unclear", cx),
+        CutReason::Bare | CutReason::Unclear => i18n::text(&key, cx),
     }
 }
 
@@ -119,9 +119,9 @@ impl Stopped {
         let shut = naming("broken.shut", &ids, cx);
         // Without a proxy there is nothing to hide it.
         let is_hidden = self.route_id != RouteId::DIRECT
-            && cuts.iter().all(|(_, cut)| {
-                matches!(cut.why, CutReason::Proxy { .. } | CutReason::Moved { .. })
-            });
+            && cuts
+                .iter()
+                .all(|(_, cut)| matches!(name(cut), "proxy" | "moved"));
         let whom = if is_hidden {
             format!("{} {shut}", i18n::text("broken.safe", cx)).into()
         } else {
@@ -140,21 +140,19 @@ impl Stopped {
             profiles: ids.len(),
             facts: why.into_iter().collect(),
             whom,
-            offers: self.offers(&cuts, cx),
+            offers: Self::offers(&cuts, cx),
             tick: i18n::text(quiet, cx),
             is_ticked: self.is_quiet,
         }
     }
 
-    fn offers(&self, cuts: &[(ProfileId, Cut)], cx: &App) -> Vec<Vec<Offer>> {
-        let has_moved = matches!(
-            cuts.first(),
-            Some((_, cut)) if matches!(cut.why, CutReason::Moved { .. })
-        );
-        let wait = match has_moved {
-            false => "broken.wait",
-            true if self.route_id == RouteId::DIRECT => "broken.wait_same",
-            true => "broken.wait_country",
+    fn offers(cuts: &[(ProfileId, Cut)], cx: &App) -> Vec<Vec<Offer>> {
+        // What the person waits for, and what goes on although the way is not what it was.
+        let (wait, label, does) = match cuts.first().map_or("", |(_, cut)| name(cut)) {
+            "moved" => ("broken.wait_country", "broken.as_it_is", Answer::Restart),
+            "unsure" => ("broken.wait_same", "broken.as_it_is", Answer::Anyway),
+            "own_moved" => ("broken.wait_same", "broken.as_it_is", Answer::Bare),
+            _ => ("broken.wait", "broken.direct", Answer::Bare),
         };
         let button = |id, label, look, press| Offer {
             id,
@@ -162,22 +160,15 @@ impl Stopped {
             look,
             press,
         };
-        let (quiet, answer) = (ActionLook::Quiet, Press::Answer);
-        let policy = SettingsStore::db(cx).launch_direct_policy;
-        let is_straight = self.route_id == RouteId::DIRECT;
-        // What goes on although the way is not what it was.
-        let anyway = match has_moved {
-            // The real address stays hidden behind the proxy.
-            true if !is_straight => Some(("broken.as_it_is", quiet, Answer::Restart)),
-            true => Some(("broken.as_it_is", ActionLook::Warning, Answer::Bare)),
-            false => (policy != DirectPolicy::Deny).then_some((
-                "broken.direct",
-                ActionLook::Warning,
-                Answer::Bare,
-            )),
+        let answer = Press::Answer;
+        let is_forbidden = SettingsStore::db(cx).launch_direct_policy == DirectPolicy::Deny;
+        let look = if does.shows_computer() {
+            ActionLook::Warning
+        } else {
+            ActionLook::Quiet
         };
-        let anyway = anyway
-            .map(|(label, look, does)| vec![button("broken-anyway", label, look, answer(does))]);
+        let may = !is_forbidden || !does.shows_computer();
+        let anyway = may.then(|| vec![button("broken-anyway", label, look, answer(does))]);
         let leave = button("broken-wait", wait, ActionLook::Main, answer(Answer::Leave));
         let rows = [vec![leave], Offer::elsewhere(cuts.len(), 1)];
         rows.into_iter().chain(anyway).collect()

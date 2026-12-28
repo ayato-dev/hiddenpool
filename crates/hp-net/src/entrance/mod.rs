@@ -17,20 +17,22 @@ use hp_platform::sync::lock;
 use tokio::io::{AsyncWriteExt, copy_bidirectional_with_sizes};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 use self::handshake::{Reply, Request};
 use self::judge::Judge;
 use self::meter::{Meter, Metered};
 use crate::check::Probes;
+use crate::policy::Closed;
 use crate::route::Datagrams;
 use crate::{Route, Stream, Target, address};
 
 pub use self::meter::Counts;
 
 const HANDSHAKE: Duration = Duration::from_secs(10);
-const CONNECTED: Duration = Duration::from_secs(20);
+/// As long as Chrome on Windows waits for a site that says nothing.
+const CONNECTED: Duration = Duration::from_secs(21);
 const COPY_BUFFER: usize = 16 * 1024;
 /// How long a site may be silent after the browser has said its last word.
 const LINGERS: Duration = Duration::from_secs(60);
@@ -88,8 +90,9 @@ pub struct Opening {
 struct Gate {
     route: Arc<Route>,
     judge: Judge,
-    /// Whether the check of the route saw datagrams come back.
-    datagrams: bool,
+    /// Whether datagrams go out: the check of the route and every look since saw them come back
+    /// from where the way comes out.
+    datagrams: watch::Sender<bool>,
     /// Servers that tell the address of datagrams.
     stun: Vec<Target>,
     connections: Semaphore,
@@ -118,6 +121,16 @@ pub struct Look {
 impl Look {
     pub fn route(&self) -> &Arc<Route> {
         &self.gate.route
+    }
+
+    pub fn has_datagrams(&self) -> bool {
+        self.gate.has_datagrams()
+    }
+
+    /// They come out elsewhere by now, or not at all. None go out any more, not even if they would
+    /// come out where they should again: a way that has changed its mind may do so once more.
+    pub fn ends_datagrams(&self) {
+        self.gate.datagrams.send_replace(false);
     }
 
     /// The answer is there.
@@ -158,7 +171,7 @@ impl Entrance {
         let is_watched = route.may_lead_elsewhere() && !probes.v4.is_empty();
         let is_held = is_watched && approved.is_some();
         let gate = Arc::new(Gate {
-            datagrams: datagrams && route.carries_datagrams(),
+            datagrams: watch::Sender::new(datagrams && route.carries_datagrams()),
             route,
             judge,
             stun: probes.stun.clone(),
@@ -204,6 +217,11 @@ impl Entrance {
         *lock(&self.gate.approved) = approved;
         self.gate.trouble.send_replace(None);
         self.gate.is_good();
+    }
+
+    /// Whether datagrams go through while it is open.
+    pub fn has_datagrams(&self) -> bool {
+        self.gate.has_datagrams()
     }
 
     pub fn is_shut(&self) -> bool {
@@ -291,6 +309,16 @@ impl Gate {
         *lock(&self.approved)
     }
 
+    fn has_datagrams(&self) -> bool {
+        *self.datagrams.borrow()
+    }
+
+    /// Waits until datagrams go out no more.
+    async fn has_no_datagrams(&self) {
+        // The sender lives as long as this gate.
+        let _ = self.datagrams.subscribe().wait_for(|goes| !goes).await;
+    }
+
     fn is_held(&self) -> bool {
         self.held.borrow().is_some()
     }
@@ -355,7 +383,7 @@ impl Gate {
     }
 
     async fn connect(&self, mut stream: TcpStream, target: &Target) -> io::Result<()> {
-        if !self.route.allows(&target.host) {
+        if self.route.judge(&target.host) == Err(Closed::Refused) {
             return handshake::answer(&mut stream, Reply::Forbidden).await;
         }
         let Ok(_here) = self.connections.try_acquire() else {
@@ -364,14 +392,19 @@ impl Gate {
         };
         let _open = self.meter.connection();
         let before = self.meter.counts().down;
+        let patience = Instant::now() + CONNECTED;
         let site = self.beyond(|| self.visit(target));
-        let site = match timeout(CONNECTED, site).await {
+        let site = match timeout_at(patience, site).await {
             Ok(Ok(site)) => {
                 self.trouble
                     .send_if_modified(|trouble| trouble.take().is_some());
                 site
             }
             Ok(Err(problem)) => {
+                if problem.problem == NetProblem::Nowhere {
+                    // Nothing has been sent, and the page must not learn that.
+                    sleep_until(patience).await;
+                }
                 self.note(problem);
                 return handshake::answer(&mut stream, problem.problem.into()).await;
             }
@@ -401,10 +434,11 @@ impl Gate {
     }
 
     async fn visit(&self, target: &Target) -> Result<Stream, HopProblem> {
-        if !self.judge.lets(&self.route, &target.host).await {
-            let problem = NetProblem::Forbidden;
-            return Err(HopProblem { hop: 0, problem });
-        }
+        let judged = self.judge.lets(&self.route, &target.host).await;
+        judged.map_err(|closed| HopProblem {
+            hop: 0,
+            problem: closed.into(),
+        })?;
         self.route.connect(target).await
     }
 
@@ -414,7 +448,7 @@ impl Gate {
             return handshake::answer(&mut stream, Reply::Failed).await;
         };
         let way = async {
-            if self.datagrams {
+            if self.has_datagrams() {
                 self.beyond(|| self.route.datagrams()).await
             } else {
                 // As in any network that lets none through. A refusal would tell a page more.
@@ -452,15 +486,16 @@ mod tests {
 
     use super::*;
     use crate::System;
+    use crate::check::Services;
 
     #[tokio::test]
     async fn what_was_opened_during_a_hold_that_is_over_is_opened_again() {
-        let route = Arc::new(Route::direct(Arc::new(System)));
+        let route = Arc::new(Route::straight(Arc::new(|| Arc::new(System))));
         let listener = hp_platform::net::listen_on_loopback(0).unwrap();
         let limits = Limits::new(Arc::new(Semaphore::new(1)));
         let probes = Probes {
             v4: Vec::new(),
-            ..Probes::default()
+            ..Services::default().own
         };
         let entrance =
             Entrance::open(listener, route, Opening::default(), &probes, limits).unwrap();

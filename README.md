@@ -232,8 +232,8 @@ HiddenPool has no telemetry and no accounts. By itself it goes online only to:
 - DB-IP for the list of countries and cities;
 - Chrome Web Store and Firefox Add-ons for the extensions you add, and twice a day for their new versions;
 - the servers of the subscriptions you add;
-- public services that tell an IP address, and the STUN servers of Google and Cloudflare: when it checks a proxy, and while a profile is in use, to notice at once that the address has changed;
-- the name servers of Cloudflare, Google or Quad9, when your network has none of its own, and Cloudflare when a VPN server from an imported file needs an ECH key that the file does not have.
+- public services that tell an IP address, and the STUN servers of Google, Cloudflare, Twilio and Nextcloud: when it checks a proxy, and while a profile is in use, to notice at once that the address has changed. Those that see your real address are never asked about a proxy;
+- the name servers of Cloudflare, Google or Quad9, when your network has none of its own, and Cloudflare when a VPN server from an imported file needs an ECH key that the file does not have. For a profile behind a proxy on this computer or in your home network they are asked about every site it opens, through that proxy.
 
 You can turn off the check for new versions of HiddenPool in the settings.
 

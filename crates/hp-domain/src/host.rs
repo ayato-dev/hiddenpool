@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 /// hand them over. It belongs to nobody: RFC 5737 keeps it for examples.
 pub const NAMELESS: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 
-/// What the names of computers end with that only a home network knows.
-const AT_HOME: [&str; 8] = [
+/// What the names of computers end with that only a home network knows, or the network Tailscale
+/// makes of the computers of one person.
+const AT_HOME: [&str; 9] = [
     "local",
     "localhost",
     "lan",
@@ -21,9 +22,18 @@ const AT_HOME: [&str; 8] = [
     "internal",
     "localdomain",
     "fritz.box",
+    "ts.net",
 ];
 const LONGEST_NAME: usize = 253;
 const LONGEST_LABEL: usize = 63;
+
+/// Whether the address is one of a private network: at home, of a provider, or of one like
+/// Tailscale, which takes its addresses from those kept for providers (RFC 6598).
+#[must_use]
+pub fn is_private(ip: Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    ip.is_private() || first == 100 && second & 0xc0 == 0x40
+}
 
 /// The text is neither an address nor a DNS name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -50,7 +60,7 @@ impl Host {
         match self {
             Self::Ip(ip) => match ip.to_canonical() {
                 IpAddr::V4(ip) => {
-                    ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+                    ip.is_loopback() || is_private(ip) || ip.is_link_local() || ip.is_unspecified()
                 }
                 IpAddr::V6(ip) => {
                     ip.is_loopback()
@@ -160,6 +170,8 @@ mod tests {
             "0.0.0.0",
             "192.168.1.1",
             "169.254.1.1",
+            "100.64.0.1",
+            "100.127.255.255",
             "::1",
             "::ffff:10.0.0.1",
             "fd12::1",
@@ -170,11 +182,14 @@ mod tests {
             "router.home.arpa",
             "fritz.box",
             "nas.fritz.box",
+            "nas.tail1234.ts.net",
         ] {
             assert!(host(text).is_near(), "{text}");
         }
         for text in [
             "1.1.1.1",
+            "100.63.255.255",
+            "100.128.0.1",
             "2606:4700::1111",
             "local.example.com",
             "myfritz.box",

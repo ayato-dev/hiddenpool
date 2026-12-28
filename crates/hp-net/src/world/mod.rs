@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use crate::check::{Page, Probes};
+use crate::check::{Page, Probes, Services};
 use crate::{Dialer, Entrance, Limits, Opening, Route, System, Target};
 use futures::future::BoxFuture;
 use hp_domain::Secret;
@@ -69,6 +69,11 @@ impl Outside {
         self.names.lock().unwrap().insert(name.into(), address);
     }
 
+    /// Every name there is.
+    pub fn all(&self) -> Vec<String> {
+        self.names.lock().unwrap().keys().cloned().collect()
+    }
+
     /// Where the name leads.
     pub fn address_of(&self, name: &str) -> SocketAddr {
         self.names.lock().unwrap()[name]
@@ -111,7 +116,23 @@ impl Outside {
         });
     }
 
-    /// The services of a check, by the names this world gives them.
+    /// The services of a check, by the names this world gives them. Those that see this computer
+    /// have names of their own.
+    pub fn services() -> Services {
+        let mut own = Self::probes();
+        let pages = own.v4.iter_mut().chain(&mut own.v6).chain(&mut own.places);
+        let pages = pages.chain([&mut own.v4_spare, &mut own.ping]);
+        let targets = pages.map(|page| &mut page.target).chain(&mut own.stun);
+        for target in targets {
+            target.host = format!("own-{}", target.host).parse().unwrap();
+        }
+        Services {
+            own,
+            hidden: Self::probes(),
+        }
+    }
+
+    /// Those that are asked about ways through proxies.
     pub fn probes() -> Probes {
         let target = |name: &str| Target {
             host: name.parse().unwrap(),
@@ -125,7 +146,6 @@ impl Outside {
         Probes {
             v4: ["a.test", "b.test", "c.test"].map(page).into(),
             v4_spare: page("spare.test"),
-            own: vec![page("own.test")],
             v6: vec![page("six.test")],
             ping: page("ping.test"),
             stun: vec![target("silent.test"), target("stun.test")],
@@ -144,18 +164,22 @@ impl Outside {
     /// Everybody who leaves this world is seen under `ip`.
     pub async fn exits_at(&self, ip: Ipv4Addr) {
         let answer = page_with(&ip.to_string());
-        for name in ["a.test", "b.test", "c.test", "own.test"] {
-            self.says(name, answer).await;
+        for own in ["", "own-"] {
+            for name in ["a.test", "b.test", "c.test"] {
+                self.says(&format!("{own}{name}"), answer).await;
+            }
+            let ping = "HTTP/1.1 204 No Content\r\n\r\n";
+            self.says(&format!("{own}ping.test"), ping).await;
+            self.stun(&format!("{own}stun.test"), ip).await;
         }
-        self.says("ping.test", "HTTP/1.1 204 No Content\r\n\r\n")
-            .await;
-        self.stun("stun.test", ip).await;
     }
 
     /// Writes down where its pages are, for a process that has [`read_names_in`] this `file`.
     pub fn tells(&self, file: &Path) {
         let names = self.names.lock().unwrap();
-        let pages = names.iter().filter(|(name, _)| *name != "stun.test");
+        let pages = names
+            .iter()
+            .filter(|(name, _)| !name.ends_with("stun.test"));
         let lines: Vec<String> = pages
             .map(|(name, address)| format!("{name} {address}"))
             .collect();
@@ -705,6 +729,12 @@ pub fn named_hop(kind: Kind, host: &str, port: u16, login: &str, password: &str)
         proxy,
         password: Secret::new(password.into()),
     }
+}
+
+/// Without any proxy, as the `spy` sees it.
+pub fn straight(spy: &Spy) -> Arc<Route> {
+    let spy = spy.clone();
+    Arc::new(Route::straight(Arc::new(move || Arc::new(spy.clone()))))
 }
 
 pub fn through(spy: &Spy, hops: Vec<Hop>) -> Arc<Route> {

@@ -1,17 +1,20 @@
 //! Checks of proxies (03 §8): on demand, before a launch, and what is remembered of them.
 
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
+use std::hash::Hash;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
-use hp_domain::route::{CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, Way};
-use hp_domain::session::LaunchProblem;
+use hp_domain::route::{
+    Bare, CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, RouteCard, Way,
+};
+use hp_domain::session::{Address, LaunchProblem};
 use hp_domain::{Clock, RouteId};
 use hp_fingerprint::agreed;
 use hp_ipc::worker::{CheckDepth, RouteCheck};
-use hp_platform::net::{is_virtual, way_out};
+use hp_platform::net::{is_virtual, own_ipv6, way_out};
 use hp_platform::sync::lock;
 use hp_store::Store;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell, Semaphore, broadcast};
@@ -30,7 +33,7 @@ const FRESH_RESTLESS_MS: i64 = 15 * 1000;
 /// A proxy that has shown one address for so long keeps it. Those that lend the address of
 /// somebody's home change it after minutes.
 const STEADY_MS: i64 = 60 * 60 * 1000;
-/// How long the address of this computer is remembered for a glance.
+/// How long the address of this computer is remembered.
 pub const REMEMBERED_MS: i64 = 10 * 60 * 1000;
 /// Without an answer Windows tells the time zone, so nobody has to wait long.
 const DIRECT_ANSWERS: Duration = Duration::from_secs(8);
@@ -50,22 +53,32 @@ struct Inner {
     /// and its address in its own network. `None`: there has been none since the program began.
     computer: Mutex<Option<(Option<Proxy>, Option<IpAddr>)>>,
     /// One check of a route at a time: whoever comes second finds the result of the first.
-    turns: Mutex<HashMap<RouteId, Arc<AsyncMutex<()>>>>,
-    /// The last look at every way open profiles lead out by.
-    looks: Mutex<HashMap<Uuid, Look>>,
+    turns: Turns<RouteId, ()>,
+    /// The last look at every way open profiles lead out by, with the moment it has begun: the
+    /// clock of the computer may be set back meanwhile.
+    looks: Turns<Uuid, Option<(Instant, CheckReport)>>,
     own: AsyncMutex<Option<Own>>,
 }
 
 /// The address sites see this computer under.
 struct Own {
-    ip: IpAddr,
+    /// `None`: nobody has told it.
+    ip: Option<IpAddr>,
     asked_at: i64,
     /// Its address in its own network then. A VPN that is switched on or off changes both.
     here: Option<IpAddr>,
 }
 
-/// With the moment it has begun. The clock of the computer may be set back meanwhile.
-type Look = Arc<AsyncMutex<Option<(Instant, CheckReport)>>>;
+/// A lock for every key somebody works with now, and what they leave to the next one.
+struct Turns<K, T>(Mutex<HashMap<K, Arc<AsyncMutex<T>>>>);
+
+impl<K: Copy + Eq + Hash, T: Default> Turns<K, T> {
+    fn of(&self, key: K) -> Arc<AsyncMutex<T>> {
+        let mut all = lock(&self.0);
+        all.retain(|other, turn| *other == key || Arc::strong_count(turn) > 1);
+        Arc::clone(all.entry(key).or_default())
+    }
+}
 
 /// A cheap handle; clones share one state.
 #[derive(Clone)]
@@ -95,8 +108,8 @@ impl ChecksService {
                 slots: OnceCell::new(),
                 running: Mutex::default(),
                 computer: Mutex::default(),
-                turns: Mutex::default(),
-                looks: Mutex::default(),
+                turns: Turns(Mutex::default()),
+                looks: Turns(Mutex::default()),
                 own: AsyncMutex::default(),
             }),
         }
@@ -117,9 +130,9 @@ impl ChecksService {
             let this = self.clone();
             tokio::spawn(async move {
                 let slot = this.slots().await.acquire().await;
-                let turn = this.turn(id);
+                let turn = this.inner.turns.of(id);
                 let turn = turn.lock().await;
-                let checked = this.check(id, CheckDepth::Full, Uuid::nil()).await;
+                let checked = this.check(id, CheckDepth::Full, Uuid::nil(), false).await;
                 drop((turn, slot));
                 lock(&this.inner.running).remove(&id);
                 if let Err(problem) = checked {
@@ -140,14 +153,16 @@ impl ChecksService {
     }
 
     /// What is known of the route, asked anew when it is not fresh.
-    /// `listener_id`: the entrance the profile is going to have.
+    /// `listener_id`: the entrance the profile is going to have. `is_vouched`: the person says that
+    /// the way comes out at the address of its proxy, even if nobody can tell.
     pub async fn for_launch(
         &self,
         id: RouteId,
         listener_id: Uuid,
+        is_vouched: bool,
     ) -> Result<CheckReport, LaunchProblem> {
         self.bring_places();
-        let turn = self.turn(id);
+        let turn = self.inner.turns.of(id);
         let _turn = turn.lock().await;
         let last = self.inner.store.routes().get(id).await.map_err(|error| {
             tracing::error!(%error, route = %id, "a route cannot be read");
@@ -169,7 +184,7 @@ impl ChecksService {
         {
             return Ok(report);
         }
-        let checked = self.check(id, CheckDepth::Launch, listener_id);
+        let checked = self.check(id, CheckDepth::Launch, listener_id, is_vouched);
         let report = if id == RouteId::DIRECT && !self.is_hidden() {
             let checked = timeout(DIRECT_ANSWERS, checked).await;
             checked.map_err(|_late| LaunchProblem::ExitUnknown)??
@@ -244,11 +259,7 @@ impl ChecksService {
         let is_alone = is_tor || route_id == RouteId::DIRECT;
         let way_id = entrance.record.way_id;
         let key = if is_alone { listener_id } else { way_id };
-        let look = {
-            let mut looks = lock(&self.inner.looks);
-            looks.retain(|other, look| *other == key || Arc::strong_count(look) > 1);
-            Arc::clone(looks.entry(key).or_default())
-        };
+        let look = self.inner.looks.of(key);
         let mut last = look.lock().await;
         if let Some((begun, report)) = &*last
             && *begun >= since
@@ -267,7 +278,17 @@ impl ChecksService {
         };
         self.find_place(&mut report, None).await;
         // An open profile without a proxy may go out from where the computer was before.
-        if route_id != RouteId::DIRECT && self.inner.network.is_current(route_id, way_id) {
+        if route_id != RouteId::DIRECT
+            && self.inner.network.is_current(route_id, way_id)
+            && let Ok(card) = self.inner.store.routes().get(route_id).await
+        {
+            report.bare = self.bareness(&card, &report, false).await;
+            if !entrance.record.ipv6 {
+                // Nobody could ask by a way without it, and the next profile has to know.
+                (report.ipv6, report.ipv6_country) = card
+                    .last_check
+                    .map_or_default(|last| (last.ipv6, last.ipv6_country));
+            }
             self.remember(route_id, &report).await;
             self.tell_of(route_id).await;
         }
@@ -275,10 +296,55 @@ impl ChecksService {
         Ok(report)
     }
 
+    /// Whether sites see this computer behind the way, as [`Bare`] says it.
+    async fn bareness(&self, card: &RouteCard, report: &CheckReport, is_vouched: bool) -> Bare {
+        if !report.works() || !self.is_beside(&card.way).await {
+            return Bare::No;
+        }
+        // Many of them carry only IPv4, and IPv6 goes past their server.
+        let six = own_ipv6().zip(report.ipv6.map(IpAddr::from));
+        if six.is_some_and(|(own, shown)| is_one(own, shown)) {
+            return Bare::Yes;
+        }
+        let place = report.place.as_ref();
+        let compare = |own: Option<&Address>| {
+            let bare = report.ips().iter().map(|ip| is_bare(own, *ip, place));
+            bare.max().unwrap_or_default()
+        };
+        let own = self.own_address(REMEMBERED_MS).await;
+        let mut bare = compare(own.as_ref());
+        let own = own.and_then(|own| own.place);
+        let is_abroad = own
+            .zip(place)
+            .is_some_and(|(own, place)| own.country != place.country);
+        if bare == Bare::No && !is_abroad {
+            // The computer may have come into another network since.
+            bare = compare(self.own_address(0).await.as_ref());
+        }
+        if bare != Bare::Perhaps {
+            return bare;
+        }
+        let is_same = |before: &CheckReport| {
+            let places = before.place.as_ref().zip(report.place.as_ref());
+            before.bare == Bare::Vouched
+                && places.is_some_and(|(then, now)| now.shares_network(then))
+        };
+        let before = self.inner.store.routes().checks(card.id).await;
+        let before = before.unwrap_or_default();
+        let before = before.iter().find(|check| check.works());
+        if is_vouched || before.is_some_and(is_same) {
+            Bare::Vouched
+        } else {
+            Bare::Perhaps
+        }
+    }
+
     /// The address of this computer without any proxy, as somebody has seen it not longer ago than
-    /// this. `None` when nobody knows it.
-    pub async fn own_address(&self, not_older_than_ms: i64) -> Option<IpAddr> {
-        if self.is_hidden() {
+    /// this. `None` when nobody knows it, or when the program itself may not go online without a
+    /// proxy.
+    pub async fn own_address(&self, not_older_than_ms: i64) -> Option<Address> {
+        let settings = self.inner.settings.view().await;
+        if self.is_hidden() || settings.db.network_app_route.is_some() {
             return None;
         }
         let mut own = self.inner.own.lock().await;
@@ -287,21 +353,30 @@ impl ChecksService {
             && (0..not_older_than_ms).contains(&(now - own.asked_at))
             && own.here == here
         {
-            return Some(own.ip);
+            return self.placed(own.ip).await;
         }
-        let wanted = self.wanted(CheckDepth::Own, Uuid::nil());
+        let wanted = self.wanted(CheckDepth::Glance, Uuid::nil());
         let seen = self.inner.network.check(RouteId::DIRECT, wanted);
         let seen = timeout(DIRECT_ANSWERS, seen).await;
-        let ip = seen
-            .ok()
-            .and_then(|(_, seen)| seen.ok())
-            .and_then(|report| report.ip());
-        *own = ip.map(|ip| Own {
+        let seen = seen.ok().and_then(|(_, seen)| seen.ok());
+        let ip = seen.and_then(|report| report.ip());
+        *own = Some(Own {
             ip,
             asked_at: now,
             here,
         });
-        ip
+        self.placed(ip).await
+    }
+
+    async fn placed(&self, ip: Option<IpAddr>) -> Option<Address> {
+        let ip = ip?;
+        let place = self.inner.places.find(ip).await.ok().flatten();
+        Some(Address { ip, place })
+    }
+
+    /// Whether the way is a program beside the profile that may let it out past its server.
+    async fn is_beside(&self, way: &Way) -> bool {
+        !matches!(way, Way::Direct) && self.is_near(way).await
     }
 
     fn wanted(&self, depth: CheckDepth, listener_id: Uuid) -> RouteCheck {
@@ -344,7 +419,7 @@ impl ChecksService {
         };
         for card in cards {
             // A check that goes on now writes its own report.
-            let turn = self.turn(card.id);
+            let turn = self.inner.turns.of(card.id);
             let _turn = turn.lock().await;
             // A route removed meanwhile needs no place.
             let Ok(card) = routes.get(card.id).await else {
@@ -355,6 +430,7 @@ impl ChecksService {
             };
             let Some(ip) = report.ip() else { continue };
             report.place = self.inner.places.find(ip).await.ok().flatten();
+            self.compare_ipv6(&mut report).await;
             if let Err(error) = routes.note_check(card.id, report).await {
                 tracing::info!(%error, "a place is not remembered");
             }
@@ -367,12 +443,19 @@ impl ChecksService {
         id: RouteId,
         depth: CheckDepth,
         listener_id: Uuid,
+        is_vouched: bool,
     ) -> Result<CheckReport, LaunchProblem> {
         let inner = &self.inner;
         let card = inner.store.routes().get(id).await.ok();
         let program = card.as_ref().and_then(|card| card.way.program());
-        let last = card.and_then(|card| card.last_check);
         inner.tools.ready(program.clone()).await?;
+        if let Some(card) = &card
+            && self.is_beside(&card.way).await
+        {
+            // Asked meanwhile, so that nobody waits for it afterwards.
+            let this = self.clone();
+            tokio::spawn(async move { this.own_address(REMEMBERED_MS).await });
+        }
         let wanted = self.wanted(depth, listener_id);
         let now = wanted.now_ms;
         let (mut way_id, mut checked) = inner.network.check(id, wanted).await;
@@ -382,7 +465,11 @@ impl ChecksService {
             (way_id, checked) = inner.network.check(id, wanted).await;
         }
         let mut report = broken_at(checked, now)?;
+        let last = card.as_ref().and_then(|card| card.last_check.clone());
         self.find_place(&mut report, last).await;
+        if let Some(card) = &card {
+            report.bare = self.bareness(card, &report, is_vouched).await;
+        }
         // The route may have been changed meanwhile, and this tells nothing about the new one.
         if inner.network.is_current(id, way_id) {
             self.remember(id, &report).await;
@@ -402,6 +489,17 @@ impl ChecksService {
         let before = last.filter(|last| told.is_empty() && last.ip() == Some(ip));
         let before = before.and_then(|last| last.place);
         report.place = before.or_else(|| agreed(told, ours));
+        self.compare_ipv6(report).await;
+    }
+
+    /// Whether the IPv6 of the way comes out in another country than the rest.
+    async fn compare_ipv6(&self, report: &mut CheckReport) {
+        let (Some(ip), Some(place)) = (report.ipv6, &report.place) else {
+            return;
+        };
+        let there = self.inner.places.find(ip.into()).await.ok().flatten();
+        let there = there.map(|there| there.country);
+        report.ipv6_country = there.filter(|country| *country != place.country);
     }
 
     async fn remember(&self, id: RouteId, report: &CheckReport) {
@@ -410,12 +508,6 @@ impl ChecksService {
         if let Err(error) = routes.note_check(id, report.clone()).await {
             tracing::info!(%error, route = %id, "a check is not remembered");
         }
-    }
-
-    fn turn(&self, id: RouteId) -> Arc<AsyncMutex<()>> {
-        let mut turns = lock(&self.inner.turns);
-        turns.retain(|other, turn| *other == id || Arc::strong_count(turn) > 1);
-        Arc::clone(turns.entry(id).or_default())
     }
 
     fn tell(&self) {
@@ -433,6 +525,32 @@ impl ChecksService {
             card: Box::new(card),
             is_checking,
         });
+    }
+}
+
+/// Whether both are addresses of one computer.
+fn is_one(own: IpAddr, shown: IpAddr) -> bool {
+    match (own, shown) {
+        // It has one after another, all from the network its provider gives its home (RFC 6177).
+        (IpAddr::V6(own), IpAddr::V6(shown)) => {
+            let home = |ip: Ipv6Addr| ip.to_bits() >> (128 - 56);
+            home(own) == home(shown)
+        }
+        _ => own == shown,
+    }
+}
+
+/// Whether the address a program beside a profile shows is the `own` one of this computer. The
+/// provider of a computer may give it several of them.
+pub fn is_bare(own: Option<&Address>, shown: IpAddr, place: Option<&Place>) -> Bare {
+    let is_of_provider = |own: &Address| {
+        let places = own.place.as_ref().zip(place);
+        places.is_some_and(|(own, place)| own.shares_network(place))
+    };
+    match own {
+        Some(own) if is_one(own.ip, shown) => Bare::Yes,
+        Some(own) if !is_of_provider(own) => Bare::No,
+        _ => Bare::Perhaps,
     }
 }
 
@@ -460,12 +578,14 @@ fn broken_at(
             checked_at: now,
             exit: Exit::Unknown { answers: 0 },
             ipv6: None,
+            ipv6_country: None,
             latency_ms: None,
             datagrams: DatagramCheck::No,
             problem: Some(HopProblem {
                 hop,
                 problem: reason,
             }),
+            bare: Bare::No,
             told: Vec::new(),
             place: None,
         }),
@@ -475,7 +595,41 @@ fn broken_at(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn an_address_of_the_same_provider_may_be_that_of_this_computer() {
+        let address = |last: u8, country: &str, network: &str| Address {
+            ip: [198, 51, 100, last].into(),
+            place: serde_json::from_value(json!({ "country": country, "network": network })).ok(),
+        };
+        let own = address(1, "DE", "Home Net");
+        for (shown, wanted) in [
+            (address(1, "DE", "Home Net"), Bare::Yes),
+            (address(2, "DE", "Home Net"), Bare::Perhaps),
+            (address(2, "DE", "Example Net"), Bare::No),
+            (address(2, "US", "Home Net"), Bare::No),
+        ] {
+            let bare = is_bare(Some(&own), shown.ip, shown.place.as_ref());
+            assert_eq!(bare, wanted, "{shown:?}");
+            assert_eq!(is_bare(None, shown.ip, shown.place.as_ref()), Bare::Perhaps);
+        }
+    }
+
+    #[test]
+    fn a_computer_has_many_addresses_of_ipv6() {
+        let own: IpAddr = "2001:db8:1:2a00:1::7".parse().unwrap();
+        for (shown, wanted) in [
+            ("2001:db8:1:2a00:9:8:7:6", true),
+            ("2001:db8:1:2a01::1", true),
+            ("2001:db8:1:2b00::1", false),
+            ("198.51.100.7", false),
+        ] {
+            assert_eq!(is_one(own, shown.parse().unwrap()), wanted, "{shown}");
+        }
+    }
 
     #[test]
     fn an_address_is_steady_when_nobody_has_seen_another_one_for_long() {
@@ -494,9 +648,11 @@ mod tests {
             checked_at: minute * MINUTE,
             exit: (*exit).clone(),
             ipv6: None,
+            ipv6_country: None,
             latency_ms: None,
             datagrams: DatagramCheck::No,
             problem: None,
+            bare: Bare::No,
             told: Vec::new(),
             place: None,
         };

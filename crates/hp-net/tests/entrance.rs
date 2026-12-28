@@ -12,15 +12,15 @@ use std::time::Duration;
 
 use hp_domain::host::NAMELESS;
 use hp_domain::route::{Cipher, NetProblem};
-use hp_net::{Counts, Entrance, Opening, Route};
+use hp_net::{Counts, Entrance, Opening};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Semaphore;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use hp_net::world::{
     KEY, Kind, Outside, PUBLIC, SITE, Spy, ask, browse, echo, entrance, entrance_with, hop, limits,
-    named_hop, proxy, talk, through,
+    named_hop, proxy, straight, talk, through,
 };
 
 const SHORT: Duration = Duration::from_millis(200);
@@ -31,7 +31,7 @@ async fn a_page_cannot_reach_this_computer_or_its_neighbours() {
     let outside = Outside::with_a_site().await;
     let server = proxy(&outside, Kind::Socks5, "", "").await;
     let spy = Spy::default();
-    let direct = Arc::new(Route::direct(Arc::new(spy.clone())));
+    let direct = straight(&spy);
     let proxied = through(&spy, vec![hop(Kind::Socks5, server, "", "")]);
     for route in [direct, proxied] {
         let entrance = entrance(&route);
@@ -42,8 +42,6 @@ async fn a_page_cannot_reach_this_computer_or_its_neighbours() {
             "a.localhost",
             "2130706433",
             "0x7f.1",
-            "192.168.0.1",
-            "10.0.0.1",
             "169.254.169.254",
             "::1",
             "::ffff:127.0.0.1",
@@ -56,6 +54,20 @@ async fn a_page_cannot_reach_this_computer_or_its_neighbours() {
                 "{name}"
             );
         }
+        // A device without a proxy hears nothing from there, and so does a page.
+        for name in ["192.168.0.1", "10.0.0.1", "203.0.113.1", "::ffff:10.0.0.1"] {
+            let answer = timeout(SHORT, browse(&entrance, name, server.port())).await;
+            assert!(answer.is_err(), "{name}: {answer:?}");
+        }
+        let gives_up = async {
+            sleep(SHORT).await;
+            // The clock jumps ahead whenever there is nothing to do.
+            tokio::time::pause();
+        };
+        let (answer, ()) = tokio::join!(browse(&entrance, "10.0.0.1", 80), gives_up);
+        tokio::time::resume();
+        assert_eq!(answer.unwrap_err(), 6);
+        assert_eq!(entrance.trouble(), None, "it is no news of the proxy");
     }
     assert_eq!(spy.seen(), Vec::<String>::new());
     assert_eq!(outside.asked(), Vec::<String>::new());
@@ -66,13 +78,16 @@ async fn a_page_cannot_reach_this_computer_or_its_neighbours() {
 async fn a_name_that_leads_home_is_closed_on_the_straight_way() {
     let home = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
     let spy = Spy::default();
-    spy.names("rebind.test", &[Ipv4Addr::LOCALHOST.into(), home]);
+    spy.names("rebind.test", &[Ipv4Addr::LOCALHOST.into()]);
+    spy.names("router.test", &[Ipv4Addr::LOCALHOST.into(), home]);
     spy.names("mixed.test", &[home, PUBLIC]);
     spy.leads(PUBLIC, echo().await);
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let entrance = entrance(&straight(&spy));
 
     assert_eq!(browse(&entrance, "rebind.test", 80).await.unwrap_err(), 2);
-    assert_eq!(spy.seen(), ["lookup rebind.test"]);
+    let answer = timeout(SHORT, browse(&entrance, "router.test", 80)).await;
+    assert!(answer.is_err(), "it looks closed: {answer:?}");
+    assert_eq!(spy.seen(), ["lookup rebind.test", "lookup router.test"]);
     talk(
         &mut browse(&entrance, "mixed.test", 80).await.unwrap(),
         b"hello",
@@ -96,7 +111,7 @@ async fn a_slow_address_does_not_keep_the_next_one_waiting() {
     drop(full);
     spy.leads(slow, closed);
     spy.leads(PUBLIC, echo().await);
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let entrance = entrance(&straight(&spy));
     talk(
         &mut browse(&entrance, "two.test", 80).await.unwrap(),
         b"hello",
@@ -110,7 +125,7 @@ async fn nothing_goes_through_an_entrance_that_is_shut() {
     let spy = Spy::default();
     spy.names("site.test", &[PUBLIC]);
     spy.leads(PUBLIC, echo().await);
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let entrance = entrance(&straight(&spy));
     let mut open = browse(&entrance, "site.test", 80).await.unwrap();
     talk(&mut open, b"hello").await;
     spy.seen();
@@ -135,7 +150,7 @@ async fn nothing_goes_through_an_entrance_that_is_shut() {
 
 #[tokio::test]
 async fn whoever_does_not_speak_socks_learns_nothing() {
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(Spy::default()))));
+    let entrance = entrance(&straight(&Spy::default()));
     for words in [
         &b"GET / HTTP/1.1\r\n\r\n"[..],
         b"CONNECT a:1 HTTP/1.1\r\n\r\n",
@@ -164,7 +179,7 @@ async fn whoever_does_not_speak_socks_learns_nothing() {
 
 #[tokio::test]
 async fn a_strange_request_gets_its_own_code() {
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(Spy::default()))));
+    let entrance = entrance(&straight(&Spy::default()));
     for (request, code) in [
         (&[5, 2, 0, 1, 1, 1, 1, 1, 0, 80][..], 7),
         (&[5, 1, 0, 9], 8),
@@ -263,6 +278,32 @@ async fn datagrams_go_through_the_proxies_that_carry_them() {
     }
 }
 
+/// The next server of a program beside us carries none, and the program sends them past it.
+#[tokio::test]
+async fn datagrams_that_come_out_elsewhere_go_out_no_more() {
+    let outside = Outside::with_a_site().await;
+    let server = proxy(&outside, Kind::Socks5, "", "").await;
+    let spy = Spy::default();
+    spy.names("proxy.test", &[server.ip()]);
+    let hop = named_hop(Kind::Socks5, "proxy.test", server.port(), "", "");
+    let entrance = entrance(&through(&spy, vec![hop]));
+    let radio = Radio::open(&entrance).await.unwrap();
+    radio.send(SITE, b"one").await;
+    assert_eq!(radio.hear().await.as_deref(), Some(&b"one"[..]));
+    outside.asked();
+
+    assert!(entrance.has_datagrams());
+    entrance.look().ends_datagrams();
+    assert!(!entrance.has_datagrams());
+    // A page is told nothing of it.
+    for radio in [radio, Radio::open(&entrance).await.unwrap()] {
+        radio.send(SITE, b"two").await;
+        assert_eq!(radio.hear().await, None);
+    }
+    assert_eq!(outside.asked(), Vec::<String>::new());
+    talk(&mut browse(&entrance, SITE, 80).await.unwrap(), b"hello").await;
+}
+
 /// Datagrams go where the proxy has answered, whatever it says about itself.
 #[tokio::test]
 async fn datagrams_follow_the_connection_to_the_proxy() {
@@ -315,7 +356,7 @@ async fn a_slow_name_does_not_stop_other_datagrams() {
     let spy = Spy::default();
     spy.names(SITE, &[PUBLIC]);
     spy.keeps_silent_about("slow.test");
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let entrance = entrance(&straight(&spy));
     let radio = Radio::open(&entrance).await.unwrap();
     radio.send("slow.test", b"one").await;
     radio.send(SITE, b"two").await;
@@ -355,7 +396,7 @@ async fn nothing_goes_out_once_the_computer_has_moved() {
     let spy = Spy::default();
     spy.names(SITE, &[PUBLIC]);
     spy.leads(PUBLIC, echo().await);
-    let entrance = entrance(&Arc::new(Route::direct(Arc::new(spy.clone()))));
+    let entrance = entrance(&straight(&spy));
     let radio = Radio::open(&entrance).await.unwrap();
     talk(&mut browse(&entrance, SITE, 80).await.unwrap(), b"hello").await;
     assert_eq!(entrance.trouble(), None);
@@ -467,7 +508,7 @@ async fn an_entrance_holds_only_so_much() {
 
 #[tokio::test]
 async fn everybody_who_comes_in_takes_room() {
-    let route = Arc::new(Route::direct(Arc::new(Spy::default())));
+    let route = straight(&Spy::default());
     let room_for_one = || {
         let mut limits = limits();
         limits.everywhere = Arc::new(Semaphore::new(1));

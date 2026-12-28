@@ -58,11 +58,20 @@ pub enum Answer {
     Leave,
     /// The browsers open again and go the way they have gone.
     Restart,
+    /// The same, even if their proxy hides nothing any more.
+    Anyway,
     /// They open again and go without a proxy until they close.
     Bare,
     /// They open again and go through this proxy from now on.
     Through(RouteId),
     Stop,
+}
+
+impl Answer {
+    /// Whether sites see the address of this computer then, or may see it.
+    pub fn shows_computer(self) -> bool {
+        matches!(self, Self::Bare | Self::Anyway)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,12 +215,14 @@ fn short(name: &str) -> String {
 /// another.
 pub fn refusal(answer: Answer, error: &CommandError, cx: &App) -> SharedString {
     let reason = error.message.args.get("reason");
-    let is_broken = reason.is_some_and(|reason| reason == "way_broken");
-    match answer {
-        Answer::Restart if is_broken => i18n::text("broken.refused.restart", cx),
-        Answer::Through(route_id) if is_broken => {
+    let reason = reason.map_or("", String::as_str);
+    match (answer, reason) {
+        (Answer::Restart | Answer::Anyway, "way_broken") => {
+            i18n::text("broken.refused.restart", cx)
+        }
+        (Answer::Through(route_id), "way_broken" | "way_bare" | "way_unsure") => {
             let name = words::name(route_id, cx);
-            i18n::text_with("broken.refused.replace", "name", &name, cx)
+            i18n::text_with(&format!("broken.refused.{reason}"), "name", &name, cx)
         }
         _ => explain(error, cx),
     }
@@ -221,8 +232,8 @@ pub fn refusal(answer: Answer, error: &CommandError, cx: &App) -> SharedString {
 fn reopening(answer: Answer, browsers: usize, cx: &App) -> Option<SharedString> {
     let is_one = browsers == 1;
     let key = match answer {
-        Answer::Restart | Answer::Through(_) if is_one => "broken.trying",
-        Answer::Restart | Answer::Through(_) => "broken.trying_all",
+        Answer::Restart | Answer::Anyway | Answer::Through(_) if is_one => "broken.trying",
+        Answer::Restart | Answer::Anyway | Answer::Through(_) => "broken.trying_all",
         Answer::Bare if is_one => "broken.restarting",
         Answer::Bare => "broken.restarting_all",
         Answer::Leave | Answer::Stop => return None,
@@ -499,7 +510,7 @@ async fn carry_out(answer: Answer, by_way: Vec<Way>, core: &CoreLink) -> Result<
     let (by_way, only_now) = match answer {
         Answer::Leave => return Ok(()),
         // The profiles keep the proxies they have, whichever way they go now.
-        Answer::Restart => (by_way, true),
+        Answer::Restart | Answer::Anyway => (by_way, true),
         Answer::Bare => (vec![(RouteId::DIRECT, all(by_way))], true),
         Answer::Through(route_id) => (vec![(route_id, all(by_way))], false),
         Answer::Stop => {
@@ -510,7 +521,9 @@ async fn carry_out(answer: Answer, by_way: Vec<Way>, core: &CoreLink) -> Result<
             return core.call(request).await.map(|_| ());
         }
     };
-    let mut refused = reroute(by_way, only_now, core).await.into_iter();
+    let allow_bare = answer == Answer::Anyway;
+    let refused = reroute(by_way, only_now, allow_bare, core).await;
+    let mut refused = refused.into_iter();
     refused.next().map_or(Ok(()), |(_, error)| Err(error))
 }
 
@@ -596,14 +609,21 @@ impl Broken {
             let buttons: Vec<_> = buttons.collect();
             all = all.child(div().flex().gap(metrics::GAP).children(buttons));
         }
-        let mut offers = says.offers.iter().flatten();
-        let hint = offers.any(|offer| offer.look == ActionLook::Warning);
-        all.children(hint.then(|| {
+        let hint = says
+            .offers
+            .iter()
+            .flatten()
+            .find_map(|offer| match offer.press {
+                Press::Answer(Answer::Bare) => Some("broken.direct_hint"),
+                Press::Answer(Answer::Anyway) => Some("broken.unsure_hint"),
+                _ => None,
+            });
+        all.children(hint.map(|hint| {
             div()
                 .text_role(TextRole::Small)
                 .text_color(tokens(cx).text.tertiary)
                 .text_center()
-                .child(i18n::text("broken.direct_hint", cx))
+                .child(i18n::text(hint, cx))
         }))
     }
 

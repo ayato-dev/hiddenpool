@@ -1,5 +1,5 @@
-//! Questions before a profile goes online (07 §12): without its browser, without a proxy, or
-//! with a fingerprint that tells of another place than the proxy does.
+//! Questions before a profile goes online (07 §12): without its browser, without a proxy, behind
+//! one that hides nothing, or with a fingerprint that tells of another place than the proxy does.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     App, AppContext as _, AsyncApp, Context, Entity, IntoElement, ParentElement as _, Render,
-    Window,
+    SharedString, Window,
 };
 use hp_domain::command::profiles::{ProfilePart, ProfilePatch, ProfileUpdate};
 use hp_domain::command::routes::RouteDistribute;
@@ -16,6 +16,7 @@ use hp_domain::engine::EngineVersion;
 use hp_domain::error::CommandError;
 use hp_domain::identity::{ComputerChange, ScreenSize};
 use hp_domain::profile::ProfileCard;
+use hp_domain::route::Place;
 use hp_domain::session::{Difference, GeoQuestion, LaunchProblem, OnMismatch, SessionState};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
@@ -129,22 +130,7 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
     let never_again: Entity<bool> = cx.new(|_| false);
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = i18n::text_counted("gate.direct.title", bare.len(), cx);
-        let choose = {
-            let (all, bare) = (all.clone(), bare.clone());
-            let label = i18n::text("gate.direct.choose", cx);
-            Action::new("gate-choose", label, ActionLook::Main, move |window, cx| {
-                window.close_dialog(cx);
-                let (all, bare) = (all.clone(), bare.clone());
-                // The next dialog cannot open while this one is still there.
-                window.defer(cx, move |window, cx| {
-                    // With their proxies they open at last.
-                    let open = move |_: &mut Window, cx: &mut App| {
-                        go(all.clone(), OnMismatch::Ask, false, cx);
-                    };
-                    pick::open_instead_of(RouteId::DIRECT, give(bare, open), window, cx);
-                });
-            })
-        };
+        let choose = choose_proxy(RouteId::DIRECT, all.clone(), bare.clone(), cx);
         let yes = {
             let (all, bare, never_again) = (all.clone(), bare.clone(), never_again.clone());
             let label = i18n::text("gate.direct.yes", cx);
@@ -185,6 +171,22 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
                 .buttons([cancel("gate-cancel", cx), yes, choose]),
         )
     });
+}
+
+/// Gives other proxies to those that have this one, and opens `all` with them at last.
+fn choose_proxy(present: RouteId, all: Vec<ProfileId>, theirs: Vec<ProfileId>, cx: &App) -> Action {
+    let label = i18n::text("gate.direct.choose", cx);
+    Action::new("gate-choose", label, ActionLook::Main, move |window, cx| {
+        window.close_dialog(cx);
+        let (all, theirs) = (all.clone(), theirs.clone());
+        // The next dialog cannot open while this one is still there.
+        window.defer(cx, move |window, cx| {
+            let open = move |_: &mut Window, cx: &mut App| {
+                go(all.clone(), OnMismatch::Ask, false, cx);
+            };
+            pick::open_instead_of(present, give(theirs, open), window, cx);
+        });
+    })
 }
 
 /// Gives the picked proxies to the profiles.
@@ -240,10 +242,11 @@ pub fn offer_now(given: &RouteDistribute, window: &mut Window, cx: &mut App) {
 pub type Way = (RouteId, Vec<ProfileId>);
 
 /// Asks for all of these ways at once: one that is refused stops nothing for the others. Answers
-/// with those that were.
+/// with those that were. `allow_bare`: the person knows that a proxy may hide nothing.
 pub async fn reroute(
     by_way: Vec<Way>,
     only_now: bool,
+    allow_bare: bool,
     core: &CoreLink,
 ) -> Vec<(Way, CommandError)> {
     let ask = |way: Way| {
@@ -251,6 +254,7 @@ pub async fn reroute(
             route_id: way.0,
             profile_ids: way.1.clone(),
             only_now,
+            allow_bare,
         };
         (way, core.call(request))
     };
@@ -288,7 +292,7 @@ impl Reroute {
         cx.notify();
         let (core, by_way) = (Ui::global(cx).core.clone(), self.by_way.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let refused = reroute(by_way, false, &core).await;
+            let refused = reroute(by_way, false, false, &core).await;
             let Some(((route_id, _), error)) = refused.first() else {
                 let _ = this.update_in(cx, |this, window, cx| this.awaited.close(window, cx));
                 return;
@@ -346,6 +350,7 @@ pub fn question_of(state: Option<&SessionState>) -> Option<&GeoQuestion> {
 enum Kind {
     Foreign,
     Computer,
+    Bare { is_sure: bool },
     Place,
 }
 
@@ -354,6 +359,7 @@ fn kind_of(state: Option<&SessionState>) -> Option<Kind> {
         Some(SessionState::Failed(problem)) => match problem {
             LaunchProblem::ForeignExtensions { .. } => Some(Kind::Foreign),
             LaunchProblem::Computer { .. } => Some(Kind::Computer),
+            LaunchProblem::Bare { is_sure, .. } => Some(Kind::Bare { is_sure: *is_sure }),
             LaunchProblem::Geo(_) => Some(Kind::Place),
             _ => None,
         },
@@ -379,6 +385,7 @@ pub fn ask(ids: &[ProfileId], window: &mut Window, cx: &mut App) -> Vec<ProfileI
     match kind {
         Kind::Foreign => ask_about_foreign(same.clone(), window, cx),
         Kind::Computer => ask_about_computer(same.clone(), window, cx),
+        Kind::Bare { is_sure } => ask_about_bare(same.clone(), is_sure, window, cx),
         Kind::Place => ask_about_place(same.clone(), window, cx),
     }
     same
@@ -478,6 +485,79 @@ fn change_row(change: &ComputerChange, cx: &App) -> FormRow {
     let text = i18n::locale(cx).fill("gate.place.change", &values);
     let name = i18n::text(&format!("profiles.fingerprint.{key}"), cx);
     FormRow::told(name, text)
+}
+
+/// Where a proxy comes out of which nobody can tell whether it is switched off.
+fn place_of(state: Option<&SessionState>) -> Option<&Place> {
+    match state {
+        Some(SessionState::Failed(LaunchProblem::Bare {
+            is_sure: false,
+            place,
+        })) => place.as_ref(),
+        _ => None,
+    }
+}
+
+/// The proxy hides nothing, or nobody can tell whether it is switched off.
+fn ask_about_bare(ids: Vec<ProfileId>, is_sure: bool, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let lists = entries::lists(cx);
+        let place = match ids[..] {
+            [id] => place_of(lists.session(id)),
+            _ => None,
+        };
+        let known = [
+            (
+                "proxies.place",
+                place.map(|it| proxies::words::place(it, cx)),
+            ),
+            (
+                "proxies.network",
+                place.and_then(|it| it.network.clone()).map(Into::into),
+            ),
+        ];
+        let known = known.into_iter().filter_map(|(key, value)| {
+            let value: SharedString = value?;
+            Some(FormRow::told(i18n::text(key, cx), value))
+        });
+        let [title, text] = if is_sure {
+            ["gate.bare.title", "gate.bare.text"]
+        } else {
+            ["gate.bare.title_unsure", "gate.bare.text_unsure"]
+        };
+        let present = ids.first().and_then(|id| lists.profile(*id));
+        let present = present.map_or(RouteId::DIRECT, |card| card.route_id);
+        let is_forbidden = SettingsStore::db(cx).launch_direct_policy == DirectPolicy::Deny;
+        let anyway = (!is_forbidden).then(|| {
+            let ids = ids.clone();
+            let label = i18n::text("gate.place.as_is", cx);
+            Action::new(
+                "gate-bare",
+                label,
+                ActionLook::Warning,
+                move |window, cx| {
+                    window.close_dialog(cx);
+                    let request = ProfileLaunch {
+                        profile_ids: ids.clone(),
+                        allow_bare: true,
+                        ..ProfileLaunch::default()
+                    };
+                    begin(request, cx);
+                },
+            )
+        });
+        let forbidden =
+            is_forbidden.then(|| trouble(i18n::text("profiles.problem.direct_forbidden", cx), cx));
+        let choose = choose_proxy(present, ids.clone(), ids.clone(), cx);
+        let buttons = [Some(cancel("gate-cancel", cx)), anyway, Some(choose)];
+        dialog::titled(dialog, i18n::text(title, cx), metrics::WINDOW, cx).child(
+            Contents::new()
+                .child(words(i18n::text(text, cx), cx))
+                .children(FormGroup::some(known))
+                .children(forbidden)
+                .buttons(buttons.into_iter().flatten()),
+        )
+    });
 }
 
 /// Asks what to do with profiles whose fingerprint tells of another place.

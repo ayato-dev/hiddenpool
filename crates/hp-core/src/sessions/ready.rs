@@ -10,7 +10,7 @@ use std::time::Duration;
 use hp_domain::extension::Family;
 use hp_domain::identity::{Identity, Monitor, PhoneView, ReplaceReason, ScreenSize};
 use hp_domain::profile::{LaunchOptions, ProfileCard, ProfileKind, Startup};
-use hp_domain::route::{DatagramCheck, Exit, Place, Way};
+use hp_domain::route::{Bare, CheckReport, Exit, Place, Way};
 use hp_domain::session::{LaunchProblem, OnMismatch};
 use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
@@ -27,7 +27,8 @@ use uuid::Uuid;
 use super::gate::{self, Accepted, Verdict};
 use super::sealed::opening_problem;
 use super::{Parts, Wishes};
-use crate::network::Entrance;
+use crate::checks::REMEMBERED_MS;
+use crate::network::{Entrance, Passage};
 use crate::seal::Hears;
 
 /// A profile nothing stands in the way of.
@@ -90,6 +91,8 @@ pub struct Surroundings {
     /// Where that address is.
     pub place: Option<Place>,
     pub datagrams: bool,
+    /// Its IPv6 comes out in another country.
+    pub has_two_places: bool,
 }
 
 /// For what nobody has foreseen: the log knows more.
@@ -162,10 +165,11 @@ impl Parts {
         card: &ProfileCard,
         wishes: &Wishes,
     ) -> Result<(), LaunchProblem> {
-        if card.route_id != RouteId::DIRECT {
+        let is_direct = card.route_id == RouteId::DIRECT;
+        if !is_direct && !wishes.allow_bare {
             return Ok(());
         }
-        let is_allowed = wishes.allow_direct || card.skip_direct_prompt;
+        let is_allowed = !is_direct || wishes.allow_direct || card.skip_direct_prompt;
         match self.settings.view().await.db.launch_direct_policy {
             DirectPolicy::Deny => Err(LaunchProblem::DirectForbidden),
             DirectPolicy::Ask if wishes.purpose.is_seen() && !is_allowed => {
@@ -173,6 +177,38 @@ impl Parts {
             }
             DirectPolicy::Ask | DirectPolicy::Allow => Ok(()),
         }
+    }
+
+    /// Refuses a way behind which sites see this computer, or may see it, until the person has
+    /// said yes to that: `allow_bare`.
+    pub(super) async fn make_sure_it_hides(
+        &self,
+        report: &CheckReport,
+        allow_bare: bool,
+    ) -> Result<(), LaunchProblem> {
+        let place = report.place.clone();
+        let is_sure = match report.bare {
+            _ if allow_bare => return Ok(()),
+            Bare::Yes => true,
+            Bare::Perhaps if self.may_be_here(place.as_ref()).await => false,
+            Bare::Perhaps | Bare::Vouched | Bare::No => return Ok(()),
+        };
+        Err(LaunchProblem::Bare { is_sure, place })
+    }
+
+    /// Whether this computer may be in the `place`: as its own address tells when anybody knows it,
+    /// and otherwise as far as its settings do.
+    pub(super) async fn may_be_here(&self, place: Option<&Place>) -> bool {
+        let own = self.checks.own_address(REMEMBERED_MS).await;
+        if let Some((own, place)) = own.and_then(|own| own.place).zip(place) {
+            return own.country == place.country;
+        }
+        let here = self.profiles.here().await.ok().flatten();
+        place
+            .zip(here)
+            .is_none_or(|(place, (language, time_zone))| {
+                hp_fingerprint::may_be_at(place, &language, &time_zone)
+            })
     }
 
     pub(super) async fn program(
@@ -310,15 +346,17 @@ impl Parts {
         let way = self.store.routes().get(card.route_id).await;
         let way = way.map_err(internal(card.id))?.way;
         let is_near = self.checks.is_near(&way).await;
-        let report = self.checks.for_launch(card.route_id, ready.listener_id);
+        let (route_id, listener_id) = (card.route_id, ready.listener_id);
+        let report = self
+            .checks
+            .for_launch(route_id, listener_id, wishes.allow_bare);
         let report = report.await;
         // Those nobody could check are not let through, and neither are those from another
         // address: a site would see both, and that of this computer past its VPN may be one.
-        let datagrams = report.as_ref().is_ok_and(|report| {
-            matches!(report.exit, Exit::Known { .. }) && report.datagrams == DatagramCheck::Yes
-        });
+        let datagrams = report.as_ref().is_ok_and(CheckReport::carries_datagrams);
         let seen = async {
             let report = report?;
+            self.make_sure_it_hides(&report, wishes.allow_bare).await?;
             let place = gate::place_of(&report, &self.places).await?;
             Ok::<_, LaunchProblem>((report, place))
         };
@@ -335,6 +373,7 @@ impl Parts {
                     is_near,
                     place: Some(place),
                     datagrams,
+                    has_two_places: report.ipv6_country.is_some(),
                 };
                 (surroundings, verdict)
             }
@@ -398,10 +437,14 @@ impl Parts {
         let Ready {
             card, surroundings, ..
         } = ready;
-        let (datagrams, exit) = (surroundings.datagrams, surroundings.exit);
+        let passage = Passage {
+            datagrams: surroundings.datagrams,
+            ipv6: !surroundings.has_two_places,
+            approved: surroundings.exit,
+        };
         let network = &self.network;
         network
-            .open(card.route_id, ready.listener_id, datagrams, exit)
+            .open(card.route_id, ready.listener_id, passage)
             .await
     }
 

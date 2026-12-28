@@ -10,7 +10,7 @@ use hp_domain::command::sessions::ProfileReroute;
 use hp_domain::command::{BusFuture, Command, CommandBus, Envelope, OperationOutcome, Reply};
 use hp_domain::event::CoreEvent;
 use hp_domain::id::OperationId;
-use hp_domain::route::NetProblem;
+use hp_domain::route::{NetProblem, Place};
 use hp_domain::session::{Address, Cut, CutReason, NewAddress, Session, SessionState};
 use serde_json::json;
 use tokio::runtime::Handle;
@@ -302,6 +302,35 @@ fn a_profile_that_is_cut_later_is_asked_about(cx: &mut TestAppContext) {
     // The first one opens again through the other proxy.
     page.break_off(&[(ids[1], route, 2)]);
     assert!(step_is(&mut shown, &ASKS));
+}
+
+/// Whether the last button, which goes on as it is, shows what it may cost.
+#[gpui_kit::test]
+fn nothing_is_said_to_be_hidden_by_a_proxy_that_may_be_switched_off(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let (id, route_id) = (page.profiles(1)[0], RouteId::new());
+    let place: Place = serde_json::from_value(json!({ "country": "DE" })).unwrap();
+    let mut says = |since, may_be_bare| {
+        let place = place.clone();
+        let why = CutReason::Moved { place, may_be_bare };
+        let cut = Some(Cut {
+            since,
+            route_id,
+            why,
+        });
+        page.take(vec![Session { cut, ..running(id) }]);
+        let mut small = page.small().unwrap();
+        let (text, _) = told(&mut small);
+        let (small, broken) = &mut small;
+        let says = small.update(|_, cx| broken.read(cx).says(cx));
+        let last = says.offers.into_iter().flatten().last().unwrap();
+        (text.contains("Настоящий IP скрыт"), last.look, last.press)
+    };
+    let (quiet, warning) = (ActionLook::Quiet, ActionLook::Warning);
+    let same = (true, quiet, Press::Answer(Answer::Restart));
+    assert_eq!(says(1, false), same);
+    let unsure = (false, warning, Press::Answer(Answer::Anyway));
+    assert_eq!(says(2, true), unsure);
 }
 
 #[gpui_kit::test]
@@ -894,6 +923,14 @@ fn the_proxy_that_does_not_work_is_called_by_its_name(cx: &mut TestAppContext) {
         "Перезапустить не удалось: прокси не работает."
     );
     assert_eq!(
+        refused(Answer::Through(route), "way_bare"),
+        "Прокси «198.51.100.1:1080» отключён или пропускает трафик напрямую."
+    );
+    assert_eq!(
+        refused(Answer::Restart, "way_bare"),
+        "Этот прокси отключён или пропускает трафик напрямую."
+    );
+    assert_eq!(
         refused(Answer::Bare, "direct_forbidden"),
         "Работа без прокси запрещена в настройках."
     );
@@ -974,6 +1011,11 @@ async fn an_answer_goes_to_the_named_profiles_and_by_one_request_for_each_proxy(
         profile_ids: ids.to_vec(),
         route_id,
         only_now,
+        allow_bare: false,
+    };
+    let anyway = |ids: &[ProfileId], route_id| ProfileReroute {
+        allow_bare: true,
+        ..reroute(ids, route_id, true)
     };
     assert_eq!(ask(Answer::Leave).await, (true, Asked::default()));
     // The proxy that is refused does not keep the other one from it.
@@ -981,6 +1023,8 @@ async fn an_answer_goes_to_the_named_profiles_and_by_one_request_for_each_proxy(
     assert!(!is_done && asked.len() == 2);
     assert!(asked.contains(&reroute(&ids[..2], one, true)));
     assert!(asked.contains(&reroute(&ids[2..], other, true)));
+    let (_, (asked, _)) = ask(Answer::Anyway).await;
+    assert!(asked.contains(&anyway(&ids[2..], other)));
     // Another proxy stays with the profiles, and none is for now only.
     let all = |route_id, only_now| (true, (vec![reroute(&ids, route_id, only_now)], Vec::new()));
     assert_eq!(ask(Answer::Through(new)).await, all(new, false));

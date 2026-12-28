@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use hp_domain::Secret;
-use hp_domain::route::{FullWay, Hop, HopProblem, NetProblem};
+use hp_domain::route::{DatagramCheck, FullWay, Hop, HopProblem, NetProblem};
 use hp_ipc::server::{Notices, Service, parse_params, serve, to_value};
 use hp_ipc::worker::{
     AttachHolder, CheckDepth, FoundKind, HEALTH, Hello, Holder, LARGEST_INIT,
@@ -30,10 +30,10 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::check::{Depth, Probes, check, glance};
+use crate::check::{Depth, Services, check, follow, glance};
 use crate::here::Here;
 use crate::port::listen_beside;
-use crate::{Counts, Dialer, Entrance, Limits, Opening, Route, Straight, System, Unexplored};
+use crate::{Counts, Dialer, Entrance, Limits, Look, Opening, Route, Straight, System, Unexplored};
 
 /// How often the application learns what has changed.
 const TICK: Duration = Duration::from_secs(1);
@@ -66,8 +66,8 @@ pub fn read_init(input: impl Read) -> io::Result<WorkerInit> {
 
 /// Works until the application says goodbye or nobody needs the route any more.
 pub async fn run(init: WorkerInit) -> WorkerExit {
-    let straight = || Arc::new(Here::now()) as Arc<dyn Dialer>;
-    run_with(init, straight, Probes::default(), PATIENCE).await
+    let straight = Arc::new(|| Arc::new(Here::now()) as Arc<dyn Dialer>);
+    run_with(init, straight, Services::default(), PATIENCE).await
 }
 
 /// Like [`run`], with another straight way, other services to ask in a check and another
@@ -75,7 +75,7 @@ pub async fn run(init: WorkerInit) -> WorkerExit {
 pub async fn run_with(
     init: WorkerInit,
     straight: Straight,
-    probes: Probes,
+    services: Services,
     patience: Duration,
 ) -> WorkerExit {
     let mut pipe = match PipeServer::bind(&init.pipe_name) {
@@ -93,7 +93,7 @@ pub async fn run_with(
         folder: init.folder,
         route: OnceLock::new(),
         straight,
-        probes,
+        services,
         patience,
         everywhere: Arc::new(Semaphore::new(Limits::CONNECTIONS_EVERYWHERE)),
         doors: Arc::default(),
@@ -132,7 +132,7 @@ struct Worker {
     folder: PathBuf,
     route: OnceLock<Arc<Route>>,
     straight: Straight,
-    probes: Probes,
+    services: Services,
     patience: Duration,
     everywhere: Arc<Semaphore>,
     doors: Arc<Mutex<HashMap<Uuid, Door>>>,
@@ -147,16 +147,32 @@ struct Door {
     /// Since when nobody has come for it.
     waiting_since: Instant,
     /// What the application was told last.
-    told: (Counts, Option<HopProblem>),
+    told: News,
+}
+
+/// What may change about an entrance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct News {
+    counts: Counts,
+    trouble: Option<HopProblem>,
+    datagrams: bool,
 }
 
 impl Door {
-    fn now(&self) -> (Counts, Option<HopProblem>) {
-        (self.entrance.counts(), self.entrance.trouble())
+    fn now(&self) -> News {
+        News {
+            counts: self.entrance.counts(),
+            trouble: self.entrance.trouble(),
+            datagrams: self.entrance.has_datagrams(),
+        }
     }
 
     fn state(&self, listener_id: Uuid) -> ListenerState {
-        let (counts, trouble) = self.now();
+        let News {
+            counts,
+            trouble,
+            datagrams,
+        } = self.now();
         ListenerState {
             listener_id,
             port: self.entrance.port(),
@@ -167,6 +183,7 @@ impl Door {
             udp_assocs: counts.associations,
             rejected: counts.turned_away,
             is_shut: self.entrance.is_shut(),
+            datagrams,
             trouble,
         }
     }
@@ -247,7 +264,9 @@ impl Worker {
         if let Some(waiting) = way.as_ref() {
             let dialer = Arc::new(System);
             let route = match waiting {
-                FullWay::Proxies(hops) if hops.is_empty() => Route::straight(self.straight),
+                FullWay::Proxies(hops) if hops.is_empty() => {
+                    Route::straight(Arc::clone(&self.straight))
+                }
                 FullWay::Proxies(hops) => {
                     let copies = hops.iter().map(copy_of).collect();
                     let explored = Route::explore(copies, dialer).await;
@@ -300,13 +319,26 @@ impl Worker {
             Some(look) => Arc::clone(look.route()),
             None => self.route()?.apart(wanted.listener_id),
         };
-        let report = match wanted.depth {
-            CheckDepth::Glance => glance(&route, &self.probes.v4, wanted.now_ms).await,
-            CheckDepth::Own => glance(&route, &self.probes.own, wanted.now_ms).await,
-            CheckDepth::Launch => check(&route, &self.probes, Depth::LAUNCH, wanted.now_ms).await,
-            CheckDepth::Full => check(&route, &self.probes, Depth::FULL, wanted.now_ms).await,
+        // One press changes the server of a program beside us, and past the next one datagrams may
+        // go straight out. So even a glance has to follow them there.
+        let is_enough = wanted.depth == CheckDepth::Glance && !route.is_near();
+        let has_datagrams = !is_enough && look.as_ref().is_some_and(Look::has_datagrams);
+        let (probes, now) = (self.services.of(&route), wanted.now_ms);
+        let mut report = match wanted.depth {
+            CheckDepth::Glance => glance(&route, probes, has_datagrams, now).await,
+            CheckDepth::Launch => check(&route, probes, Depth::LAUNCH, now).await,
+            CheckDepth::Full => check(&route, probes, Depth::FULL, now).await,
         };
         if let Some(look) = look {
+            if has_datagrams && report.works() {
+                // They end for good, and one silence may be a hiccup.
+                if report.datagrams == DatagramCheck::No {
+                    report.datagrams = follow(&route, probes, &report.exit).await;
+                }
+                if !report.carries_datagrams() {
+                    look.ends_datagrams();
+                }
+            }
             look.done();
         }
         to_value(&report)
@@ -318,20 +350,24 @@ impl Worker {
             .await
             .map_err(taken)?;
         let limits = Limits::new(Arc::clone(&self.everywhere));
-        let route = self.route()?.apart(wanted.listener_id);
+        let mut route = self.route()?.apart(wanted.listener_id);
+        if !wanted.ipv6 {
+            route = route.without_ipv6();
+        }
         let opening = Opening {
             datagrams: wanted.datagrams,
             is_shut: wanted.is_shut,
             approved: wanted.approved,
         };
-        let entrance = Entrance::open(listener, route, opening, &self.probes, limits);
+        let probes = self.services.of(&route);
+        let entrance = Entrance::open(listener, route, opening, probes, limits);
         let entrance = entrance.map_err(taken)?;
         let port = entrance.port();
         let door = Door {
             entrance,
             holder: None,
             waiting_since: Instant::now(),
-            told: <_>::default(),
+            told: News::default(),
         };
         lock(&self.doors).insert(wanted.listener_id, door);
         to_value(&ListenerOpened { port })

@@ -24,7 +24,7 @@ use hp_net::world::{Kind, Outside, Teller, page_with, proxy};
 use hp_platform::process::Process;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
 
 const CHICAGO: Entry = Entry {
@@ -54,6 +54,14 @@ const EVANSTON: Entry = Entry {
     city: "Evanston",
     point: (-87.69, 42.04),
     network: "Example Net",
+};
+/// Where the clock and the language of the computer of the tests are.
+const BERLIN: Entry = Entry {
+    ip: Ipv4Addr::new(198, 51, 100, 5),
+    country: "DE",
+    city: "Berlin",
+    point: (13.4, 52.52),
+    network: "Home Net",
 };
 const PATIENCE: Duration = Duration::from_secs(40);
 
@@ -113,6 +121,30 @@ async fn route(core: &TestCore, server: SocketAddr) -> Value {
     ask(core, "route_import", list).await["lines"][0]["route_id"].take()
 }
 
+/// The program itself goes by a proxy of its own from now on, and may not ask for the address of
+/// this computer.
+async fn goes_by_a_proxy_itself(core: &TestCore) {
+    let elsewhere = Outside::default();
+    elsewhere.exits_at(TOKYO.ip).await;
+    let own = route(core, proxy(&elsewhere, Kind::Socks5, "", "").await).await;
+    let way_of_the_program = json!({ "db": { "network.app_route": own } });
+    ask(core, "settings_general_set", way_of_the_program).await;
+}
+
+/// Works in the profile until somebody notices that its way leads elsewhere.
+async fn works_until_it_is_cut(core: &TestCore, id: &Value) -> Value {
+    let since = Instant::now();
+    loop {
+        let session = session(core).await;
+        if is_cut(&session) {
+            return session["cut"].clone();
+        }
+        page(core, id).await;
+        assert!(since.elapsed() < PATIENCE, "nobody has noticed");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 async fn core_with_browser() -> TestCore {
     let core = test_core().await;
     let browser = Path::new(env!("CARGO_BIN_EXE_fake-browser"));
@@ -131,10 +163,13 @@ async fn open(core: &TestCore, route: &Value) -> Value {
     id
 }
 
-fn network_process(core: &TestCore) -> Process {
+/// The one that leads out by the route.
+fn network_process(core: &TestCore, route: &Value) -> Process {
     let state = std::fs::read(core.dir.path().join("run/state.json")).unwrap();
     let state: Value = serde_json::from_slice(&state).unwrap();
-    let pid = state["workers"][0]["process"]["pid"].as_u64().unwrap();
+    let mut workers = state["workers"].as_array().unwrap().iter();
+    let worker = workers.find(|worker| worker["route_id"] == *route).unwrap();
+    let pid = worker["process"]["pid"].as_u64().unwrap();
     Process::open(pid.try_into().unwrap()).unwrap()
 }
 
@@ -143,18 +178,23 @@ fn args(core: &TestCore, id: &Value) -> String {
     std::fs::read_to_string(folder.join("browser").join("args.txt")).unwrap()
 }
 
+/// Where the browser of the profile goes.
+fn port_of(core: &TestCore, id: &Value) -> u16 {
+    let args = args(core, id);
+    let mark = "--proxy-server=socks5://127.0.0.1:";
+    let port = args.lines().find_map(|arg| arg.strip_prefix(mark)).unwrap();
+    port.parse().unwrap()
+}
+
 async fn page(core: &TestCore, id: &Value) -> Option<String> {
     page_of(core, id, "a.test").await
 }
 
 /// What a page of the profile gets from the site with this name; `None`: there is no way.
 async fn page_of(core: &TestCore, id: &Value, name: &str) -> Option<String> {
-    let args = args(core, id);
-    let mark = "--proxy-server=socks5://127.0.0.1:";
-    let port = args.lines().find_map(|arg| arg.strip_prefix(mark)).unwrap();
-    let port: u16 = port.parse().unwrap();
     let read = async {
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.ok()?;
+        let entrance = (Ipv4Addr::LOCALHOST, port_of(core, id));
+        let mut stream = TcpStream::connect(entrance).await.ok()?;
         let length = u8::try_from(name.len()).ok()?;
         let hello = [&[5, 1, 0, 5, 1, 0, 3, length], name.as_bytes(), &[0, 80]].concat();
         stream.write_all(&hello).await.ok()?;
@@ -186,14 +226,12 @@ async fn a_proxy_that_lets_through_past_its_server_is_shut_off() {
 
     // Its program has been switched off, and still listens.
     outside.exits_at(TOKYO.ip).await;
-    let since = Instant::now();
-    while !is_cut(&session(&core).await) {
-        page(&core, &id).await;
-        assert!(since.elapsed() < PATIENCE, "nobody has noticed");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    let cut = session(&core).await["cut"].take();
+    let cut = works_until_it_is_cut(&core, &id).await;
     assert_eq!((&cut["why"], &cut["route_id"]), (&json!("moved"), &route));
+    assert_eq!(
+        cut["may_be_bare"], false,
+        "the computer is known to be elsewhere"
+    );
     assert_eq!(cut["place"]["country"], "JP");
     assert_eq!(page(&core, &id).await, None);
     assert_eq!(
@@ -271,6 +309,66 @@ async fn another_address_of_the_same_country_stops_nothing_and_is_told_of() {
         assert!(since.elapsed() < PATIENCE, "another country");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Whether a datagram of the profile comes out at the `radio`.
+async fn sends(core: &TestCore, id: &Value, radio: &UdpSocket) -> bool {
+    let request = [5, 3, 0, 1, 0, 0, 0, 0, 0, 0];
+    let (_control, port) = hp_net::world::ask(port_of(core, id), &request)
+        .await
+        .unwrap();
+    let page = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let packet = [&[0, 0, 0, 3, 10][..], b"radio.test", &[0, 80], b"hello"].concat();
+    for _ in 0..3 {
+        page.send_to(&packet, (Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        let mut packet = [0; 64];
+        let heard = tokio::time::timeout(Duration::from_secs(1), radio.recv(&mut packet));
+        if let Ok(heard) = heard.await {
+            assert_eq!(heard.unwrap(), 5);
+            return true;
+        }
+    }
+    false
+}
+
+/// The next server of the program is in the same country, but carries no datagrams, and the program
+/// sends them past it.
+#[tokio::test(flavor = "multi_thread")]
+async fn datagrams_do_not_leave_past_a_server_that_carries_none() {
+    let core = core_with_browser().await;
+    put_base(core.dir.path(), &[CHICAGO, EVANSTON, TOKYO]);
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    let radio = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    outside.names("radio.test", radio.local_addr().unwrap());
+    let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    assert!(sends(&core, &id, &radio).await);
+
+    outside.exits_at(EVANSTON.ip).await;
+    outside.stun("stun.test", TOKYO.ip).await;
+    let since = Instant::now();
+    while session(&core).await["new_address"].is_null() {
+        page(&core, &id).await;
+        assert!(since.elapsed() < PATIENCE, "nobody has noticed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let goes_on = async || {
+        while page(&core, &id).await.is_none() {
+            assert!(since.elapsed() < PATIENCE, "the pages do not go on");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    goes_on().await;
+    assert!(!sends(&core, &id, &radio).await);
+    // The next process of the way knows it too.
+    let process = network_process(&core, &route);
+    process.terminate().unwrap();
+    process.exited().await.unwrap();
+    goes_on().await;
+    assert!(!sends(&core, &id, &radio).await);
 }
 
 /// Its connections break when it is switched off, and that is enough to stop the next ones.
@@ -372,6 +470,79 @@ async fn a_profile_goes_on_the_way_the_person_says() {
     assert!(!started.contains("--restore-last-session"), "{started}");
 }
 
+/// Whoever goes on by the same way would lose the browser that is open, and show this computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_goes_on_through_a_program_that_is_switched_off() {
+    let core = core_with_browser().await;
+    core.shows(TOKYO.ip).await;
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    outside.exits_at(TOKYO.ip).await;
+    assert_eq!(works_until_it_is_cut(&core, &id).await["why"], "bare");
+    let mut same = json!({ "profile_ids": [id], "route_id": route, "only_now": true });
+    let refused = core.dispatch(ui_env("profile_reroute", same.clone())).await;
+    assert!(format!("{refused:?}").contains("way_bare"), "{refused:?}");
+    assert_eq!(session(&core).await["state"], "running");
+    assert_eq!(page(&core, &id).await, None);
+
+    same["allow_bare"] = json!(true);
+    ask(&core, "profile_reroute", same).await;
+    let is_open = |session: &Value| session["state"] == "running" && !is_cut(session);
+    until(&core, "it opens again", is_open).await;
+    assert!(page(&core, &id).await.unwrap().contains("198.51.100.2"));
+}
+
+/// Nobody knows the address of this computer, but its clock tells that it is not there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_in_another_country_is_not_taken_for_this_computer() {
+    let core = core_with_browser().await;
+    goes_by_a_proxy_itself(&core).await;
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    outside.exits_at(TOKYO.ip).await;
+    let cut = works_until_it_is_cut(&core, &id).await;
+    assert_eq!(
+        (&cut["why"], &cut["may_be_bare"]),
+        (&json!("moved"), &json!(false))
+    );
+    let same = json!({ "profile_ids": [id], "route_id": route, "only_now": true });
+    ask(&core, "profile_reroute", same).await;
+    let is_open = |session: &Value| session["state"] == "running" && !is_cut(session);
+    until(&core, "it opens again", is_open).await;
+}
+
+/// Nobody knows the address of this computer, and its clock tells that it is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_goes_on_through_a_program_that_may_be_switched_off_has_to_say_so() {
+    let core = core_with_browser().await;
+    put_base(core.dir.path(), &[CHICAGO, TOKYO, BERLIN]);
+    goes_by_a_proxy_itself(&core).await;
+    let outside = Outside::default();
+    outside.exits_at(CHICAGO.ip).await;
+    let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    outside.exits_at(BERLIN.ip).await;
+    let cut = works_until_it_is_cut(&core, &id).await;
+    assert_eq!(
+        (&cut["why"], &cut["may_be_bare"]),
+        (&json!("moved"), &json!(true))
+    );
+
+    let mut same = json!({ "profile_ids": [id], "route_id": route, "only_now": true });
+    let refused = core.dispatch(ui_env("profile_reroute", same.clone())).await;
+    assert!(format!("{refused:?}").contains("way_unsure"), "{refused:?}");
+    assert_eq!(session(&core).await["state"], "running");
+    same["allow_bare"] = json!(true);
+    ask(&core, "profile_reroute", same).await;
+    let is_open = |session: &Value| session["state"] == "running" && !is_cut(session);
+    until(&core, "it opens again", is_open).await;
+    assert!(page(&core, &id).await.unwrap().contains("198.51.100.5"));
+}
+
 /// "Only now" is said of the way, and its own proxy is what the profile takes at the next start too.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_that_starts_anew_through_its_own_proxy_stays_fitted_to_its_new_place() {
@@ -424,24 +595,41 @@ async fn a_program_that_is_switched_off_is_not_taken_for_its_server_next_door() 
     };
     let core = core_with_browser().await;
     put_base(core.dir.path(), &[CHICAGO, next_door]);
-    let (outside, elsewhere) = (Outside::default(), Outside::default());
+    goes_by_a_proxy_itself(&core).await;
+    let outside = Outside::default();
     outside.exits_at(CHICAGO.ip).await;
-    elsewhere.exits_at(TOKYO.ip).await;
-    let own = route(&core, proxy(&elsewhere, Kind::Socks5, "", "").await).await;
-    let way_of_the_program = json!({ "db": { "network.app_route": own } });
-    ask(&core, "settings_general_set", way_of_the_program).await;
     let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
     let id = open(&core, &route).await;
     assert!(page(&core, &id).await.is_some());
 
     outside.exits_at(next_door.ip).await;
-    let since = Instant::now();
-    while !is_cut(&session(&core).await) {
-        page(&core, &id).await;
-        assert!(since.elapsed() < PATIENCE, "nobody has noticed");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    let cut = works_until_it_is_cut(&core, &id).await;
+    assert_eq!(cut["may_be_bare"], true, "{cut}");
     assert_eq!(page(&core, &id).await, None);
+}
+
+/// The provider of this computer gives it several addresses, and the server is in its country.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_address_of_the_provider_is_not_taken_for_one_of_the_proxy() {
+    let own = Entry {
+        ip: Ipv4Addr::new(198, 51, 100, 6),
+        ..BERLIN
+    };
+    let server = Entry {
+        ip: Ipv4Addr::new(198, 51, 100, 7),
+        network: "Example Net",
+        ..BERLIN
+    };
+    let core = core_with_browser().await;
+    put_base(core.dir.path(), &[own, server, BERLIN]);
+    core.shows(own.ip).await;
+    let outside = Outside::default();
+    outside.exits_at(server.ip).await;
+    let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    outside.exits_at(BERLIN.ip).await;
+    let cut = works_until_it_is_cut(&core, &id).await;
+    assert_eq!(cut["may_be_bare"], true, "{cut}");
 }
 
 /// The browser that is open belongs to the server it has begun with.
@@ -454,7 +642,7 @@ async fn a_changed_proxy_does_not_take_over_an_open_browser() {
     let route = route(&core, proxy(&home, Kind::Socks5, "", "").await).await;
     let id = open(&core, &route).await;
     assert!(page(&core, &id).await.is_some());
-    let old = network_process(&core);
+    let old = network_process(&core, &route);
 
     let other = proxy(&abroad, Kind::Socks5, "", "").await;
     let way = json!({ "kind": "proxy", "protocol": "socks5", "host": "127.0.0.1",

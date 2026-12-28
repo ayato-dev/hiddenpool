@@ -103,6 +103,15 @@ fn is_spoken(language: &str, country: &str) -> bool {
         || also.is_some_and(|(_, list)| list.split(' ').any(|spoken| spoken == language))
 }
 
+/// Whether a computer with these settings may stand in this place: it tells the time of there, or
+/// speaks to its person as people do there.
+#[must_use]
+pub fn may_be_at(place: &Place, language: &str, time_zone: &str) -> bool {
+    let region = language.rsplit_once('-').map(|(_, region)| region);
+    let zone = place.time_zone.as_deref().map(current_name);
+    region == Some(&place.country) || zone == Some(current_name(time_zone))
+}
+
 /// A place in the same city: people do not all live in the middle of it. The same profile is
 /// always at the same one.
 #[must_use]
@@ -301,6 +310,22 @@ mod tests {
 
     fn place_of(time_zone: &str) -> Place {
         place("UA", time_zone)
+    }
+
+    #[test]
+    fn a_computer_is_where_its_clock_or_its_language_is() {
+        let kyiv = place("UA", "Europe/Kyiv");
+        for (language, time_zone, wanted) in [
+            ("uk-UA", "Europe/Kiev", true),
+            ("en-US", "Europe/Kiev", true),
+            // A clock that was set to another place.
+            ("uk-UA", "America/New_York", true),
+            ("en-US", "America/New_York", false),
+            ("uk", "America/New_York", false),
+        ] {
+            let is_there = may_be_at(&kyiv, language, time_zone);
+            assert_eq!(is_there, wanted, "{language} {time_zone}");
+        }
     }
 
     #[test]

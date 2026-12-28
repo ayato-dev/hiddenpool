@@ -11,6 +11,7 @@ use hp_net::check::{Depth, check};
 use hp_net::world::{Outside, SITE, Spy, Vpn, browse, entrance, talk, vpn};
 use hp_net::{Route, Target};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::time::timeout;
 
 async fn through(vpn: &Vpn, spy: &Spy) -> Arc<Route> {
     let dialer = Arc::new(spy.clone());
@@ -56,13 +57,16 @@ async fn a_site_opens_through_the_tunnel_and_nothing_goes_past_it() {
         assert_eq!(spy.seen(), ["datagrams 127.0.0.1"], "something went past");
 
         assert_eq!(browse(&entrance, "nobody.test", 80).await.unwrap_err(), 4);
-        for closed in ["127.0.0.1", "10.66.0.1", "localhost"] {
+        for closed in ["127.0.0.1", "localhost"] {
             assert_eq!(
                 browse(&entrance, closed, 80).await.unwrap_err(),
                 2,
                 "{closed}"
             );
         }
+        let neighbour = browse(&entrance, "10.66.0.1", 80);
+        let answer = timeout(Duration::from_millis(300), neighbour).await;
+        assert!(answer.is_err(), "{answer:?}");
     }
 }
 
@@ -184,6 +188,26 @@ async fn an_address_outside_the_tunnel_is_nowhere() {
         3
     );
     assert_eq!(spy.seen(), ["datagrams 127.0.0.1"]);
+}
+
+/// Its IPv6 comes out in another country than the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_goes_without_ipv6_when_that_is_wanted() {
+    let outside = Outside::with_a_site().await;
+    let mut vpn = vpn(&outside, None).await;
+    vpn.written.addresses.push("fd66::2/128".parse().unwrap());
+    vpn.written.peers[0].allowed.push("::/0".parse().unwrap());
+    let route = through(&vpn, &Spy::default()).await;
+    let six = "2606:4700::1111";
+    let waits = timeout(
+        Duration::from_millis(300),
+        browse(&entrance(&route), six, 80),
+    )
+    .await;
+    assert!(waits.is_err(), "it goes there: {waits:?}");
+    let entrance = entrance(&route.without_ipv6());
+    assert_eq!(browse(&entrance, six, 80).await.unwrap_err(), 3);
+    talk(&mut browse(&entrance, SITE, 80).await.unwrap(), b"hello").await;
 }
 
 /// K1 for a VPN: a server that is gone leaves the browser without a network.

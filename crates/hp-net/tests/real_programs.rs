@@ -21,7 +21,7 @@ use hp_domain::Secret;
 use hp_domain::route::tor::{Bridges, Tor};
 use hp_domain::route::{Line, Listed, Protocol, Way, parse_line, xray::ServerKeys};
 use hp_net::System;
-use hp_net::check::{Depth, Probes, check};
+use hp_net::check::{Depth, Services, check};
 use hp_net::world::{Outside, SITE, Spy, browse, entrance, talk};
 use hp_net::{Route, Target};
 use hp_platform::net::listen_on_loopback;
@@ -291,8 +291,9 @@ async fn profiles_come_out_of_tor_apart() {
     let seen = [Uuid::new_v4(), Uuid::new_v4()].map(|id| {
         let route = Arc::clone(&route).apart(id);
         async move {
-            let first = check(&route, &Probes::default(), Depth::LAUNCH, 1).await;
-            let again = check(&route, &Probes::default(), Depth::LAUNCH, 1).await;
+            let probes = Services::default().hidden;
+            let first = check(&route, &probes, Depth::LAUNCH, 1).await;
+            let again = check(&route, &probes, Depth::LAUNCH, 1).await;
             println!(
                 "{:?}, then {:?}, {:?} ms",
                 first.exit, again.exit, first.latency_ms

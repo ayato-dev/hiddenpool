@@ -50,8 +50,8 @@ fn net_worker() {
         });
         let exit = runtime.block_on(hp_net::worker::run_with(
             init,
-            hp_net::world::movable,
-            hp_net::world::Outside::probes(),
+            std::sync::Arc::new(hp_net::world::movable),
+            hp_net::world::Outside::services(),
             PATIENCE,
         ));
         std::process::exit(exit as i32);

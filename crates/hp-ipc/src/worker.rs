@@ -17,7 +17,7 @@ use uuid::Uuid;
 pub const PROTO: &str = "hp.worker";
 /// Rises with everything the kill switch relies on as well: a process of an earlier version would
 /// pass over what it does not know, and nobody would notice.
-pub const MAJOR: u32 = 4;
+pub const MAJOR: u32 = 5;
 pub const MINOR: u32 = 0;
 
 /// Has to come before everything that needs the route.
@@ -195,8 +195,6 @@ pub struct RouteCheck {
 pub enum CheckDepth {
     /// Only the address, as one service sees it: often, and for as few bytes as possible.
     Glance,
-    /// The same for this computer itself, from a service that sees no profile.
-    Own,
     /// While a person waits for a browser.
     Launch,
     /// While a person waits for the check itself.
@@ -213,6 +211,8 @@ pub struct ListenerOpen {
     pub avoid_ports: Vec<u16>,
     /// Whether datagrams come back through this way.
     pub datagrams: bool,
+    /// Whether pages may go to sites by IPv6, where it is this process that looks their names up.
+    pub ipv6: bool,
     /// Nothing goes through until `listener.shut` says otherwise.
     pub is_shut: bool,
     /// Where the way is known to come out. One that may come out elsewhere by now lets nothing
@@ -279,6 +279,8 @@ pub struct ListenerState {
     /// Nothing goes through until `listener.shut` says otherwise.
     #[serde(default)]
     pub is_shut: bool,
+    /// Whether datagrams go through. Once they have been seen elsewhere, none do any more.
+    pub datagrams: bool,
     /// What is wrong with a proxy now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<HopProblem>,

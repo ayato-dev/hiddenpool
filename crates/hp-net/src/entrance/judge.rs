@@ -7,8 +7,9 @@
 
 use hp_domain::host::Host;
 
+use crate::Route;
 use crate::names::{Names, Silence};
-use crate::{Route, policy};
+use crate::policy::{self, Closed};
 
 /// What the rest of the world knows of names. `None`: they are looked up where it does no harm, or
 /// where the address is judged. Which ones a profile has asked about the others do not find out.
@@ -22,15 +23,15 @@ impl Judge {
     }
 
     /// Whether a page may go to `host` by this `route`, as far as its name goes.
-    pub async fn lets(&self, route: &Route, host: &Host) -> bool {
+    pub async fn lets(&self, route: &Route, host: &Host) -> Result<(), Closed> {
         let (Some(names), Host::Name(name)) = (&self.0, host) else {
-            return true;
+            return Ok(());
         };
         match names.ask(route, name, true).await {
-            Ok(found) => !found.is_empty() && found.into_iter().all(policy::allows_address),
-            Err(Silence::OfOne) => false,
+            Ok(found) if !found.is_empty() => policy::judge_all(found),
+            Ok(_) | Err(Silence::OfOne) => Err(Closed::Refused),
             // Otherwise no page at all would open here.
-            Err(Silence::OfAll) => true,
+            Err(Silence::OfAll) => Ok(()),
         }
     }
 }
@@ -79,9 +80,11 @@ mod tests {
         outside.names(NAME_SERVICES[0], service);
         let entrance = entrance(&outside).await;
         assert!(browse(&entrance, SITE, 443).await.is_ok());
-        for name in [HOME, NOBODY] {
-            assert_eq!(browse(&entrance, name, 443).await.unwrap_err(), 2, "{name}");
-        }
+        assert_eq!(browse(&entrance, NOBODY, 443).await.unwrap_err(), 2);
+        // It looks like the router of anybody else, which does not answer.
+        let home = browse(&entrance, HOME, 443);
+        let answer = timeout(Duration::from_millis(500), home).await;
+        assert!(answer.is_err(), "{answer:?}");
         assert_eq!(outside.asked(), [SITE]);
 
         let association = [5, 3, 0, 1, 0, 0, 0, 0, 0, 0];

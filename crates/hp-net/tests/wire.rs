@@ -15,7 +15,7 @@ use tokio::time::{sleep, timeout};
 
 use hp_net::world::{
     Kind, NAME_SERVICES, Outside, PUBLIC, SITE, Spy, Teller, ask, browse, hop, limits, named_hop,
-    proxy, talk, through,
+    proxy, straight, talk, through,
 };
 
 const SHORT: Duration = Duration::from_millis(300);
@@ -198,7 +198,7 @@ async fn nothing_goes_out_before_the_way_has_shown_the_address_it_was_checked_wi
                 spy.names(name, &[address]);
                 spy.leads(address, outside.address_of(name));
             }
-            Arc::new(Route::direct(Arc::new(spy.clone())))
+            straight(&spy)
         };
         let entrance = watched(route, "a.test", Some(SERVER));
         if comes_out_at == SERVER {

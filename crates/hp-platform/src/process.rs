@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use hp_domain::Secret;
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
 
 use crate::PlatformError;
 use crate::paths::{canonical_root, starts_with_ignore_case};
@@ -80,6 +81,20 @@ pub struct Child {
     pub job: Job,
     /// What the program prints, both of its outputs together.
     pub output: ServerEnd,
+}
+
+/// Hears what a program prints to its end, line by line. A program whose words nobody reads stops at
+/// the first one that does not fit.
+pub async fn hear(output: impl AsyncRead + Unpin, mut each: impl FnMut(&str)) {
+    /// A line may be of any length; a longer one comes in pieces.
+    const LINE: u64 = 4096;
+    let mut output = BufReader::new(output);
+    let mut line = Vec::new();
+    // On Windows a pipe whose writers are gone ends with an error.
+    while let Ok(1..) = (&mut output).take(LINE).read_until(b'\n', &mut line).await {
+        each(String::from_utf8_lossy(&line).trim_end());
+        line.clear();
+    }
 }
 
 /// What a browser is spoken to with: it reads commands from its file 3 and writes answers to
@@ -169,6 +184,15 @@ pub fn environment_without(unwanted: impl Fn(&str) -> bool) -> Vec<(OsString, Os
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn every_word_of_a_program_is_heard() {
+        let long = "a".repeat(5000);
+        let mut heard = Vec::new();
+        let output = format!("one\r\n\n{long}\nlast");
+        hear(output.as_bytes(), |line| heard.push(line.to_owned())).await;
+        assert_eq!(heard, ["one", "", &long[..4096], &long[4096..], "last"]);
+    }
 
     #[test]
     fn nothing_is_cut_off_on_the_way_to_a_program() {

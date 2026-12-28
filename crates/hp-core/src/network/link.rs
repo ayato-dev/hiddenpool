@@ -18,12 +18,13 @@ use hp_ipc::worker::{
 };
 use hp_ipc::{IpcError, RpcClient, RpcRequest};
 use hp_platform::PlatformError;
-use hp_platform::pipe::{ClientEnd, PipeClient, ServerEnd, pipe_name};
-use hp_platform::process::{Process, SpawnError, SpawnSpec, environment_without, spawn_with_input};
+use hp_platform::pipe::{ClientEnd, PipeClient, pipe_name};
+use hp_platform::process::{
+    Process, SpawnError, SpawnSpec, environment_without, hear, spawn_with_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, sleep};
@@ -41,7 +42,6 @@ const OPENS_IN: Duration = Duration::from_secs(10);
 /// Tor may look for its bridges for as long as this.
 const BEGINS_IN: Duration = Duration::from_secs(300);
 pub const CHECKS_IN: Duration = Duration::from_secs(32);
-const LINE: u64 = 4096;
 
 /// Why there is no connection to a network process.
 #[derive(Debug, thiserror::Error)]
@@ -112,7 +112,10 @@ impl Link {
             env: environment_without(|_| false),
         };
         let child = spawn_with_input(spec, true, init.expose_for_bootstrap()?).await?;
-        tokio::spawn(note_last_words(child.output));
+        // It prints only when it falls over.
+        tokio::spawn(hear(child.output, |line| {
+            tracing::error!(line, "a network process says");
+        }));
         let record = WorkerRecord {
             route_id,
             process: child.process.identity().clone(),
@@ -270,17 +273,5 @@ impl Link {
         if asked.is_err() {
             let _ = self.process.terminate();
         }
-    }
-}
-
-/// A worker prints only when it falls over.
-async fn note_last_words(output: ServerEnd) {
-    let mut output = BufReader::new(output);
-    let mut line = Vec::new();
-    // On Windows a pipe whose writers are gone ends with an error.
-    while let Ok(1..) = (&mut output).take(LINE).read_until(b'\n', &mut line).await {
-        let text = String::from_utf8_lossy(&line);
-        tracing::error!(line = text.trim_end(), "a network process says");
-        line.clear();
     }
 }

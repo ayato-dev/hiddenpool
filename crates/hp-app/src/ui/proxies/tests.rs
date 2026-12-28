@@ -128,6 +128,15 @@ fn the_file_of_a_vpn_is_taken_in_the_same_place(cx: &mut TestAppContext) {
     page.click("add-pasted");
     assert_eq!(page.proxy_names(), ["vpn.example.com"]);
 
+    // The same server with other settings is no second one.
+    page.paste(&file.replace("[Peer]", "DNS = 10.0.0.1\n\n[Peer]"));
+    page.click("add-pasted");
+    let dns = page.proxies().into_iter().map(|card| match card.way {
+        Way::Tunnel(tunnel) => tunnel.dns.len(),
+        _ => 0,
+    });
+    assert_eq!(dns.collect::<Vec<_>>(), [1]);
+
     // Files are added at once and called after themselves.
     let folder = tempfile::tempdir().unwrap();
     let paths = [

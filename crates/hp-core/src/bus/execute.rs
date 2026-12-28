@@ -472,9 +472,12 @@ impl Core {
                 answer(routes.import(request)).await
             }
             Command::RouteImport(request) => {
-                let imported = self.change_routes(routes.import(request)).await;
-                self.bring_programs();
-                imported
+                let imported = async {
+                    let done = routes.import(request).await?;
+                    self.follow_routes(&done.renewed()).await?;
+                    Ok::<_, CoreError>(done)
+                };
+                self.change_routes(imported).await
             }
             Command::RouteUpdate(request) => {
                 let id = request.route_id;

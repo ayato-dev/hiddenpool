@@ -142,6 +142,19 @@ pub struct RouteImportOutput {
     pub lines: Vec<ImportedLine>,
 }
 
+impl RouteImportOutput {
+    /// The routes that were there and have other settings now.
+    #[must_use]
+    pub fn renewed(&self) -> Vec<RouteId> {
+        let lines = self.lines.iter();
+        let renewed = lines.filter_map(|line| match &line.result {
+            LineResult::Renewed { route_id, .. } => Some(*route_id),
+            _ => None,
+        });
+        renewed.collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ImportedLine {
     /// The number of the line in the list, from one.
@@ -169,6 +182,12 @@ pub enum LineResult {
     },
     /// The proxy has been saved before.
     Known {
+        route_id: RouteId,
+        name: RouteName,
+    },
+    /// The VPN has been saved before, but its file has other settings now. They take the place of
+    /// those there were.
+    Renewed {
         route_id: RouteId,
         name: RouteName,
     },

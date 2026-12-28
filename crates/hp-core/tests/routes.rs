@@ -220,6 +220,45 @@ async fn a_vpn_is_made_of_its_parts() {
     assert_eq!(routes(&core).await.len(), 3);
 }
 
+/// Whoever runs a VPN changes its disguise and keeps its keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_file_of_a_saved_vpn_brings_its_new_settings() {
+    const KEY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    let core = test_core().await;
+    let conf = |more: &str| {
+        format!(
+            "[Interface]\nPrivateKey = {KEY}\nAddress = 10.0.0.2/32\n{more}[Peer]\n\
+             PublicKey = {KEY}\nEndpoint = vpn.example.com:51820\nAllowedIPs = 0.0.0.0/0\n"
+        )
+    };
+    let first = import(&core, &conf("")).await;
+    assert_eq!(results(&first), ["new"]);
+    let id = &first[0]["route_id"];
+    assert_eq!(results(&import(&core, &conf("")).await), ["known"]);
+
+    let hidden = conf("DNS = 10.0.0.1\nJc = 4\nJmin = 40\nJmax = 70\n");
+    let saved = async || {
+        let route = ask(&core, "route_get", json!({ "route_id": id })).await;
+        route.unwrap()
+    };
+    let look = json!({ "text": hidden, "dry_run": true });
+    let looked = ask(&core, "route_import", look).await.unwrap();
+    assert_eq!(looked["lines"][0]["result"], "renewed");
+    assert_eq!(saved().await["mask"], Value::Null, "nothing is changed yet");
+
+    let renewed = import(&core, &hidden).await;
+    assert_eq!(
+        (&renewed[0]["result"], &renewed[0]["route_id"]),
+        (&json!("renewed"), id)
+    );
+    assert_eq!(saved().await["dns"], json!(["10.0.0.1"]));
+    assert_eq!(saved().await["mask"]["junk_count"], 4);
+    assert_eq!(saved().await["password"], "set");
+    // The other is the direct way.
+    assert_eq!(routes(&core).await.len(), 2);
+    assert_eq!(results(&import(&core, &hidden).await), ["known"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_proxy_is_made_changed_and_removed() {
     let core = test_core().await;

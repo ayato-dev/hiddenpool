@@ -57,6 +57,9 @@ const NEWER: [&str; 9] = [
     "randomtrailers",
     "disablecookies",
 ];
+/// For whoever does not say it, in seconds: without a sign of life a tunnel falls silent behind
+/// the routers of most homes.
+const USUAL_KEEPALIVE: u16 = 25;
 /// The kinds plain `WireGuard` has.
 const PLAIN: [Kind; 4] = [Kind(1, 1), Kind(2, 2), Kind(3, 3), Kind(4, 4)];
 
@@ -90,7 +93,7 @@ struct PeerDraft {
     shared: Option<Secret<[u8; 32]>>,
     endpoint: Option<(Host, NonZeroU16)>,
     allowed: Vec<Net>,
-    keepalive: u16,
+    keepalive: Option<u16>,
 }
 
 pub fn parse_conf(text: &str) -> Result<Conf, ConfProblem> {
@@ -210,7 +213,7 @@ impl Draft {
                 host,
                 port,
                 allowed: peer.allowed,
-                keepalive: peer.keepalive,
+                keepalive: peer.keepalive.unwrap_or(USUAL_KEEPALIVE),
             });
         }
         let is_plain = self.mask
@@ -248,11 +251,8 @@ impl PeerDraft {
                 .allowed
                 .extend(list(value, |net| net.parse::<Net>().ok())?),
             "persistentkeepalive" => {
-                self.keepalive = if value.eq_ignore_ascii_case("off") {
-                    0
-                } else {
-                    value.parse().ok()?
-                };
+                let is_off = value.eq_ignore_ascii_case("off");
+                self.keepalive = Some(if is_off { 0 } else { value.parse().ok()? });
             }
             _ => {}
         }
@@ -315,6 +315,8 @@ mod tests {
         let conf = parse_conf(&odd).unwrap();
         assert_eq!(conf.tunnel.peers[0].host.to_string(), "2001:db8::7");
         assert_eq!(conf.tunnel.peers[0].keepalive, 0);
+        let untold = plain().replace("PersistentKeepalive = 25\n", "");
+        assert_eq!(parse_conf(&untold), parse_conf(&plain()));
         assert!(!is_conf("1.1.1.1:80\nsocks5://a:b@2.2.2.2:80"));
     }
 

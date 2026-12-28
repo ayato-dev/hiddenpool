@@ -616,6 +616,24 @@ impl RoutesRepo {
             .await
     }
 
+    /// The same servers with the settings they have now.
+    pub async fn renew(
+        &self,
+        routes: Vec<(RouteId, Listed)>,
+        key: Option<Arc<VaultKey>>,
+    ) -> Result<(), StoreError> {
+        let now = self.store.now_ms();
+        self.store
+            .write_bulk(move |conn| {
+                let key = key.ok_or(StoreError::VaultKeyMissing)?;
+                for (id, listed) in &routes {
+                    replace(conn, *id, listed, &key, now)?;
+                }
+                Ok(())
+            })
+            .await
+    }
+
     /// Which of these are saved already, by their place in the list.
     pub async fn known(
         &self,

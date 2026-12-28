@@ -534,9 +534,6 @@ impl Draft {
         if !theirs.to_ascii_lowercase().contains("allowedips") {
             file.push_str("AllowedIPs = 0.0.0.0/0, ::/0\n");
         }
-        if !theirs.to_ascii_lowercase().contains("persistentkeepalive") {
-            file.push_str("PersistentKeepalive = 25\n");
-        }
         let conf = parse_conf(&file).map_err(|problem| match problem {
             ConfProblem::Value { ref key, .. } if key.eq_ignore_ascii_case("address") => {
                 (Slot::OwnAddress, Reason::Address)
@@ -1082,18 +1079,7 @@ mod tests {
                 let listed: Listed = listed.unwrap();
                 (listed.way, listed.password)
             };
-            // A file without a keepalive gets the usual one: without it a VPN falls silent.
-            let same = match (&made.0, &meant.0) {
-                (Way::Tunnel(one), Way::Tunnel(other)) => {
-                    one.addresses == other.addresses
-                        && one.mask == other.mask
-                        && one.mtu == other.mtu
-                        && one.peers[0].host == other.peers[0].host
-                        && one.peers[0].allowed == other.peers[0].allowed
-                }
-                (one, other) => one == other,
-            };
-            assert!(same && made.1 == meant.1, "{text}: {made:?}");
+            assert_eq!(made, meant, "{text}");
         }
         let plain = pasted("203.0.113.5:1080:alice:s3cret").unwrap().unwrap();
         assert_eq!((plain.kind, plain.text(Slot::Login)), (Kind::Any, "alice"));

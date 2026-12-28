@@ -199,19 +199,28 @@ impl RoutesService {
             .known(asked.collect(), key.clone())
             .await?;
         let cards = self.store.routes().list().await?;
-        let names: HashMap<RouteId, &RouteName> =
-            cards.iter().map(|card| (card.id, &card.name)).collect();
+        let saved: HashMap<RouteId, &RouteCard> =
+            cards.iter().map(|card| (card.id, card)).collect();
 
-        let mut to_add = Vec::new();
+        let (mut to_add, mut to_renew) = (Vec::new(), Vec::new());
         for (index, (line, listed)) in found.new.into_iter().enumerate() {
-            if let Some((id, name)) = known.get(&index).and_then(|id| Some((id, names.get(id)?))) {
-                found.lines[line].result = LineResult::Known {
-                    route_id: *id,
-                    name: (*name).clone(),
-                };
-            } else {
+            let Some(card) = known.get(&index).and_then(|id| saved.get(id)) else {
                 to_add.push((line, listed));
-            }
+                continue;
+            };
+            let (route_id, name) = (card.id, card.name.clone());
+            // The keys are the same, and a server knows one address for a key: two ways with it
+            // would throw each other out.
+            let has_changed = matches!(listed.way, Way::Tunnel(_)) && listed.way != card.way;
+            found.lines[line].result = if has_changed {
+                to_renew.push((route_id, listed));
+                LineResult::Renewed { route_id, name }
+            } else {
+                LineResult::Known { route_id, name }
+            };
+        }
+        if !request.dry_run && !to_renew.is_empty() {
+            self.store.routes().renew(to_renew, key.clone()).await?;
         }
         if !request.dry_run && !to_add.is_empty() {
             let taken = cards.iter().map(|card| card.name.key()).collect();

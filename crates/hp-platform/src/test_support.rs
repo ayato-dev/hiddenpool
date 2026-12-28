@@ -11,6 +11,8 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+pub use crate::sys::system::fake_window::show_until_asked_twice;
 pub use crate::sys::system::fake_window::show_until_closed;
 pub use crate::sys::system::process::own_channel;
 

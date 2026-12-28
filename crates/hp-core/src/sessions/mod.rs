@@ -665,7 +665,14 @@ impl SessionsService {
             }
         }
         self.set(id, SessionState::Closing { stuck: false });
-        browser.ask_to_close();
+        let ask = async {
+            browser.ask_to_close();
+            // Whoever would rather stay may close the last window later. Then no page is left that
+            // could ask anything.
+            browser.abandoned().await;
+            browser.ask_to_close();
+            std::future::pending::<()>().await;
+        };
         let patience = async {
             tokio::time::sleep(CLOSES_IN).await;
             if self.entries().get(&id).is_some_and(|it| it.next.is_some()) {
@@ -677,6 +684,7 @@ impl SessionsService {
         };
         tokio::select! {
             _ = browser.exited() => {}
+            () = ask => {}
             () = wishes.force.cancelled() => browser.end().await,
             () = patience => browser.end().await,
             // The person wanted it closed anyway.

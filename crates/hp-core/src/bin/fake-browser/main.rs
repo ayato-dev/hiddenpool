@@ -238,6 +238,11 @@ fn main() {
     if is("Leaves") {
         exit_after(MOMENT * 4, 0);
     }
+    #[cfg(target_os = "macos")]
+    if is("Stays") {
+        let _ = hp_platform::test_support::show_until_asked_twice();
+        return;
+    }
     if show_until_closed(is("Stubborn")).is_err() {
         std::process::exit(2);
     }

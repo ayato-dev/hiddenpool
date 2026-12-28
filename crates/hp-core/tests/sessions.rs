@@ -241,6 +241,19 @@ async fn a_stubborn_browser_is_ended_only_by_force() {
     until(&core, &card, |state| state.is_none()).await;
 }
 
+/// A page asks whether to leave, and the person closes the window only later. A Mac lets the
+/// browser go on without any.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_that_stays_ends_with_its_last_window() {
+    let core = core_with_browser().await;
+    let card = one(&core, "Stays").await;
+    launch(&core, &card).await;
+    until(&core, &card, runs).await;
+    stop(&core, &card, false).await;
+    until(&core, &card, |state| state.is_none()).await;
+}
+
 /// It has a window, and nobody speaks through its channel.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_that_does_not_listen_can_be_closed() {

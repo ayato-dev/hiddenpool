@@ -28,7 +28,8 @@ use hp_domain::session::{LaunchProblem, NetworkState, Session, SessionState};
 use hp_domain::settings::{ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
 
-use super::screen::{ProfilesScreen, Work};
+use super::rows::Tab;
+use super::screen::Work;
 use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening, presets};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
@@ -531,7 +532,7 @@ fn nothing_but_the_bin_is_for_what_is_in_it(cx: &mut TestAppContext) {
     page.press(DELETE);
     let screen = page.screen();
     page.window
-        .update(|_, cx| screen.update(cx, ProfilesScreen::open_bin));
+        .update(|_, cx| screen.update(cx, |screen, cx| screen.open_tab(Tab::Bin, cx)));
     page.settle();
     for keys in ["f2", "secondary-p", "secondary-d", "secondary-enter"] {
         page.press("home");
@@ -1128,8 +1129,8 @@ fn a_group_deleted_meanwhile_does_not_stop_the_creation(cx: &mut TestAppContext)
         color: LabelColor::Gray,
     });
     let screen = page.screen();
-    page.window.update(|window, cx| {
-        screen.update(cx, |screen, cx| screen.open_group(group.id, window, cx));
+    page.window.update(|_, cx| {
+        screen.update(cx, |screen, cx| screen.open_tab(Tab::Group(group.id), cx));
     });
     page.settle();
     page.press("secondary-n");
@@ -1141,6 +1142,42 @@ fn a_group_deleted_meanwhile_does_not_stop_the_creation(cx: &mut TestAppContext)
     };
     assert_eq!(card.name.as_str(), "Shop 1");
     assert_eq!((card.group_id, card.stage_id), (None, Some(stage.id)));
+}
+
+/// The group of the open tab, or the one that was chosen in the window.
+#[gpui_kit::test]
+fn a_new_profile_is_in_no_group_nobody_has_chosen(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let group = page.ask(GroupCreate {
+        name: GroupName::new("Ads").unwrap(),
+        color: LabelColor::Blue,
+    });
+    let screen = page.screen();
+    let turn_to = |page: &mut Page, tab| {
+        page.window
+            .update(|_, cx| screen.update(cx, |screen, cx| screen.open_tab(tab, cx)));
+        page.settle();
+    };
+    turn_to(&mut page, Tab::Group(group.id));
+    page.press("secondary-n");
+    page.press("escape");
+    turn_to(&mut page, Tab::All);
+    page.press("secondary-n");
+    page.write("Shop");
+    page.press("enter");
+    assert_eq!(page.lists().profiles[0].group_id, None);
+    page.press("escape");
+
+    page.press("secondary-n");
+    page.write("Shop 2");
+    page.click("new-more");
+    page.choose("new-group", "menu-1");
+    page.press("escape");
+    page.press("secondary-n");
+    page.press("enter");
+    let lists = page.lists();
+    let mut in_group = lists.profiles.iter().filter(|card| card.group_id.is_some());
+    assert_eq!(in_group.next().unwrap().name.as_str(), "Shop 2");
 }
 
 #[gpui_kit::test]

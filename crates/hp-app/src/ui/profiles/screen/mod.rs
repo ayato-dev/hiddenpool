@@ -277,16 +277,6 @@ impl ProfilesScreen {
             .collect()
     }
 
-    #[cfg(all(test, feature = "test-support"))]
-    pub fn open_group(&mut self, id: hp_domain::GroupId, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(Tab::Group(id), cx);
-    }
-
-    #[cfg(all(test, feature = "test-support"))]
-    pub fn open_bin(&mut self, cx: &mut Context<Self>) {
-        self.open_tab(Tab::Bin, cx);
-    }
-
     /// The fingerprint of the first profile that passes for such a device.
     #[cfg(feature = "test-support")]
     pub fn pretend_fingerprint(
@@ -415,7 +405,7 @@ impl ProfilesScreen {
         window.focus(&self.list, cx);
     }
 
-    fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    pub(super) fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.tab = tab;
             self.selection.clear();

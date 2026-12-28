@@ -106,6 +106,8 @@ pub struct Create {
     count: Entity<InputState>,
     tags: Entity<InputState>,
     group: Option<GroupId>,
+    /// The person has chosen the group here. Otherwise it is that of the open tab.
+    is_own_group: bool,
     stage: Wanted,
     engine: EngineId,
     /// The browser the window has suggested; the person's own choice is never replaced.
@@ -166,6 +168,7 @@ impl Create {
             count,
             tags,
             group: None,
+            is_own_group: false,
             stage: Wanted::First,
             engine: EngineId::ALIASMODE,
             suggested_engine: EngineId::ALIASMODE,
@@ -205,10 +208,10 @@ impl Create {
         .detach();
     }
 
-    /// Call when the window is shown. `group` is the open tab.
-    pub fn open(&mut self, group: Option<GroupId>, window: &mut Window, cx: &mut Context<Self>) {
-        if group.is_some() {
-            self.group = group;
+    /// Call when the window is shown. `tab` is the group of the open one.
+    pub fn open(&mut self, tab: Option<GroupId>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_own_group {
+            self.group = tab;
         }
         self.build = None;
         self.problem = None;
@@ -395,6 +398,7 @@ impl Create {
         self.is_fresh = false;
         self.picture = None;
         self.group = None;
+        self.is_own_group = false;
         self.stage = Wanted::First;
         self.kind = ProfileKind::Persistent;
         self.proxies = Vec::new();
@@ -417,6 +421,7 @@ impl Create {
         entries::group_field("new-group", self.group, cx, move |id, _, cx| {
             this.update(cx, |this, cx| {
                 this.group = id;
+                this.is_own_group = true;
                 cx.notify();
             });
         })

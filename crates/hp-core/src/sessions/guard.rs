@@ -323,7 +323,7 @@ impl Guard<'_> {
         // Only a program beside the profile can let it out past its server.
         let bare = if self.is_near && !self.is_straight() && !self.is_tor {
             let checks = &self.sessions.inner.parts.checks;
-            is_bare(checks.own_address(own_ms).await, ip)
+            is_bare(checks.own_address(own_ms).await.as_ref(), ip, Some(place))
         } else {
             Bare::No
         };

@@ -583,6 +583,30 @@ async fn a_program_that_is_switched_off_is_not_taken_for_its_server_next_door() 
     assert_eq!(page(&core, &id).await, None);
 }
 
+/// The provider of this computer gives it several addresses, and the server is in its country.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_address_of_the_provider_is_not_taken_for_one_of_the_proxy() {
+    let own = Entry {
+        ip: Ipv4Addr::new(198, 51, 100, 6),
+        ..BERLIN
+    };
+    let server = Entry {
+        ip: Ipv4Addr::new(198, 51, 100, 7),
+        network: "Example Net",
+        ..BERLIN
+    };
+    let core = core_with_browser().await;
+    put_base(core.dir.path(), &[own, server, BERLIN]);
+    core.shows(own.ip).await;
+    let outside = Outside::default();
+    outside.exits_at(server.ip).await;
+    let route = route(&core, proxy(&outside, Kind::Socks5, "", "").await).await;
+    let id = open(&core, &route).await;
+    outside.exits_at(BERLIN.ip).await;
+    let cut = works_until_it_is_cut(&core, &id).await;
+    assert_eq!(cut["may_be_bare"], true, "{cut}");
+}
+
 /// The browser that is open belongs to the server it has begun with.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_changed_proxy_does_not_take_over_an_open_browser() {

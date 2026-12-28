@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use hp_domain::event::CoreEvent;
 use hp_domain::route::{Bare, CheckReport, DatagramCheck, Exit, HopProblem, Place, Proxy, Way};
-use hp_domain::session::LaunchProblem;
+use hp_domain::session::{Address, LaunchProblem};
 use hp_domain::{Clock, RouteId};
 use hp_fingerprint::agreed;
 use hp_ipc::worker::{CheckDepth, RouteCheck};
@@ -59,7 +59,7 @@ struct Inner {
 /// The address sites see this computer under.
 struct Own {
     /// `None`: nobody has told it.
-    ip: Option<IpAddr>,
+    seen: Option<Address>,
     asked_at: i64,
     /// Its address in its own network then. A VPN that is switched on or off changes both.
     here: Option<IpAddr>,
@@ -289,8 +289,9 @@ impl ChecksService {
         if !has_proxy || !report.works() || !self.is_near(&card.way).await {
             return Bare::No;
         }
-        let own = self.own_address(REMEMBERED_MS).await;
-        let bare = report.ips().iter().map(|ip| is_bare(own, *ip)).max();
+        let (own, place) = (self.own_address(REMEMBERED_MS).await, report.place.as_ref());
+        let ips = report.ips().iter();
+        let bare = ips.map(|ip| is_bare(own.as_ref(), *ip, place)).max();
         if bare != Some(Bare::Perhaps) {
             return bare.unwrap_or_default();
         }
@@ -311,7 +312,7 @@ impl ChecksService {
     /// The address of this computer without any proxy, as somebody has seen it not longer ago than
     /// this. `None` when nobody knows it, or when the program itself may not go online without a
     /// proxy.
-    pub async fn own_address(&self, not_older_than_ms: i64) -> Option<IpAddr> {
+    pub async fn own_address(&self, not_older_than_ms: i64) -> Option<Address> {
         let settings = self.inner.settings.view().await;
         if self.is_hidden() || settings.db.network_app_route.is_some() {
             return None;
@@ -322,7 +323,7 @@ impl ChecksService {
             && (0..not_older_than_ms).contains(&(now - own.asked_at))
             && own.here == here
         {
-            return own.ip;
+            return own.seen.clone();
         }
         let wanted = self.wanted(CheckDepth::Glance, Uuid::nil());
         let seen = self.inner.network.check(RouteId::DIRECT, wanted);
@@ -331,12 +332,19 @@ impl ChecksService {
             .ok()
             .and_then(|(_, seen)| seen.ok())
             .and_then(|report| report.ip());
+        let seen = match ip {
+            Some(ip) => {
+                let place = self.inner.places.find(ip).await.ok().flatten();
+                Some(Address { ip, place })
+            }
+            None => None,
+        };
         *own = Some(Own {
-            ip,
+            seen: seen.clone(),
             asked_at: now,
             here,
         });
-        ip
+        seen
     }
 
     fn wanted(&self, depth: CheckDepth, listener_id: Uuid) -> RouteCheck {
@@ -473,12 +481,17 @@ impl ChecksService {
     }
 }
 
-/// Whether the address a program beside a profile shows is the `own` one of this computer.
-pub fn is_bare(own: Option<IpAddr>, shown: IpAddr) -> Bare {
+/// Whether the address a program beside a profile shows is the `own` one of this computer. The
+/// provider of a computer may give it several of them.
+pub fn is_bare(own: Option<&Address>, shown: IpAddr, place: Option<&Place>) -> Bare {
+    let is_of_provider = |own: &Address| {
+        let places = own.place.as_ref().zip(place);
+        places.is_some_and(|(own, place)| own.shares_network(place))
+    };
     match own {
-        None => Bare::Perhaps,
-        Some(own) if own == shown => Bare::Yes,
-        Some(_) => Bare::No,
+        Some(own) if own.ip == shown => Bare::Yes,
+        Some(own) if !is_of_provider(own) => Bare::No,
+        _ => Bare::Perhaps,
     }
 }
 
@@ -522,7 +535,28 @@ fn broken_at(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn an_address_of_the_same_provider_may_be_that_of_this_computer() {
+        let address = |last: u8, country: &str, network: &str| Address {
+            ip: [198, 51, 100, last].into(),
+            place: serde_json::from_value(json!({ "country": country, "network": network })).ok(),
+        };
+        let own = address(1, "DE", "Home Net");
+        for (shown, wanted) in [
+            (address(1, "DE", "Home Net"), Bare::Yes),
+            (address(2, "DE", "Home Net"), Bare::Perhaps),
+            (address(2, "DE", "Example Net"), Bare::No),
+            (address(2, "US", "Home Net"), Bare::No),
+        ] {
+            let bare = is_bare(Some(&own), shown.ip, shown.place.as_ref());
+            assert_eq!(bare, wanted, "{shown:?}");
+            assert_eq!(is_bare(None, shown.ip, shown.place.as_ref()), Bare::Perhaps);
+        }
+    }
 
     #[test]
     fn an_address_is_steady_when_nobody_has_seen_another_one_for_long() {

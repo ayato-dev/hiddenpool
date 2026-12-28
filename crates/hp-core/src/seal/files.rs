@@ -261,7 +261,7 @@ fn settle(
     let settled = check(&new, key, progress).and_then(|()| {
         patiently(|| fs::rename(&new, &whole))
             // The name has to reach the disk as well, before the database speaks of it.
-            .and_then(|()| patiently(|| File::options().write(true).open(&whole)?.sync_all()))
+            .and_then(|()| flush(&whole))
             .map_err(|e| problem(&e))
     });
     if settled.is_err() {

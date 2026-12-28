@@ -87,12 +87,16 @@ pub fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Waits until every file in the folder is on the disk: what the system has only in its memory goes
-/// with the power.
-pub fn flush(folder: &Path) -> io::Result<()> {
+/// Waits until the file, or every file in the folder, is on the disk: what the system has only in its
+/// memory goes with the power.
+pub fn flush(path: &Path) -> io::Result<()> {
     /// The disk does the work of several at once.
     const AT_ONCE: usize = 8;
-    let files = files_in(folder)?;
+    let files = if path.metadata()?.is_dir() {
+        files_in(path)?
+    } else {
+        vec![path.to_path_buf()]
+    };
     let open = |file: &PathBuf| patiently(|| File::options().write(true).open(file));
     let part = files.len().div_ceil(AT_ONCE).max(1);
     std::thread::scope(|scope| {
@@ -201,7 +205,9 @@ mod tests {
             fs::write(place.join(ix.to_string()), "x").unwrap();
         }
         assert_eq!(files_in(folder.path()).unwrap().len(), 20);
-        flush(folder.path()).unwrap();
+        for path in [folder.path(), &below.join("1")] {
+            flush(path).unwrap();
+        }
         let missing = flush(&folder.path().join("missing")).unwrap_err();
         assert_eq!(missing.kind(), io::ErrorKind::NotFound);
     }

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use hp_domain::backup::{Copy, CopyKind};
 use hp_domain::clock::format_utc_dashed;
 use hp_domain::{Clock, ProfileId};
+use hp_platform::files::flush;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -120,10 +121,6 @@ fn change(
     work(&mut conn)?;
     conn.close().map_err(|(_, error)| error)?;
     flush(copy).map_err(StoreError::io_at(copy))
-}
-
-fn flush(path: &Path) -> std::io::Result<()> {
-    fs::OpenOptions::new().write(true).open(path)?.sync_all()
 }
 
 /// An old schema does not have every table yet.

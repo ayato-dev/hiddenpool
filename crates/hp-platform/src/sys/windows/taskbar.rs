@@ -176,7 +176,10 @@ fn listen(orders: &Receiver<Order>) {
 struct Outfit {
     browser: Identity,
     number: u32,
-    icon: Option<Icon>,
+    /// The same one twice: for windows nobody sees yet, and for those that are shown. When the taskbar
+    /// asks a busy window for its icon, it takes that of the browser instead, and it asks again only if
+    /// the window gets another one.
+    icons: Option<[Icon; 2]>,
 }
 
 #[derive(Default)]
@@ -190,8 +193,8 @@ impl Dresser {
     fn follow(&mut self, order: Order) {
         match order {
             Order::Dress(browser) => self.dress(browser),
-            Order::Draw(browser, rgba) => match Icon::new(rgba) {
-                Ok(icon) => self.draw(&browser, icon),
+            Order::Draw(browser, rgba) => match Icon::twice(rgba) {
+                Ok(icons) => self.draw(&browser, icons),
                 Err(error) => tracing::warn!(%error, "a browser keeps its icon"),
             },
             Order::Forget(browser) => {
@@ -212,7 +215,7 @@ impl Dresser {
         let outfit = Outfit {
             number: self.number_for(&windows),
             browser,
-            icon: None,
+            icons: None,
         };
         for window in windows {
             outfit.put_on(window);
@@ -220,12 +223,12 @@ impl Dresser {
         self.outfits.push(outfit);
     }
 
-    fn draw(&mut self, browser: &Identity, icon: Icon) {
+    fn draw(&mut self, browser: &Identity, icons: [Icon; 2]) {
         let mut outfits = self.outfits.iter_mut();
         let Some(outfit) = outfits.find(|outfit| outfit.browser == *browser) else {
             return;
         };
-        let before = outfit.icon.replace(icon);
+        let before = outfit.icons.replace(icons);
         for window in windows_with_buttons(browser) {
             outfit.show_icon(window);
         }
@@ -302,9 +305,10 @@ impl Outfit {
     }
 
     fn show_icon(&self, window: HWND) {
-        let Some(icon) = &self.icon else {
+        let Some(icons) = &self.icons else {
             return;
         };
+        let icon = &icons[usize::from(has_button(window))];
         for size in [ICON_BIG, ICON_SMALL] {
             let (size, icon) = (WPARAM(size as usize), LPARAM(icon.0.0 as isize));
             // SAFETY: takes plain values. A browser that is busy gets the message later, and one that
@@ -370,7 +374,7 @@ fn gets_button(window: HWND) -> bool {
 struct Icon(HICON);
 
 impl Icon {
-    fn new(mut rgba: Vec<u8>) -> Result<Self, PlatformError> {
+    fn twice(mut rgba: Vec<u8>) -> Result<[Self; 2], PlatformError> {
         const SIDE: usize = self::SIDE as usize;
         if rgba.len() != SIDE * SIDE * 4 {
             let problem = io::Error::new(io::ErrorKind::InvalidInput, "an icon of another size");
@@ -383,16 +387,19 @@ impl Icon {
         // What is hidden is told by the pixels themselves. The rows of a mask are whole words.
         let mask = [0u8; SIDE.div_ceil(16) * 2 * SIDE];
         let side = i32::try_from(SIDE).unwrap_or_default();
-        // SAFETY: both pictures are as long as the size and the depth say, and Windows copies them.
-        unsafe { CreateIcon(None, side, side, 1, 32, mask.as_ptr(), rgba.as_ptr()) }
-            .map(Self)
-            .map_err(|e| os_error("CreateIcon", &e))
+        let make = || {
+            // SAFETY: both pictures are as long as the size and the depth say, and Windows copies them.
+            unsafe { CreateIcon(None, side, side, 1, 32, mask.as_ptr(), rgba.as_ptr()) }
+                .map(Self)
+                .map_err(|e| os_error("CreateIcon", &e))
+        };
+        Ok([make()?, make()?])
     }
 }
 
 impl Drop for Icon {
     fn drop(&mut self) {
-        // SAFETY: the icon was made by `new` and is destroyed once.
+        // SAFETY: the icon was made by `twice` and is destroyed once.
         let _ = unsafe { DestroyIcon(self.0) };
     }
 }
@@ -569,22 +576,29 @@ mod tests {
         begin_com();
         let taskbar = Taskbar::default();
         let first = Window::open();
-        let _button = taskbar.button(&this_process()).unwrap();
-        let number = first.number(|_| true, SOON);
+        let button = taskbar.button(&this_process()).unwrap();
+        button.draw(vec![200; (SIDE * SIDE * 4) as usize]);
+        let number = first.number(|icon| icon != 0, SOON);
         assert!(number.is_some());
         let hidden = Window::make(WINDOW_STYLE::default());
-        assert_eq!(hidden.number(|_| true, SOON), number);
+        assert_eq!(hidden.number(|icon| icon != 0, SOON), number);
+        let before = icon_on(hidden.0);
         // As Chromium does it.
         let other = Outfit {
             browser: this_process(),
             number: u32::MAX,
-            icon: None,
+            icons: None,
         };
         other.name(hidden.0).unwrap();
         // SAFETY: the window belongs to this thread.
         let _ = unsafe { ShowWindow(hidden.0, SW_SHOWNA) };
         let is_back = || (number_on(hidden.0) == number).then_some(());
         assert!(within_reason(SOON, is_back).is_some());
+        // Of the same one the taskbar would not hear.
+        assert_eq!(
+            hidden.number(|icon| ![0, before].contains(&icon), SOON),
+            number
+        );
     }
 
     /// The part of the test below that runs as a program of its own.
@@ -630,7 +644,7 @@ mod tests {
                 ..this_process()
             },
             number,
-            icon: None,
+            icons: None,
         };
         // Those of other tests are lower.
         let (first, second) = (1000, 1001);
@@ -655,7 +669,7 @@ mod tests {
 
     #[test]
     fn a_picture_of_another_size_is_no_icon() {
-        assert!(Icon::new(vec![0; 12]).is_err());
-        assert!(Icon::new(vec![0; (SIDE * SIDE * 4) as usize]).is_ok());
+        assert!(Icon::twice(vec![0; 12]).is_err());
+        assert!(Icon::twice(vec![0; (SIDE * SIDE * 4) as usize]).is_ok());
     }
 }

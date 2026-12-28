@@ -4,8 +4,9 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px, uniform_list,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
+    uniform_list,
 };
 use hp_domain::command::fingerprints::{PresetApply, PresetCreate, PresetDelete, PresetRename};
 use hp_domain::identity::{DeviceParts, Preset};
@@ -15,6 +16,7 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::{Problem, TextField};
 use hp_ui::components::icon_button::IconButton;
+use hp_ui::components::spoken;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
@@ -219,14 +221,14 @@ fn row(preset: &Preset, cx: &App) -> AnyElement {
             div()
                 .truncate()
                 .text_role(TextRole::Name)
-                .child(name.clone()),
+                .child(spoken(name.clone())),
         )
         .child(
             div()
                 .truncate()
                 .text_role(TextRole::Small)
                 .text_color(tokens(cx).text.tertiary)
-                .child(summary(&preset.parts, cx)),
+                .child(spoken(summary(&preset.parts, cx))),
         );
     let old = name.clone();
     let rename = IconButton::new(
@@ -243,6 +245,7 @@ fn row(preset: &Preset, cx: &App) -> AnyElement {
     );
     let tile = device::tile(preset.parts.device.unwrap_or_default());
     div()
+        .id(SharedString::from(id.to_string()))
         .flex()
         .w_full()
         .h(metrics::ROW)

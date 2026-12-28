@@ -7,6 +7,7 @@ use hp_domain::ProfileId;
 use hp_domain::command::fingerprints::{Checking, FingerprintCheck, FingerprintOutput};
 use hp_domain::identity::{Aspect, Finding, Outcome, SelfCheck};
 use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::spoken;
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::super::{opening, send};
@@ -135,6 +136,6 @@ fn line(text: SharedString, mark: Mark, cx: &App) -> AnyElement {
                 .pt(px(3.))
                 .child(Glyph::new(icon, metrics::ICON_SMALL))
         }))
-        .child(div().flex_1().min_w_0().child(text))
+        .child(div().flex_1().min_w_0().child(spoken(text)))
         .into_any_element()
 }

@@ -9,13 +9,13 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, Entity, Focusable, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Window,
-    div, px,
+    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Text,
+    Window, div, px,
 };
 
-use super::Callback;
 use super::feedback::{Hover, focus_of, focus_ring, glow};
 use super::icon_button::IconButton;
+use super::{Callback, spoken};
 use crate::motion::shade;
 use crate::{Glyph, Icon, TextRole, TextStyled, metrics, tokens};
 
@@ -56,8 +56,12 @@ impl Edge {
 pub struct Place {
     name: Option<SharedString>,
     pub(super) edge: Edge,
+    /// What is wrong with the value.
+    problem: Option<SharedString>,
     /// The name stands over the value.
     is_above: bool,
+    /// The value is only read, and so is its name.
+    is_told: bool,
     /// Nothing in the group can be pressed, so its lines need not be as high as buttons.
     is_low: bool,
     end: Option<AnyElement>,
@@ -70,13 +74,27 @@ impl Place {
         let words = div()
             .flex_none()
             .text_role(TextRole::Body)
-            .text_color(tokens(cx).text.tertiary)
-            .child(name);
+            .text_color(tokens(cx).text.tertiary);
+        // What can be pressed or written in tells its name by itself.
+        let words = if self.is_told {
+            words.child(Text::new("name".into(), name))
+        } else {
+            words.child(name)
+        };
         Some(if self.is_above {
             words
         } else {
             words.w(metrics::FORM_NAME - metrics::FIELD_SPACE)
         })
+    }
+
+    /// What a screen reader calls the thing in the line. It hears no more of a field than its name
+    /// when the keyboard comes there, so what is wrong with the value belongs to the name.
+    pub(super) fn called(&self, name: SharedString) -> SharedString {
+        match &self.problem {
+            Some(problem) => format!("{name}. {problem}").into(),
+            None => name,
+        }
     }
 
     /// What stands after the value, as far from the end of the line as from its top. `space` is
@@ -123,7 +141,6 @@ type Fill = Box<dyn FnOnce(Place) -> AnyElement>;
 #[derive(IntoElement)]
 pub struct FormRow {
     place: Place,
-    problem: Option<SharedString>,
     is_told: bool,
     fill: Fill,
 }
@@ -138,7 +155,6 @@ impl FormRow {
     fn nameless(field: impl Field + 'static) -> Self {
         Self {
             place: Place::default(),
-            problem: None,
             is_told: false,
             fill: Box::new(|place| field.placed(place)),
         }
@@ -162,7 +178,7 @@ impl FormRow {
 
     #[must_use]
     pub fn problem(mut self, problem: Option<SharedString>) -> Self {
-        self.problem = problem;
+        self.place.problem = problem;
         self
     }
 
@@ -188,12 +204,16 @@ impl RenderOnce for FormRow {
         } else {
             self.place.indent()
         };
+        // Two lines may tell the same, each of its own.
+        let id = self.place.name.clone().unwrap_or_default();
+        let problem = self.place.problem.clone();
         div()
+            .id(id)
             .flex()
             .flex_none()
             .flex_col()
             .child((self.fill)(self.place))
-            .when_some(self.problem, |this, problem| {
+            .when_some(problem, |this, problem| {
                 let problem = Problem::new(problem);
                 this.child(div().pl(indent).py(px(6.)).child(problem))
             })
@@ -207,7 +227,7 @@ pub fn heading(title: impl Into<SharedString>, cx: &App) -> Div {
         .pb(metrics::LINE_SPACE)
         .text_role(TextRole::BodyStrong)
         .text_color(tokens(cx).text.secondary)
-        .child(title.into())
+        .child(spoken(title))
 }
 
 /// Lines about the same thing.
@@ -324,7 +344,7 @@ impl RenderOnce for Problem {
         div()
             .text_role(TextRole::Small)
             .text_color(tokens(cx).signal.fg)
-            .child(self.0)
+            .child(spoken(self.0))
     }
 }
 
@@ -333,7 +353,7 @@ pub struct Value(AnyElement);
 
 impl Value {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self::of(div().truncate().child(text.into()))
+        Self::of(div().truncate().child(spoken(text)))
     }
 
     /// Something else than words alone.
@@ -343,7 +363,8 @@ impl Value {
 }
 
 impl Field for Value {
-    fn placed(self, place: Place) -> AnyElement {
+    fn placed(self, mut place: Place) -> AnyElement {
+        place.is_told = true;
         let content = div().flex_1().min_w_0().text_role(TextRole::Body);
         Ground::new(place, content.child(self.0)).into_any_element()
     }
@@ -555,6 +576,7 @@ impl RenderOnce for TextField {
             let eye = IconButton::new(id, icon, name, press).small().last();
             div().pr(END_SPACE).child(eye)
         });
+        let called = place.called(self.name);
         let name = place.name(cx);
         // The words begin where the name ends.
         let side = if name.is_some() {
@@ -573,7 +595,7 @@ impl RenderOnce for TextField {
                     .appearance(false)
                     .pl(side)
                     .pr(metrics::FIELD_SPACE)
-                    .aria_label(self.name)
+                    .aria_label(called)
                     .when_some(self.on_paste, |this, take| {
                         this.on_paste(move |item, window, cx| {
                             item.text().is_some_and(|text| take(&text, window, cx))
@@ -635,6 +657,7 @@ impl Field for TextArea {
 impl RenderOnce for TextArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let place = self.place;
+        let called = place.called(self.name);
         let focused = self.state.focus_handle(cx).is_focused(window);
         let name = place.name(cx).map(|name| {
             leads(name, &self.state)
@@ -661,7 +684,7 @@ impl RenderOnce for TextArea {
                     .child(
                         Textarea::new(&self.state)
                             .appearance(false)
-                            .aria_label(self.name)
+                            .aria_label(called)
                             .text_role(TextRole::Body),
                     ),
             )

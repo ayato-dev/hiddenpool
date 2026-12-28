@@ -19,6 +19,7 @@ use hp_domain::{ProfileId, RouteId};
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::icon_button::IconButton;
+use hp_ui::components::spoken;
 use hp_ui::components::tile::Tile;
 use hp_ui::components::window_bar::drags_window;
 use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
@@ -526,11 +527,11 @@ impl Broken {
         if let [route_id] = says.route_ids[..] {
             return line
                 .children(proxies::flag(route_id, cx))
-                .child(div().truncate().child(words::name(route_id, cx)));
+                .child(div().truncate().child(spoken(words::name(route_id, cx))));
         }
         let proxies = i18n::text_counted("proxies.total", says.route_ids.len(), cx);
         let profiles = i18n::text_counted("profiles.total", says.profiles, cx);
-        line.child(format!("{proxies}, {profiles}"))
+        line.child(spoken(format!("{proxies}, {profiles}")))
     }
 
     fn head(says: &Says, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -547,7 +548,7 @@ impl Broken {
             });
         });
         let whom = div().flex_1().min_w_0();
-        let whom = whom.child(title.child(says.title.clone()));
+        let whom = whom.child(title.child(spoken(says.title.clone())));
         let sign = drags_window(div()).flex().flex_1().min_w_0().items_center();
         let sign = sign.gap(px(14.)).child(Tile::new(icon, tone).full(true));
         div()
@@ -603,7 +604,7 @@ impl Broken {
                 .text_role(TextRole::Small)
                 .text_color(tokens(cx).text.tertiary)
                 .text_center()
-                .child(i18n::text("broken.direct_hint", cx))
+                .child(spoken(i18n::text("broken.direct_hint", cx)))
         }))
     }
 

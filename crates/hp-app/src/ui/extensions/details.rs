@@ -10,11 +10,11 @@ use gpui_kit::{
 use hp_domain::ExtensionId;
 use hp_domain::command::extensions::{ExtensionAcceptUpdate, ExtensionDelete};
 use hp_domain::extension::ExtensionCard;
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::toast::{self, ToastKind};
+use hp_ui::components::{Callback, spoken};
 use hp_ui::{Icon, metrics};
 
 use super::choice::{self, Gift};
@@ -86,7 +86,7 @@ impl Details {
                 });
             },
         );
-        let line = |text: SharedString| div().child(text);
+        let line = |text: SharedString| div().child(spoken(text));
         Some(
             card::alert(text, cx)
                 .children(wants.into_iter().map(line))

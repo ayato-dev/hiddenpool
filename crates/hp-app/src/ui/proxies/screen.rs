@@ -28,6 +28,7 @@ use hp_ui::components::list_row::{ListRow, RowState};
 use hp_ui::components::menu::{MenuButton, context_menu};
 use hp_ui::components::progress::Progress;
 use hp_ui::components::search_field::SearchField;
+use hp_ui::components::spoken;
 use hp_ui::components::tile::Tile;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Flag, Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
@@ -776,7 +777,7 @@ fn downloading(done: u64, total: u64, cx: &App) -> impl IntoElement {
         .rounded(metrics::RADIUS_ISLAND)
         .bg(t.bg.island)
         .text_role(TextRole::Body)
-        .child(text)
+        .child(spoken(text))
         .child(Progress::new(format::share(done, total)))
 }
 

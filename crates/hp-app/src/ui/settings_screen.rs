@@ -16,6 +16,7 @@ use hp_domain::settings::LogLevel;
 use hp_ui::components::places::{Place, Places, PlacesLook};
 use hp_ui::components::search_field::SearchField;
 use hp_ui::components::setting_row::{Note, SettingRow};
+use hp_ui::components::spoken;
 use hp_ui::{Icon, TextRole, TextStyled as _, Tone, metrics};
 
 use super::list_page::low_island;
@@ -514,7 +515,7 @@ impl Render for SettingsScreen {
             let nothing = div()
                 .p(metrics::FIELD_SPACE)
                 .text_role(TextRole::Heading)
-                .child(i18n::text("settings.nothing_found", cx));
+                .child(spoken(i18n::text("settings.nothing_found", cx)));
             rows.push(nothing.into_any_element());
         }
         let search = self.search.clone();

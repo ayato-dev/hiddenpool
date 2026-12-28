@@ -4,15 +4,15 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::command::extensions::{ExtensionSetCreate, ExtensionSetDelete};
 use hp_domain::extension::ExtensionSet;
 use hp_domain::profile::GroupName;
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::TextField;
+use hp_ui::components::{Callback, spoken};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::choice::{self, Gift};
@@ -132,6 +132,7 @@ impl Sets {
             Action::new(id, i18n::text(label, cx), ActionLook::Nested, press).small()
         };
         div()
+            .id(SharedString::from(id.to_string()))
             .flex_none()
             .p(metrics::FIELD_SPACE)
             .rounded(metrics::RADIUS_ROW)
@@ -140,7 +141,7 @@ impl Sets {
                 div()
                     .truncate()
                     .text_role(TextRole::Heading)
-                    .child(set.name.to_string()),
+                    .child(spoken(set.name.to_string())),
             )
             .child(card::words(inside, cx).pt(px(4.)))
             .child(

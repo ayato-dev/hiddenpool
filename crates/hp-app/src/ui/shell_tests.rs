@@ -8,6 +8,7 @@ use gpui_kit::component::WindowExt;
 
 use super::close_question;
 use super::confirm::{self, Question};
+use super::stage::{self, Scene};
 use super::testing::Page;
 
 fn question() -> Question {
@@ -79,4 +80,18 @@ fn the_question_about_closing_comes_over_another_one_but_only_once(cx: &mut Test
     page.window.update(WindowExt::close_dialog);
     page.settle();
     assert!(!page.has_dialog());
+}
+
+/// GPUI itself breaks off when a screen reader would be given two things of a window as one.
+#[gpui_kit::test]
+fn a_screen_reader_is_given_the_name_of_everything_there_is_to_press(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 5);
+    page.proxy(1080);
+    page.proxy(1081);
+    for scene in Scene::all() {
+        page.stage(|cx| stage::show(scene, cx));
+        assert_eq!(page.told().nameless(), [""; 0], "{scene:?}");
+        page.stage(stage::clear);
+    }
 }

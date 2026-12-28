@@ -4,8 +4,8 @@ use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div,
+    AnyElement, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
 };
 use hp_domain::command::engines::{
     EngineCancel, EngineCheck, EngineInstall, EngineList, EnginePause, EngineRemove,
@@ -503,10 +503,14 @@ impl Render for EnginesScreen {
                 .map(|logo| LogoPicture::new(logo, metrics::TILE).into_any_element());
             let sign =
                 logo.unwrap_or_else(|| Tile::new(Icon::Globe, Tone::Mint).into_any_element());
-            SettingRow::with_sign(sign, name(version))
+            let row = SettingRow::with_sign(sign, name(version))
                 .note(Some(note(version, cx)))
                 .progress(progress(version))
-                .children(controls(version, nothing_yet && ix == 0, cx))
+                .children(controls(version, nothing_yet && ix == 0, cx));
+            // Two builds of one version of a browser are called the same.
+            div()
+                .id(SharedString::from(version.version.to_string()))
+                .child(row)
         });
         let about = nothing_yet.then(|| i18n::text("engines.none", cx));
         div()

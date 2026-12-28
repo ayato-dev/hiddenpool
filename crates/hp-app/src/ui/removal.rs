@@ -12,7 +12,7 @@ use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::setting_row::SettingRow;
 use hp_ui::{Icon, Tone, metrics};
 
-use super::card::{cancel, words};
+use super::card::cancel;
 use super::settings_controls::button;
 use super::{Ui, i18n};
 
@@ -39,7 +39,7 @@ fn ask_to_close(window: &mut Window, cx: &mut App) {
             WindowExt::close_dialog,
         );
         let text = i18n::text("settings.removal.open_text", cx);
-        let contents = Contents::new().child(words(text, cx));
+        let contents = Contents::new().about(text);
         dialog::titled(dialog, title, metrics::WINDOW, cx).child(contents.buttons([understood]))
     });
 }
@@ -71,7 +71,7 @@ pub fn ask(window: &mut Window, cx: &mut App) {
         let title = i18n::text("settings.removal.question", cx);
         dialog::titled(dialog, title, metrics::WINDOW, cx).child(
             Contents::new()
-                .child(words(i18n::text("settings.removal.text", cx), cx))
+                .about(i18n::text("settings.removal.text", cx))
                 .child(tick)
                 .buttons([cancel("removal-no", cx), yes]),
         )

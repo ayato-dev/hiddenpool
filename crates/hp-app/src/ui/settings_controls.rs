@@ -14,6 +14,7 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::Problem;
 use hp_ui::components::setting_row::{Note, SettingRow};
+use hp_ui::components::spoken;
 use hp_ui::components::switch::Switch;
 use hp_ui::components::theme_picture::ThemePicture;
 use hp_ui::{Icon, TextRole, TextStyled as _, ThemeMode, Tone, tokens};
@@ -49,7 +50,7 @@ pub fn theme_row(title: SharedString, refusal: Option<Note>, cx: &App) -> AnyEle
             div()
                 .pb(px(14.))
                 .text_role(TextRole::Name)
-                .child(title.clone()),
+                .child(spoken(title.clone())),
         )
         .child(
             div()
@@ -214,7 +215,7 @@ pub fn folder_row(
                 .flex_none()
                 .text_role(TextRole::Body)
                 .text_color(tokens(cx).text.secondary)
-                .child(size)
+                .child(spoken(size))
         }))
         .child(button(id, "settings.folder.open", cx, move |_, cx| {
             cx.open_with_system(&path);

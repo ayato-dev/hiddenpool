@@ -19,6 +19,7 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormGroup, FormRow, TextArea, TextField};
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
+use hp_ui::components::spoken;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::draft::{Draft, Group, Kind, Reason, Shield, Slot, Transport};
@@ -468,7 +469,7 @@ impl Fields {
                     .min_w_0()
                     .text_role(TextRole::Small)
                     .text_color(tokens(cx).text.secondary)
-                    .child(text),
+                    .child(spoken(text)),
             )
             .child(button.small())
             .into_any_element()

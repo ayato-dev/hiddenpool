@@ -32,10 +32,9 @@ use super::screen::{ProfilesScreen, Work};
 use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening, presets};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
-use crate::ui::engines;
 use crate::ui::proxies::pick;
 use crate::ui::testing::Page;
-use crate::ui::window;
+use crate::ui::{engines, i18n, window};
 
 #[gpui_kit::test]
 fn a_profile_is_made_from_the_keyboard_alone(cx: &mut TestAppContext) {
@@ -238,24 +237,63 @@ fn a_key_on_a_button_of_the_bar_is_not_for_the_rows(cx: &mut TestAppContext) {
 fn the_row_under_the_keyboard_is_told_to_a_screen_reader(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     page.create("Shop", 2);
-    page.window.simulate_accessibility_activation();
-    let told = |page: &mut Page| {
-        let tree = page
-            .window
-            .update(|window, _| window.debug_a11y_tree_json().unwrap());
-        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-        let focused = tree["active_descendant_focus"].as_str();
-        focused.map(|node| tree["nodes"][node].to_string())
-    };
     page.press("home");
     page.press("down");
-    let row = told(&mut page).unwrap();
+    let told = page.told();
+    let row = told.under_the_arrows().unwrap()["label"].as_str().unwrap();
     assert!(row.contains("Shop 2"), "{row}");
     page.press("space");
     page.click("chosen-more");
     page.press("down");
-    let line = told(&mut page).unwrap();
-    assert!(line.contains("MenuItem"), "{line}");
+    let told = page.told();
+    assert_eq!(told.under_the_arrows().unwrap()["role"], "MenuItem");
+}
+
+#[gpui_kit::test]
+fn a_question_is_told_to_a_screen_reader_before_its_buttons(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1).remove(0).id;
+    page.window
+        .update(|window, cx| gate::ask_about_direct(vec![id], vec![id], window, cx));
+    page.settle();
+    let [title, text] = page.window.update(|_, cx| {
+        let title = i18n::text_counted("gate.direct.title", 1, cx);
+        [title, i18n::text("gate.direct.text", cx)].map(|words| words.to_string())
+    });
+    let said = page.told().on_the_way_in();
+    let place = |words: &String| said.iter().position(|said| said == words);
+    assert!(place(&title).is_some(), "{said:?}");
+    assert!(place(&title) < place(&text), "{said:?}");
+}
+
+#[gpui_kit::test]
+fn a_screen_reader_hears_why_something_did_not_work(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let reason = page.window.update(|_, cx| {
+        let store = Ui::global(cx).profiles.clone();
+        store.update(cx, |store, cx| {
+            store.pretend_failed(LaunchProblem::NoMemory, cx);
+        });
+        opening::explain(&LaunchProblem::NoMemory, cx).to_string()
+    });
+    page.press("home");
+    page.press("enter");
+    let all = page.told().all();
+    assert!(all.contains(&reason), "{all:?}");
+    page.press("escape");
+
+    // The field that is left to be corrected tells what is wrong with it.
+    page.press("secondary-n");
+    page.press("backspace");
+    page.press("enter");
+    let called = page.window.update(|_, cx| {
+        let [name, refused] = ["name", "name_empty"];
+        let text = |key| i18n::text(&format!("profiles.{key}"), cx);
+        format!("{}. {}", text(name), text(refused))
+    });
+    let said = page.told().on_the_way_in();
+    assert!(said.contains(&called), "{said:?}");
 }
 
 impl Page {

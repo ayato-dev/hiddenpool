@@ -5,8 +5,8 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::fingerprints::{FingerprintRead, FingerprintReadOutput, FingerprintUpdate};
@@ -15,6 +15,7 @@ use hp_domain::route::Point;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::Contents;
 use hp_ui::components::form::{Problem, TextArea};
+use hp_ui::components::spoken;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
@@ -257,6 +258,7 @@ impl Typed {
         let t = tokens(cx);
         let lines = changes(&found.edit, cx).into_iter().map(|(name, value)| {
             div()
+                .id(name.clone())
                 .flex()
                 .gap(px(12.))
                 .text_role(TextRole::Body)
@@ -265,9 +267,9 @@ impl Typed {
                         .flex_none()
                         .w(px(150.))
                         .text_color(t.text.tertiary)
-                        .child(name),
+                        .child(spoken(name)),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(value))
+                .child(div().flex_1().min_w_0().truncate().child(spoken(value)))
         });
         let lines = div()
             .flex()

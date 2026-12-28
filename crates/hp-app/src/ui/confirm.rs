@@ -5,15 +5,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt;
-use gpui_kit::{
-    App, AppContext as _, Entity, Global, ParentElement as _, SharedString, WeakEntity, Window,
-};
+use gpui_kit::{App, AppContext as _, Entity, Global, SharedString, WeakEntity, Window};
 use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::{self, Contents};
 use hp_ui::metrics;
 
-use super::card::words;
 use super::i18n;
 
 /// The questions that are never asked twice at once, by their names.
@@ -68,7 +65,7 @@ pub fn ask(
                 on_yes(window, cx);
             },
         );
-        let contents = Contents::new().child(words(question.text.clone(), cx));
+        let contents = Contents::new().about(question.text.clone());
         dialog::titled(dialog, question.title.clone(), metrics::WINDOW, cx)
             .child(contents.buttons([no, yes]))
     });

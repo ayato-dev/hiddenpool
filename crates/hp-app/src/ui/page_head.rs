@@ -3,6 +3,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, SharedString, div, px};
+use hp_ui::components::spoken;
 use hp_ui::components::tile::Tile;
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
@@ -29,14 +30,14 @@ pub fn page_head(section: Section, about: Option<SharedString>, cx: &App) -> Div
                 div()
                     .truncate()
                     .text_role(TextRole::Title)
-                    .child(i18n::text(section.name_key(), cx)),
+                    .child(spoken(i18n::text(section.name_key(), cx))),
             )
             .children(about.map(|about| {
                 div()
                     .truncate()
                     .text_role(TextRole::Small)
                     .text_color(t.text.tertiary)
-                    .child(about)
+                    .child(spoken(about))
             })),
         )
 }

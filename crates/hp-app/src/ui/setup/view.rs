@@ -9,6 +9,7 @@ use hp_ui::components::action::{Action, ActionLook, WorkLine};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::pool::Pool;
+use hp_ui::components::spoken;
 use hp_ui::components::window_bar::drags_window;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, motion, tokens};
 
@@ -34,7 +35,7 @@ fn draw_title(title: &SharedString, _: &App) -> Div {
     div()
         .text_center()
         .text_role(TextRole::Title)
-        .child(title.clone())
+        .child(spoken(title.clone()))
 }
 
 /// Each line takes one line: of a path too long for it both ends are shown.
@@ -50,7 +51,7 @@ fn draw_text(text: &Text, cx: &App) -> Div {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis_middle()
-            .child(line.to_owned())
+            .child(spoken(line.to_owned()))
     });
     div()
         .mx_auto()
@@ -132,7 +133,7 @@ impl Setup {
                 div()
                     .text_role(TextRole::Small)
                     .text_color(t.text.tertiary)
-                    .child(i18n::text("removal.for_good", cx)),
+                    .child(spoken(i18n::text("removal.for_good", cx))),
             );
         CheckRow::new("setup-with-data", label, self.with_data, change)
             .child(about)
@@ -164,7 +165,7 @@ impl Setup {
                     .truncate()
                     .text_role(TextRole::Small)
                     .text_color(t.text.secondary)
-                    .child(self.folder().display().to_string()),
+                    .child(spoken(self.folder().display().to_string())),
             )
             .child(other.small());
         let problem = self.problem.clone().map(|problem| {
@@ -173,7 +174,7 @@ impl Setup {
                 .pl(metrics::FIELD_SPACE)
                 .text_role(TextRole::Small)
                 .text_color(t.signal.fg)
-                .child(problem)
+                .child(spoken(problem))
         });
         div().child(line).children(problem).into_any_element()
     }

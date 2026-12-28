@@ -4,9 +4,7 @@
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::dialog::DialogId;
-use gpui_kit::{
-    App, AsyncApp, Context, Entity, ParentElement as _, Render, SharedString, WeakEntity, Window,
-};
+use gpui_kit::{App, AsyncApp, Context, Entity, Render, SharedString, WeakEntity, Window};
 use hp_domain::error::CommandError;
 use hp_ui::components::dialog;
 use hp_ui::metrics;

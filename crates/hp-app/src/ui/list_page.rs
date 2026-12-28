@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::list_row::RowState;
+use hp_ui::components::spoken;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, motion, tokens};
 
 use super::i18n;
@@ -210,7 +211,7 @@ pub fn chosen_bar(
                 .flex_1()
                 .pl(metrics::FIELD_SPACE)
                 .text_role(TextRole::Heading)
-                .child(i18n::text_counted("profiles.chosen", count, cx)),
+                .child(spoken(i18n::text_counted("profiles.chosen", count, cx))),
         )
         .children(buttons)
         .child(none);

@@ -28,7 +28,7 @@ use hp_ui::metrics;
 use super::broken::{self, Answer};
 use super::{entries, fingerprint, password, send, undo};
 use crate::ui::awaited::{self, Awaited, Awaits};
-use crate::ui::card::{cancel, trouble, words};
+use crate::ui::card::{cancel, trouble};
 use crate::ui::confirm::{self, Question};
 use crate::ui::core_link::CoreLink;
 use crate::ui::proxies::{self, pick};
@@ -125,7 +125,12 @@ fn begin(request: ProfileLaunch, cx: &mut App) {
     });
 }
 
-fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
+pub(super) fn ask_about_direct(
+    all: Vec<ProfileId>,
+    bare: Vec<ProfileId>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let never_again: Entity<bool> = cx.new(|_| false);
     window.open_dialog(cx, move |dialog, _, cx| {
         let title = i18n::text_counted("gate.direct.title", bare.len(), cx);
@@ -180,7 +185,7 @@ fn ask_about_direct(all: Vec<ProfileId>, bare: Vec<ProfileId>, window: &mut Wind
         );
         dialog::titled(dialog, title, metrics::WINDOW, cx).child(
             Contents::new()
-                .child(words(i18n::text("gate.direct.text", cx), cx))
+                .about(i18n::text("gate.direct.text", cx))
                 .child(remember)
                 .buttons([cancel("gate-cancel", cx), yes, choose]),
         )
@@ -326,7 +331,7 @@ impl Render for Reroute {
             text
         };
         Contents::new()
-            .child(words(text, cx))
+            .about(text)
             .children(self.awaited.problem().map(|text| trouble(text, cx)))
             .buttons([later, now.busy(self.awaited.is_busy())])
     }
@@ -454,7 +459,7 @@ fn ask_about_computer(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
         let title = i18n::text("gate.computer.title", cx);
         dialog::titled(dialog, title, metrics::WINDOW, cx).child(
             Contents::new()
-                .child(words(i18n::text("gate.computer.text", cx), cx))
+                .about(i18n::text("gate.computer.text", cx))
                 .children(FormGroup::some(changed))
                 .buttons([cancel("gate-cancel", cx), fit]),
         )
@@ -530,7 +535,7 @@ fn ask_about_place(ids: Vec<ProfileId>, window: &mut Window, cx: &mut App) {
         ];
         dialog::titled(dialog, title, metrics::WINDOW, cx).child(
             Contents::new()
-                .child(words(about, cx))
+                .about(about)
                 .children(FormGroup::some(differs))
                 .buttons(buttons),
         )

@@ -12,6 +12,7 @@ use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
 use hp_ui::components::places::{Place, Places, PlacesLook};
 use hp_ui::components::search_field::SearchField;
+use hp_ui::components::spoken;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::ProfilesScreen;
@@ -222,7 +223,7 @@ impl ProfilesScreen {
                 .bg(t.signal.bg)
                 .text_role(TextRole::Small)
                 .text_color(t.signal.fg)
-                .child(explain_query(problem, cx)),
+                .child(spoken(explain_query(problem, cx))),
         )
     }
 }

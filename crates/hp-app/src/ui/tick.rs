@@ -11,6 +11,7 @@ use gpui_kit::{
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::check::CheckRow;
 use hp_ui::components::dialog::{self, Contents};
+use hp_ui::components::spoken;
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::{Ui, extensions, i18n, profiles};
@@ -97,7 +98,7 @@ impl Ticks {
                     .truncate()
                     .text_role(TextRole::Small)
                     .text_color(t.text.tertiary)
-                    .child(detail)
+                    .child(spoken(detail))
             }));
         CheckRow::new(name, line.label, line.is_on, change)
             .enabled(line.is_enabled)
@@ -117,7 +118,7 @@ impl Render for Ticks {
                     .when(ix > 0, |this| this.pt(metrics::LINE_SPACE))
                     .text_role(TextRole::Small)
                     .text_color(tokens(cx).text.tertiary)
-                    .child(title)
+                    .child(spoken(title))
             }));
             let lines = part.lines.iter();
             list = list.children(lines.map(|line| self.row(line.clone(), cx)));

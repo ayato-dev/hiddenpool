@@ -48,7 +48,7 @@ Many residential proxies change their IP address every few minutes. As long as t
 
 If you don't want to hear of it, tick **Ignore IP changes within the country** and choose for what: this session, this profile or this proxy. To take the last two back, open the settings of the profile or the proxy and find **IP changes**.
 
-If the proxy comes out in another country, HiddenPool stops the traffic. **Continue with the new IP address** restarts the browser with the same tabs and the settings of the new place. The real IP address stays hidden all the time.
+If the proxy comes out in another country, HiddenPool stops the traffic. **Continue with the new IP address** restarts the browser with the same tabs and the settings of the new place. The real IP address stays hidden all the time, unless the proxy is a local client that may be switched off: the window warns you of that.
 
 In a call (WebRTC), a page sees the address the proxy has now. If the proxy carries no UDP, a page in Firefox sees none, as in any network that blocks UDP. A page in Chrome sees the address the proxy had when the profile opened. If the proxy is known to change its address, a page in Chrome sees none either. The address of your computer is never shown, not even to a page that may use the microphone.
 

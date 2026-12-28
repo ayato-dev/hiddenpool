@@ -56,11 +56,20 @@ pub enum Answer {
     Leave,
     /// The browsers open again and go the way they have gone.
     Restart,
+    /// The same, even if their proxy hides nothing any more.
+    Anyway,
     /// They open again and go without a proxy until they close.
     Bare,
     /// They open again and go through this proxy from now on.
     Through(RouteId),
     Stop,
+}
+
+impl Answer {
+    /// Whether sites see the address of this computer then, or may see it.
+    pub fn shows_computer(self) -> bool {
+        matches!(self, Self::Bare | Self::Anyway)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,7 +215,9 @@ pub fn refusal(answer: Answer, error: &CommandError, cx: &App) -> SharedString {
     let reason = error.message.args.get("reason");
     let reason = reason.map_or("", String::as_str);
     match (answer, reason) {
-        (Answer::Restart, "way_broken") => i18n::text("broken.refused.restart", cx),
+        (Answer::Restart | Answer::Anyway, "way_broken") => {
+            i18n::text("broken.refused.restart", cx)
+        }
         (Answer::Through(route_id), "way_broken" | "way_bare" | "way_unsure") => {
             let name = words::name(route_id, cx);
             i18n::text_with(&format!("broken.refused.{reason}"), "name", &name, cx)
@@ -219,8 +230,8 @@ pub fn refusal(answer: Answer, error: &CommandError, cx: &App) -> SharedString {
 fn reopening(answer: Answer, browsers: usize, cx: &App) -> Option<SharedString> {
     let is_one = browsers == 1;
     let key = match answer {
-        Answer::Restart | Answer::Through(_) if is_one => "broken.trying",
-        Answer::Restart | Answer::Through(_) => "broken.trying_all",
+        Answer::Restart | Answer::Anyway | Answer::Through(_) if is_one => "broken.trying",
+        Answer::Restart | Answer::Anyway | Answer::Through(_) => "broken.trying_all",
         Answer::Bare if is_one => "broken.restarting",
         Answer::Bare => "broken.restarting_all",
         Answer::Leave | Answer::Stop => return None,
@@ -496,7 +507,7 @@ async fn carry_out(
             profile_ids,
             route_id,
             only_now,
-            allow_bare: false,
+            allow_bare: answer == Answer::Anyway,
         })
     };
     let all = |by_way: Vec<(RouteId, Vec<ProfileId>)>| {
@@ -506,7 +517,7 @@ async fn carry_out(
     let work = match answer {
         Answer::Leave => return Ok(()),
         // The profiles keep the proxies they have, whichever way they go now.
-        Answer::Restart => {
+        Answer::Restart | Answer::Anyway => {
             let ways = by_way.into_iter();
             let ways = ways.map(|(route_id, ids)| reroute(ids, route_id, true));
             ways.collect()
@@ -610,14 +621,21 @@ impl Broken {
             let buttons: Vec<_> = buttons.collect();
             all = all.child(div().flex().gap(metrics::GAP).children(buttons));
         }
-        let mut offers = says.offers.iter().flatten();
-        let hint = offers.any(|offer| offer.look == ActionLook::Warning);
-        all.children(hint.then(|| {
+        let hint = says
+            .offers
+            .iter()
+            .flatten()
+            .find_map(|offer| match offer.press {
+                Press::Answer(Answer::Bare) => Some("broken.direct_hint"),
+                Press::Answer(Answer::Anyway) => Some("broken.unsure_hint"),
+                _ => None,
+            });
+        all.children(hint.map(|hint| {
             div()
                 .text_role(TextRole::Small)
                 .text_color(tokens(cx).text.tertiary)
                 .text_center()
-                .child(i18n::text("broken.direct_hint", cx))
+                .child(i18n::text(hint, cx))
         }))
     }
 

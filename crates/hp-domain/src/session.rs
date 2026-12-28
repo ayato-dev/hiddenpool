@@ -315,7 +315,13 @@ pub enum CutReason {
         problem: NetProblem,
     },
     /// The way comes out in another country or, without a proxy, in another network.
-    Moved { place: Place },
+    Moved {
+        place: Place,
+        /// It may be the address of this computer: the proxy is a program that lets everything
+        /// through past its server when it is switched off, and nobody can tell whether it is.
+        #[serde(default)]
+        may_be_bare: bool,
+    },
     /// It goes past the proxy, and sites would see the address of this computer. Programs that are
     /// switched off often let everything through past their server.
     Bare,

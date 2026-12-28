@@ -474,7 +474,7 @@ impl ChecksService {
 }
 
 /// Whether the address a program beside a profile shows is the `own` one of this computer.
-fn is_bare(own: Option<IpAddr>, shown: IpAddr) -> Bare {
+pub fn is_bare(own: Option<IpAddr>, shown: IpAddr) -> Bare {
     match own {
         None => Bare::Perhaps,
         Some(own) if own == shown => Bare::Yes,

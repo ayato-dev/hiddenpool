@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use hp_domain::ProfileId;
 use hp_domain::RouteId;
-use hp_domain::route::{HopProblem, NetProblem, Place, Way};
+use hp_domain::route::{Bare, HopProblem, NetProblem, Place, Way};
 use hp_domain::session::{Address, Cut, CutReason, LaunchProblem, NewAddress, SessionState};
 use hp_platform::net::way_out;
 use hp_platform::sync::lock;
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep};
 
 use super::{Entry, SessionsService, gate};
-use crate::checks::REMEMBERED_MS;
+use crate::checks::{REMEMBERED_MS, is_bare};
 use crate::network::Entrance;
 
 /// The first look comes soon: what a launch knows of a proxy may be a few minutes old.
@@ -321,21 +321,22 @@ impl Guard<'_> {
     /// address stays in its country. From then on it is known.
     async fn lets_in(&self, ip: IpAddr, place: &Place, own_ms: i64) -> Result<(), CutReason> {
         // Only a program beside the profile can let it out past its server.
-        let may_be_bare = self.is_near && !self.is_straight() && !self.is_tor;
-        let own = if may_be_bare {
-            self.own_address(own_ms).await
+        let bare = if self.is_near && !self.is_straight() && !self.is_tor {
+            let checks = &self.sessions.inner.parts.checks;
+            is_bare(checks.own_address(own_ms).await, ip)
         } else {
-            None
+            Bare::No
         };
-        if own == Some(ip) {
+        if bare == Bare::Yes {
             return Err(CutReason::Bare);
         }
         // The server of a VPN, or of a program such as Happ, may be in the country of the person.
         // When nobody knows their own address, only the network tells them apart.
-        let has_twin = self.is_straight() || self.is_near && own.is_none();
+        let may_be_bare = bare == Bare::Perhaps;
+        let has_twin = self.is_straight() || may_be_bare;
         if !self.is_tor && !is_same_place(self.seen, place, has_twin) {
             let place = place.clone();
-            return Err(CutReason::Moved { place });
+            return Err(CutReason::Moved { place, may_be_bare });
         }
         lock(&self.known).places.insert(ip, Some(place.clone()));
         Ok(())
@@ -406,15 +407,6 @@ impl Guard<'_> {
             }
         }
         Look::Same(self.lasting())
-    }
-
-    /// `None` when nobody knows, or when the program itself may not go online without a proxy.
-    async fn own_address(&self, not_older_than_ms: i64) -> Option<IpAddr> {
-        let parts = &self.sessions.inner.parts;
-        if parts.settings.view().await.db.network_app_route.is_some() {
-            return None;
-        }
-        parts.checks.own_address(not_older_than_ms).await
     }
 
     /// Nothing goes out until the way is as it was. Whoever goes on another way closes this

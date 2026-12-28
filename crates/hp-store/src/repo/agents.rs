@@ -92,9 +92,29 @@ pub(super) fn hide(conn: &Connection, profile: ProfileId) -> Result<(), StoreErr
     Ok(())
 }
 
-/// The journal of the database of `now` goes on in the copy that takes its place.
-pub(crate) fn bring_journal(copy: &Connection, now: &Connection) -> Result<(), StoreError> {
-    copy.execute("DELETE FROM agent_journal", [])?;
+/// In the copy that takes the place of the database of `now` agents may do what they may now: whoever
+/// was disconnected since stays so, and a key that was replaced opens nothing. Their journal goes on.
+pub(crate) fn bring_all(copy: &Connection, now: &Connection) -> Result<(), StoreError> {
+    copy.execute_batch(
+        "DELETE FROM agent; DELETE FROM agent_journal; DELETE FROM setting WHERE key GLOB 'mcp.*';",
+    )?;
+    let settings = "SELECT key, value, updated_at FROM setting WHERE key GLOB 'mcp.*'";
+    let insert = copy.prepare("INSERT INTO setting VALUES (?1, ?2, ?3)")?;
+    bring(now.prepare(settings)?, [], insert)?;
+    let agents = "SELECT id, name, name_key, rights, key_hash, hint, created_at, last_used_at \
+                  FROM agent";
+    let insert = copy.prepare(
+        "INSERT INTO agent (id, name, name_key, rights, key_hash, hint, created_at, last_used_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+    )?;
+    bring(now.prepare(agents)?, [], insert)?;
+    let allowed = "SELECT agent_id, command, profile_id FROM agent_allowed ORDER BY rowid";
+    // The copy may not have the profile.
+    let insert = copy.prepare(
+        "INSERT INTO agent_allowed SELECT ?1, ?2, ?3 \
+         WHERE ?3 IS NULL OR EXISTS (SELECT 1 FROM profile WHERE id = ?3)",
+    )?;
+    bring(now.prepare(allowed)?, [], insert)?;
     let insert = copy.prepare(
         "INSERT INTO agent_journal (id, at, agent_id, agent, command, profiles, site, params, \
          consent, error, took_ms) VALUES (?1, ?2, (SELECT id FROM agent WHERE id = ?3), ?4, ?5, \

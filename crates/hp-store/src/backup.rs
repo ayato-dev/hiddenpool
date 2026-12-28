@@ -421,7 +421,7 @@ fn begin_anew(copy: &Connection, now: i64) -> Result<(), StoreError> {
 }
 
 /// What does not go back with the rest: a password that was taken away is not asked for again, what
-/// was deleted for good stays so, and the journal of agents goes on.
+/// was deleted for good stays so, and so do the agents and what they may do.
 fn keep(copy: &mut Connection, database: &Path) -> Result<(), StoreError> {
     let now = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let work = copy.transaction()?;
@@ -431,7 +431,7 @@ fn keep(copy: &mut Connection, database: &Path) -> Result<(), StoreError> {
     let deleted = profiles::deleted(&now)?;
     profiles::forget(&work, &deleted)?;
     profiles::remember_deleted(&work, &deleted)?;
-    agents::bring_journal(&work, &now)?;
+    agents::bring_all(&work, &now)?;
     Ok(work.commit()?)
 }
 

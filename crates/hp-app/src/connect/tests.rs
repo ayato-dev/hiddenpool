@@ -2,6 +2,8 @@ use toml_edit::DocumentMut;
 
 use super::*;
 
+const NOWHERE: [PathBuf; 0] = [];
+
 fn way() -> Way {
     Way {
         address: "http://127.0.0.1:47811/mcp".to_owned(),
@@ -97,8 +99,9 @@ fn every_program_finds_the_way_in_its_own_words() {
     );
 
     // Another key takes nothing away, the right one takes only its own.
+    let ours = ["aB3d".to_owned()];
     for program in known {
-        program.disconnect(&places, "zzzz");
+        assert_eq!(program.disconnect(&places, "zzzz", &ours), NOWHERE);
         for told in program.by_hand(&places, &way()) {
             assert!(told.text.contains("hpmcp_"), "{told:?}");
         }
@@ -108,7 +111,7 @@ fn every_program_finds_the_way_in_its_own_words() {
             .to_string()
             .contains("hpmcp_")
     );
-    Program::Cursor.disconnect(&places, "aB3d");
+    assert_eq!(Program::Cursor.disconnect(&places, "aB3d", &[]), NOWHERE);
     assert!(
         !read(&home, ".cursor/mcp.json")
             .to_string()
@@ -295,6 +298,52 @@ fn what_is_left_to_do_is_about_the_file_that_failed() {
     ] {
         assert!(read(&home, file).to_string().contains(&way().key), "{file}");
     }
+}
+
+/// The person has put the entry into a file with comments themselves, or has made another key and has
+/// not told the program about it.
+#[test]
+fn an_entry_that_stays_is_told() {
+    let (home, places) = somebody();
+    let by_hand = |file: &str, text: String| {
+        let file = home.path().join(file);
+        fs::write(&file, &text).unwrap();
+        (file, text)
+    };
+    let Way { key, .. } = way();
+    let cursor =
+        r#""mcpServers": { "hiddenpool": { "headers": { "Authorization": "Bearer KEY" } } }"#;
+    let cursor = cursor.replace("KEY", &key);
+    let codex = "[mcp_servers.hiddenpool]\ncommand = \"x\"\n\n[mcp_servers.hiddenpool.env]\n";
+    let codex = format!("{codex}HIDDENPOOL_MCP_KEY = \"{key}\"\n");
+    let hermes = "mcp_servers:\n  hiddenpool:\n    headers:\n      Authorization: \"Bearer ";
+    let hermes = format!("{hermes}{key}\"\n");
+    let commented = by_hand(".cursor/mcp.json", format!("{{ // mine\n{cursor} }}"));
+    assert_eq!(
+        Program::Cursor.disconnect(&places, "aB3d", &[]),
+        [&*commented.0]
+    );
+    assert_eq!(fs::read_to_string(&commented.0).unwrap(), commented.1);
+    for (program, file, text) in [
+        (
+            Program::Cursor,
+            ".cursor/mcp.json",
+            format!("{{ {cursor} }}"),
+        ),
+        (Program::Codex, ".codex/config.toml", codex),
+        (Program::Hermes, ".hermes/config.yaml", hermes),
+    ] {
+        let (file, text) = by_hand(file, text);
+        assert_eq!(program.disconnect(&places, "zZ9x", &[]), [&*file]);
+        // It is the entry of another agent of the same program.
+        let others = ["aB3d".to_owned()];
+        assert_eq!(program.disconnect(&places, "zZ9x", &others), NOWHERE);
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+    // What the person has talked about with the program is no entry.
+    let talk = format!("{{ \"history\": [\"what is {key}?\"], \"mcpServers\": {{}} }}");
+    by_hand(".claude.json", talk);
+    assert_eq!(Program::Claude.disconnect(&places, "zZ9x", &[]), NOWHERE);
 }
 
 /// Claude Code does not take a second server with the same name.

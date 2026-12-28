@@ -127,13 +127,28 @@ fn write_down(program: Program, new: Task<Option<NewKey>>, cx: &mut App) -> Join
     })
 }
 
-/// Forgets an agent in the settings of its program.
-pub fn forget(card: &AgentCard, cx: &App) {
-    let program = Program::of(card.name.as_str());
-    let (places, hint) = (Ui::global(cx).places.clone(), card.hint.clone());
-    cx.background_executor()
-        .spawn(async move { program.disconnect(&places, &hint) })
-        .detach();
+/// Forgets an agent in the settings of its program, and tells where its entry has stayed.
+pub fn forget(card: &AgentCard, cx: &mut App) {
+    let ui = Ui::global(cx);
+    let agents = ui.agents.read(cx).list().agents.iter();
+    let stayed = agents.filter(|agent| agent.id != card.id);
+    let stayed: Vec<_> = stayed.map(|agent| agent.hint.clone()).collect();
+    let (program, hint) = (Program::of(card.name.as_str()), card.hint.clone());
+    let places = ui.places.clone();
+    let left = cx.background_spawn(async move { program.disconnect(&places, &hint, &stayed) });
+    cx.spawn(async move |cx| {
+        let left = left.await;
+        if left.is_empty() {
+            return;
+        }
+        let files = left.iter().map(|file| file.display().to_string());
+        let files = files.collect::<Vec<_>>().join("\n");
+        cx.update(|cx| {
+            let text = i18n::text_with("agents.stays", "files", &files, cx);
+            window::tell_error(&text, cx);
+        });
+    })
+    .detach();
 }
 
 /// What to put where, for whoever does it with their own hands.

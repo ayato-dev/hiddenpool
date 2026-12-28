@@ -1834,6 +1834,7 @@ agents:
   delete: "Disconnect"
   delete_title: "Disconnect “%{name}”?"
   delete_text: "The agent loses access immediately. Open profiles stay open."
+  stays: "HiddenPool is still in the program’s settings. If you no longer need it there, delete the hiddenpool entry manually:\n%{files}"
   connect: "Connect %{name}"
   copy: "Copy"
   copied: "Copied"

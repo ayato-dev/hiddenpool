@@ -15,7 +15,7 @@ use hp_domain::subscription::FetchProblem;
 use hp_domain::update::{NeededBy, Release, UpdateProblem, UpdateState};
 use hp_domain::{Clock, settings::Settings};
 use hp_engines::{PLATFORM, WayOut, bring_program, load};
-use hp_platform::files::{make_executable, patiently, remove, remove_folder};
+use hp_platform::files::{patiently, remove, remove_folder};
 use hp_platform::sync::lock;
 #[cfg(target_os = "macos")]
 use hp_platform::{desktop::bundle_of, paths::is_writable};
@@ -24,6 +24,8 @@ use minisign_verify::{PublicKey, Signature};
 use serde::Deserialize;
 use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
+use zip::ZipArchive;
+use zip::read::root_dir_common_filter;
 
 use crate::again::again;
 use crate::app_env::AppEnv;
@@ -353,9 +355,9 @@ impl UpdatesService {
 
     /// Brings the version that was found. `needed_by` tells who needs this program now, and `end`
     /// ends it with what follows.
-    pub fn install(
+    pub fn install<F: Future<Output = Option<NeededBy>> + Send + 'static>(
         &self,
-        needed_by: impl Fn() -> Option<NeededBy> + Send + Sync + 'static,
+        needed_by: impl Fn() -> F + Send + Sync + 'static,
         end: impl FnOnce(AfterQuit) + Send + 'static,
     ) {
         let Some(found) = lock(&self.0.found).clone() else {
@@ -492,15 +494,15 @@ impl UpdatesService {
 }
 
 /// Waits until nobody needs this program, and copies the data then. `tell` hears who needs it.
-async fn until_its_turn<C: Future<Output = ()>>(
-    needed_by: impl Fn() -> Option<NeededBy>,
+async fn until_its_turn<N: Future<Output = Option<NeededBy>>, C: Future<Output = ()>>(
+    needed_by: impl Fn() -> N,
     tell: impl Fn(Option<NeededBy>),
     copy: impl Fn() -> C,
 ) {
     let mut since = Instant::now();
     let (mut told, mut is_copied) = (None, false);
     loop {
-        let needed_by = needed_by();
+        let needed_by = needed_by().await;
         if needed_by == Some(NeededBy::Browsers) {
             since = Instant::now();
         }
@@ -554,28 +556,10 @@ fn check_signature(list: &[u8], signature: &[u8], keys: &[String]) -> Result<(),
     is_ours.then_some(()).ok_or(UpdateProblem::Signature)
 }
 
-/// The files of a package without the one folder they lie in. What is signed may be trusted, and
-/// still nothing gets out of `into`.
+/// The files of a package without the one folder they lie in.
 fn unpack(package: &Path, into: &Path) -> std::io::Result<()> {
-    let mut archive = zip::ZipArchive::new(std::fs::File::open(package)?)?;
-    for index in 0..archive.len() {
-        let mut file = archive.by_index(index)?;
-        let path = file.enclosed_name();
-        let path = path.ok_or_else(|| std::io::Error::other("a bad name in a package"))?;
-        let inside: PathBuf = path.components().skip(1).collect();
-        if inside.as_os_str().is_empty() || file.is_dir() {
-            continue;
-        }
-        let path = into.join(inside);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::io::copy(&mut file, &mut std::fs::File::create(&path)?)?;
-        if file.unix_mode().is_some_and(|mode| mode & 0o111 != 0) {
-            make_executable(&path)?;
-        }
-    }
-    Ok(())
+    let mut archive = ZipArchive::new(std::fs::File::open(package)?)?;
+    Ok(archive.extract_unwrapped_root_dir(into, root_dir_common_filter)?)
 }
 
 #[cfg(test)]
@@ -587,7 +571,7 @@ mod tests {
     /// How long a version waits, and how often the data are copied for it.
     async fn waited(needed_by: impl Fn(Duration) -> Option<NeededBy>) -> (Duration, usize) {
         let (since, copies) = (Instant::now(), Cell::new(0));
-        let needed_by = || needed_by(since.elapsed());
+        let needed_by = || std::future::ready(needed_by(since.elapsed()));
         let copy = || async {
             sleep(Duration::from_secs(5)).await;
             copies.set(copies.get() + 1);

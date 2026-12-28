@@ -99,7 +99,14 @@ async fn engine(core: &TestCore, command: &str) -> Result<Value, CommandError> {
 }
 
 async fn create(core: &TestCore, count: u32) -> Vec<ProfileId> {
-    let params = json!({ "name": "Shop", "count": count, "engine": "aliasmode" });
+    create_on(core, count, None).await
+}
+
+/// Without a `version` it is the one new profiles get.
+async fn create_on(core: &TestCore, count: u32, version: Option<&str>) -> Vec<ProfileId> {
+    let params = json!({
+        "name": "Shop", "count": count, "engine": "aliasmode", "engine_version": version,
+    });
     let created = ask(core, "profile_create", params).await;
     let cards = created["profiles"].as_array().unwrap().iter();
     let id = |card: &Value| serde_json::from_value(card["id"].clone()).unwrap();
@@ -408,6 +415,186 @@ async fn a_locked_profile_leaves_it_when_its_password_is_given() {
     ask(&core, "profile_unseal", unseal).await;
     until_is(&core, ids[1], None).await;
     assert_eq!(version_of(&core, ids[1]).await, "159.0");
+}
+
+/// Profiles of an older browser that is still here, next to the 159.0 of the list.
+async fn create_old(core: &TestCore, count: u32) -> Vec<ProfileId> {
+    put_browser(core, OLD);
+    create_on(core, count, Some(OLD)).await
+}
+
+async fn update(core: &TestCore, ids: &[ProfileId]) -> Value {
+    ask(
+        core,
+        "profile_update_browser",
+        json!({ "profile_ids": ids }),
+    )
+    .await
+}
+
+fn told(updated: usize, waiting: usize, locked: usize) -> Value {
+    json!({ "updated": updated, "waiting": waiting, "locked": locked })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn profiles_of_an_older_browser_go_on_to_the_newest_one() {
+    let core = common::test_core().await;
+    let ids = create_old(&core, 5).await;
+    let [chosen, closed, in_bin, opened, locked] = ids[..] else {
+        panic!("{ids:?}")
+    };
+    // Nobody is left with a browser that is not here.
+    let everybody = ui_env("profile_update_browser", json!({}));
+    let refused = send(&core, everybody).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::EngineNotInstalled);
+    put_browser(&core, "159.0");
+
+    assert_eq!(update(&core, &[chosen]).await, told(1, 0, 0));
+    assert_eq!(version_of(&core, chosen).await, "159.0");
+    assert_eq!(version_of(&core, closed).await, OLD);
+
+    ask(&core, "profile_trash", json!({ "profile_ids": [in_bin] })).await;
+    open(&core, &[opened]).await;
+    until_runs(&core, opened).await;
+    seal(&core, locked).await;
+    ask(&core, "profile_lock", json!({ "profile_ids": [locked] })).await;
+    // Whoever has it already is not counted.
+    assert_eq!(update(&core, &[]).await, told(2, 1, 1));
+    assert_eq!(version_of(&core, closed).await, "159.0");
+    let bin = ask(&core, "profile_list", json!({ "in_trash": true })).await;
+    assert_eq!(bin["items"][0]["engine_version"], "159.0");
+    assert_eq!(version_of(&core, opened).await, OLD);
+    assert_eq!(unlock(&core, locked).await, OLD);
+    assert_eq!(update(&core, &[locked]).await, told(1, 0, 0));
+
+    ask(&core, "profile_stop", json!({ "profile_ids": [opened] })).await;
+    until_is(&core, opened, None).await;
+    assert_eq!(version_of(&core, opened).await, "159.0");
+    let nobody_needs = json!({ "engine": "aliasmode", "version": OLD });
+    ask(&core, "engine_remove", nobody_needs).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_goes_back_to_an_older_browser() {
+    let newer = core_that_knows("160.0").await;
+    put_browser(&newer, "160.0");
+    let id = create(&newer, 1).await[0];
+    let core = next_start(newer).await;
+    put_browser(&core, "159.0");
+    assert_eq!(update(&core, &[id]).await, told(0, 0, 0));
+    assert_eq!(version_of(&core, id).await, "160.0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn profiles_wait_for_the_newest_browser_while_it_is_on_its_way() {
+    let (core, lets) = core_with_shop().await;
+    let ids = create_old(&core, 2).await;
+    engine(&core, "engine_install").await.unwrap();
+    assert_eq!(update(&core, &ids).await, told(0, 2, 0));
+    // The old one opens until then.
+    open(&core, &ids[..1]).await;
+    until_runs(&core, ids[0]).await;
+    lets.send_replace(true);
+    until_pinned(&core, ids[1], "159.0").await;
+    assert_eq!(version_of(&core, ids[0]).await, OLD);
+    ask(&core, "profile_stop", json!({ "profile_ids": [ids[0]] })).await;
+    until_is(&core, ids[0], None).await;
+    assert_eq!(version_of(&core, ids[0]).await, "159.0");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_start_of_the_program_remembers_who_waits_for_the_newest_browser() {
+    let (core, _lets) = core_with_shop().await;
+    let id = create_old(&core, 1).await[0];
+    engine(&core, "engine_install").await.unwrap();
+    assert_eq!(update(&core, &[id]).await, told(0, 1, 0));
+    ask(
+        &core,
+        "engine_cancel",
+        json!({ "engine": "aliasmode", "version": "159.0" }),
+    )
+    .await;
+    put_browser(&core, "159.0");
+    let core = next_start(core).await;
+    until_pinned(&core, id, "159.0").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_locked_meanwhile_gets_the_newest_browser_with_its_password() {
+    let (core, lets) = core_with_shop().await;
+    let ids = create_old(&core, 2).await;
+    for id in &ids {
+        seal(&core, *id).await;
+    }
+    engine(&core, "engine_install").await.unwrap();
+    assert_eq!(update(&core, &ids).await, told(0, 2, 0));
+    ask(&core, "profile_lock", json!({ "profile_ids": ids })).await;
+    lets.send_replace(true);
+    until_installed(&core).await;
+    assert_eq!(unlock(&core, ids[0]).await, "159.0");
+    let core = next_start(core).await;
+    assert_eq!(unlock(&core, ids[1]).await, "159.0");
+}
+
+/// Whoever is changed at the start is held for a moment, and nobody erases what is held.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_crash_has_left_of_a_disposable_profile_is_erased_before_it_gets_the_newest_browser()
+{
+    let (core, _lets) = core_with_shop().await;
+    put_browser(&core, OLD);
+    let new = json!({
+        "name": "Leaves", "count": 20, "engine": "aliasmode", "engine_version": OLD,
+        "kind": "disposable",
+    });
+    let created = ask(&core, "profile_create", new).await["profiles"].take();
+    let id = |card: &Value| serde_json::from_value(card["id"].clone()).unwrap();
+    let ids: Vec<ProfileId> = created.as_array().unwrap().iter().map(id).collect();
+    engine(&core, "engine_install").await.unwrap();
+    assert_eq!(update(&core, &ids).await, told(0, 20, 0));
+    engine(&core, "engine_cancel").await.unwrap();
+    put_browser(&core, "159.0");
+    let left = |id| core.dir.path().join(format!("profiles/{id}"));
+    let left: Vec<PathBuf> = ids.iter().map(left).collect();
+    for folder in &left {
+        std::fs::create_dir_all(folder.join("browser")).unwrap();
+    }
+    let core = next_start(core).await;
+    for id in ids {
+        until_pinned(&core, id, "159.0").await;
+    }
+    for folder in left {
+        assert!(!folder.exists());
+    }
+}
+
+/// It is no browser that has its data then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_on_its_way_into_a_file_gets_the_newest_browser_after_that() {
+    let core = common::test_core().await;
+    let id = create_old(&core, 1).await[0];
+    put_browser(&core, "159.0");
+    let data = core.dir.path().join(format!("profiles/{id}/browser"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("large"), vec![7; 48 << 20]).unwrap();
+    let file = core.dir.path().join("shop.hiddenpool");
+    let export = json!({ "path": file, "profile_ids": [id], "password": PASSWORD });
+    core.dispatch(ui_env("profile_export", export))
+        .await
+        .unwrap();
+    let is_moving =
+        |state: Option<&SessionState>| matches!(state, Some(SessionState::Moving { .. }));
+    until(&core, id, is_moving).await;
+    assert_eq!(update(&core, &[id]).await, told(0, 1, 0));
+    until_pinned(&core, id, "159.0").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_begins_with_the_newest_browser() {
+    let core = common::test_core().await;
+    let id = create_old(&core, 1).await[0];
+    let copy = json!({ "profile_id": id, "name": "Copy" });
+    let copy = ask(&core, "profile_clone", copy).await;
+    assert_eq!(copy["engine_version"], "159.0");
 }
 
 #[tokio::test(flavor = "multi_thread")]

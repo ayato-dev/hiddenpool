@@ -14,7 +14,9 @@ use gpui_kit::{
     App, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent,
     MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, Window, px,
 };
-use hp_core::{AppEnv, Core, CoreDeps, EngineIndex, SettingsService, ShutdownSignal};
+use hp_core::{
+    AppEnv, Core, CoreDeps, ENGINES, EngineIndex, Packages, SettingsService, ShutdownSignal,
+};
 use hp_domain::command::profiles::ProfileCreate;
 use hp_domain::command::routes::RouteCreate;
 use hp_domain::command::{
@@ -23,7 +25,7 @@ use hp_domain::command::{
 use hp_domain::event::CoreEvent;
 use hp_domain::id::OperationId;
 use hp_domain::identity::Computer;
-use hp_domain::profile::ProfileCard;
+use hp_domain::profile::{EngineId, ProfileCard};
 use hp_domain::route::RouteCard;
 use hp_domain::settings::{FileSettings, Language, Settings, Theme};
 use hp_domain::{RouteId, SystemClock};
@@ -35,6 +37,7 @@ use tempfile::TempDir;
 use tokio::runtime::Runtime;
 use tokio::sync::{broadcast, mpsc};
 
+use super::engines::EnginesStore;
 use super::profiles::{Lists, ProfilesScreen};
 use super::section::Section;
 use super::shell::Shell;
@@ -250,9 +253,29 @@ impl Page {
     }
 
     pub fn create(&mut self, name: &str, count: u32) -> Vec<ProfileCard> {
-        let request = json!({ "name": name, "count": count, "engine": "aliasmode" });
+        self.create_on(None, name, count)
+    }
+
+    /// Without a `version` of the browser it is the one new profiles get.
+    pub fn create_on(&mut self, version: Option<&str>, name: &str, count: u32) -> Vec<ProfileCard> {
+        let request = json!({
+            "name": name, "count": count, "engine": "aliasmode", "engine_version": version,
+        });
         let request: ProfileCreate = serde_json::from_value(request).unwrap();
         self.ask(request).profiles
+    }
+
+    /// This version of the browser is installed from now on.
+    pub fn put_browser(&mut self, version: &str) {
+        let program = self.data.path().join("program");
+        std::fs::write(&program, "program").unwrap();
+        let engines = self.data.path().join(ENGINES);
+        Packages::pretend_installed(&engines, &EngineId::ALIASMODE, version, &program).unwrap();
+        self.window.update(|_, cx| {
+            let engines = Ui::global(cx).engines.clone();
+            engines.update(cx, EnginesStore::refresh);
+        });
+        self.settle();
     }
 
     /// Nobody answers there.

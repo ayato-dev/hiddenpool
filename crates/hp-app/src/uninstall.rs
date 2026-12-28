@@ -34,7 +34,12 @@ const MOST_TOLD: usize = 3;
 
 /// Answers the installer: 0 when nobody uses the program.
 pub fn status(args: &Args) -> anyhow::Result<ExitCode> {
-    status_of(resolve_existing_root(args)?.as_slice())
+    let exe = std::env::current_exe()?;
+    status_of(&data_folders(args, folder_of(&exe)?)?)
+}
+
+fn folder_of(exe: &Path) -> anyhow::Result<&Path> {
+    exe.parent().context("the program is in no folder")
 }
 
 /// Whether nobody uses any of these folders with data.
@@ -47,8 +52,8 @@ fn status_of(data: &[PathBuf]) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// The folders with data of the `program` in this folder: the one it finds by itself, and those the
-/// person has chosen when they started it.
+/// The folders with data of the `program` in this folder: the one it finds by itself, and those it
+/// has worked with, which the person may have chosen when they started it.
 pub fn data_folders(args: &Args, program: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut folders = Vec::from_iter(resolve_existing_root(args)?);
     for folder in hp_platform::installed::data_folders(program)? {
@@ -77,7 +82,7 @@ fn is_at_work_there(one: &Identity, own: u32) -> bool {
 /// Before the files of the program go. Tells what it could not delete.
 pub fn clean_up(args: &Args, remove_data: bool) -> anyhow::Result<ExitCode> {
     let exe = std::env::current_exe()?;
-    let program = exe.parent().context("the program is in no folder")?;
+    let program = folder_of(&exe)?;
     let folders = data_folders(args, program)?;
     let status = status_of(&folders)?;
     if status != ExitCode::SUCCESS {

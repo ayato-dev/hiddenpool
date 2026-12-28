@@ -74,6 +74,18 @@ jobs:
             printf '%s\n' "$PASSWORD" | minisign -S -s "$RUNNER_TEMP/key" -m "$file"
           done
           rm "$RUNNER_TEMP/key"
+          # The program takes only what one of its own keys fits, and whoever has it has these.
+          keys="$(grep -oE '"RW[A-Za-z0-9+/=]{54}"' crates/hp-domain/src/app_id.rs | tr -d '"')"
+          for file in dist/update-manifest.json dist/SHA256SUMS.txt; do
+            fits=
+            for key in $keys; do
+              if minisign -V -q -P "$key" -m "$file"; then fits=yes; fi
+            done
+            if [ -z "$fits" ]; then
+              echo "::error::MINISIGN_KEY does not belong to UPDATE_KEYS: every program would refuse $file."
+              exit 1
+            fi
+          done
       # Anybody can ask GitHub whether a file was built here, and from which commit.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

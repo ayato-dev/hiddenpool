@@ -1,5 +1,4 @@
-//! The list of versions (02 §5.1). It comes inside the program; a signed list from the network
-//! joins it once the project has a public address.
+//! The list of versions (02 §5.1). It comes inside the program.
 
 use std::collections::BTreeMap;
 

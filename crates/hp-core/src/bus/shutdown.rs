@@ -18,6 +18,7 @@ use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::Core;
+use crate::app_env::AppEnv;
 use crate::error::{CoreError, command_error};
 use crate::updates::AfterQuit;
 
@@ -130,12 +131,16 @@ impl Core {
     }
 
     /// Who would lose something if the program ended now.
-    pub(super) fn needed_by(&self) -> Option<NeededBy> {
+    pub(super) async fn needed_by(&self) -> Option<NeededBy> {
         if self.open_browser().is_some() {
             return Some(NeededBy::Browsers);
         }
         if self.inner.registry.is_busy() {
             return Some(NeededBy::Work);
+        }
+        let is_another_open = self.with_env(AppEnv::is_another_open).await;
+        if is_another_open.unwrap_or(false) {
+            return Some(NeededBy::Another);
         }
         let are_at_work = self.inner.agents.are_at_work();
         are_at_work.then_some(NeededBy::Agents)

@@ -1,6 +1,6 @@
-//! What is written down of an installed program for its uninstaller, which begins without the
-//! arguments and the environment the person has started the program with. On a Mac the program takes
-//! itself away and knows them.
+//! What is written down of an installed program for whoever replaces it or takes it away, which
+//! begins without the arguments and the environment the person has started the program with. On a Mac
+//! the program takes itself away and knows them.
 
 use std::path::{Path, PathBuf};
 
@@ -19,8 +19,8 @@ const PLACE: &str = "InstallLocation";
 #[cfg(windows)]
 const FOLDERS: &str = "DataFolders";
 
-/// The program in this `folder` works with `data`, for which the person has chosen a place. Nobody
-/// takes away a copy that is not installed, so nothing is written down for it.
+/// The program in this `folder` works with `data`. Nobody takes away a copy that is not installed, so
+/// nothing is written down for it.
 #[cfg(windows)]
 pub fn remember_data(folder: &Path, data: &Path) -> Result<(), PlatformError> {
     remember_in(KEY, folder, data)

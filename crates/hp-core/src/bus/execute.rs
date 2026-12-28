@@ -166,7 +166,10 @@ impl Core {
             Command::UpdateCheck(_) => done(&Box::pin(self.inner.updates.check()).await),
             Command::UpdateInstall(_) => {
                 let (looks, ends) = (self.weak(), self.weak());
-                let needed_by = move || looks.upgrade()?.needed_by();
+                let needed_by = move || {
+                    let core = looks.upgrade();
+                    async move { core?.needed_by().await }
+                };
                 self.inner.updates.install(needed_by, move |after| {
                     if let Some(core) = ends.upgrade() {
                         core.end_with(after);
@@ -301,6 +304,9 @@ impl Core {
                     Ok::<_, StoreError>(ProfilesOutput { profiles })
                 };
                 self.change(before).await
+            }
+            Command::ProfileUpdateBrowser(request) => {
+                answer(sessions.update_browsers(&request.profile_ids)).await
             }
             Command::ProfileRevert(request) => {
                 let reverted = async {
@@ -617,7 +623,7 @@ impl Core {
     }
 
     /// Runs `work`, which touches the disk or the registry, on a blocking thread.
-    async fn with_env<T: Send + 'static>(
+    pub(super) async fn with_env<T: Send + 'static>(
         &self,
         work: impl FnOnce(&AppEnv) -> T + Send + 'static,
     ) -> Result<T, CommandError> {

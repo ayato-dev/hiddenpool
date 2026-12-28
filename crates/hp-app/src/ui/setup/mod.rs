@@ -17,7 +17,7 @@ use gpui_kit::{
     Task, WeakEntity, Window, WindowBounds, WindowOptions, px, size,
 };
 use hp_platform::desktop;
-use hp_platform::instance::InstanceLock;
+use hp_platform::instance::is_in_use;
 use hp_platform::paths::starts_with_ignore_case;
 use hp_ui::components::pool::Mood;
 use hp_ui::components::swap::Swap;
@@ -104,8 +104,7 @@ impl Work {
     /// Whether the program is open or its files are needed for something else. `data`: the folders
     /// it works with.
     fn has_to_wait(&self, data: &[PathBuf]) -> bool {
-        let is_used = |data: &PathBuf| matches!(InstanceLock::try_acquire(data), Ok(None));
-        let is_open = data.iter().any(is_used);
+        let is_open = data.iter().any(|data| is_in_use(data));
         // An installation can do with files that somebody uses: it puts them aside.
         is_open || matches!(self, Self::Remove { folder } if uninstall::is_at_work(folder))
     }

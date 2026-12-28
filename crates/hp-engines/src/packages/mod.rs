@@ -8,7 +8,7 @@ mod receipt;
 mod signature;
 mod unpack;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -236,7 +236,7 @@ impl Packages {
     /// Reads the disk.
     #[must_use]
     pub fn list(&self) -> Vec<EngineVersion> {
-        let mut installed: HashMap<Key, Receipt> = receipt::installed(&self.inner.engines)
+        let mut installed: BTreeMap<Key, Receipt> = receipt::installed(&self.inner.engines)
             .into_iter()
             .map(|(_, receipt)| ((receipt.engine.clone(), receipt.version.clone()), receipt))
             .collect();
@@ -256,6 +256,7 @@ impl Packages {
                     version: entry.version.clone(),
                     browser_version: entry.browser_version.clone(),
                     recommended: entry.recommended,
+                    newer: self.newer(&entry.id, &entry.version),
                     source_url: entry.source_url.clone(),
                     license: entry.license.clone(),
                     download_size: file.size,
@@ -269,6 +270,7 @@ impl Packages {
         versions.extend(installed.into_iter().map(|(key, receipt)| EngineVersion {
             installed_size: receipt.size(),
             state: self.job_state(&key).unwrap_or(EngineState::Installed),
+            newer: self.newer(&key.0, &key.1),
             engine: receipt.engine,
             name: receipt.name,
             based_on: receipt.based_on,
@@ -356,22 +358,19 @@ impl Packages {
     }
 
     /// Whether the version is gone from the list and newer than the one a profile would get in its
-    /// place. An older browser may damage what a newer one has written, so whoever has worked in
-    /// it has to wait for a newer program.
+    /// place, so whoever has worked in it has to wait for a newer program.
     #[must_use]
     pub fn is_ahead(&self, engine: &EngineId, version: &VersionId) -> bool {
-        // The rest tells which build of the browser it is.
-        fn browser(version: &VersionId) -> &str {
-            let version = version.as_str();
-            version
-                .split_once('-')
-                .map_or(version, |(browser, _)| browser)
-        }
         let index = self.index();
-        let is_newer = |entry: &IndexEntry| {
-            compare_versions(browser(version), browser(&entry.version)).is_gt()
-        };
+        let is_newer = |entry: &IndexEntry| is_newer_browser(version, &entry.version);
         index.find(engine, version).is_none() && index.recommended(engine).is_some_and(is_newer)
+    }
+
+    /// The version new profiles get, for one that is pinned to an older one.
+    #[must_use]
+    pub fn newer(&self, engine: &EngineId, version: &VersionId) -> Option<VersionId> {
+        let new = &self.index().recommended(engine)?.version;
+        (new != version && !is_newer_browser(version, new)).then(|| new.clone())
     }
 
     /// The version for a profile that has none, or whose own one does not open here and has left
@@ -817,6 +816,17 @@ fn put_together(
     .write(staging)?;
     // From here on the version counts by its name alone.
     Ok(flush(staging)?)
+}
+
+/// An older browser may damage what a newer one has written.
+fn is_newer_browser(one: &VersionId, other: &VersionId) -> bool {
+    // The rest tells which build of the browser it is.
+    let [one, other] = [one, other].map(|version| {
+        let version = version.as_str();
+        let build = version.split_once('-');
+        build.map_or(version, |(browser, _)| browser)
+    });
+    compare_versions(one, other).is_gt()
 }
 
 fn unknown((engine, version): &Key) -> PackagesError {

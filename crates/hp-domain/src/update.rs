@@ -57,6 +57,8 @@ pub enum NeededBy {
     Work,
     /// Those who go from one profile to the next.
     Agents,
+    /// Another start of the program from the same folder, with other data.
+    Another,
 }
 
 #[derive(

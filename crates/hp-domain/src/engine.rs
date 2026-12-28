@@ -81,6 +81,9 @@ pub struct EngineVersion {
     pub browser_version: String,
     /// New profiles get it.
     pub recommended: bool,
+    /// What `profile_update_browser` gives the profiles of this version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newer: Option<VersionId>,
     pub source_url: String,
     pub license: String,
     pub download_size: u64,

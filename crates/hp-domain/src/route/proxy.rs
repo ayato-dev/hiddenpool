@@ -285,6 +285,9 @@ pub enum NetProblem {
     Open,
     #[error("Tor does not get into its network")]
     TorSilent,
+    /// An antivirus takes it away and leaves Tor itself.
+    #[error("the program that speaks to the bridges of Tor is not here")]
+    TransportMissing,
     /// Only without a proxy. A VPN of the computer has broken off, or another one has begun.
     #[error("this computer goes online from another address")]
     Moved,

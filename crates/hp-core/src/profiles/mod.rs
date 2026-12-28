@@ -188,18 +188,17 @@ impl ProfilesService {
         let source = self.store.profiles().get(profile_id).await?;
         // Another device of the same kind: two profiles with one fingerprint are easily linked.
         let (old, _) = self.store.identities().get(profile_id).await?;
-        let its = engine.as_ref().unwrap_or(&source.engine);
+        let engine = engine.unwrap_or_else(|| source.engine.clone());
         let computer = self.read_computer().await?;
-        let device = old.kind().nearest(its);
-        let mut identity = self.generator(computer)(its, device);
+        let device = old.kind().nearest(&engine);
+        let mut identity = self.generator(computer)(&engine, device);
         keep_choices(&mut identity, &old);
         // Firefox knows nothing of it, so there the person has said nothing about it either.
-        if *its == source.engine {
+        if engine == source.engine {
             identity.noise = old.noise;
         }
-        let engine = engine
-            .map(|engine| Ok::<_, CoreError>((self.recommended(&engine)?, engine)))
-            .transpose()?;
+        // It has no data an older browser would have written.
+        let version = self.recommended(&engine)?;
         let copy = self
             .store
             .profiles()
@@ -209,12 +208,8 @@ impl ProfilesService {
                 if let Some(kind) = kind {
                     card.kind = kind;
                 }
-                if let Some((version, engine)) = engine
-                    && engine != card.engine
-                {
-                    card.engine = engine;
-                    card.engine_version = Some(version);
-                }
+                card.engine = engine;
+                card.engine_version = Some(version);
             })
             .await?;
         Ok(copy)

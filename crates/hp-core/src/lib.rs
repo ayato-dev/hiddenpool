@@ -33,6 +33,8 @@ pub use bus::TestHooks;
 pub use bus::{Core, CoreDeps, ShutdownSignal, quit};
 pub use control_server::{ActivateHandler, ControlServer};
 pub use error::CoreError;
+#[cfg(feature = "test-support")]
+pub use hp_engines::Packages;
 pub use hp_engines::{ENGINES, EngineIndex, is_download, is_geo_file, is_installation};
 pub use operations::{OperationRegistry, WaitError};
 pub use profiles::ReadComputer;

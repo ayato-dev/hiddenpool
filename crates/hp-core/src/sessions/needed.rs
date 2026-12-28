@@ -48,20 +48,21 @@ impl SessionsService {
         Ok(())
     }
 
-    /// Looks after every work with a browser which profiles have failed only because of it. Call
-    /// once at the start.
-    pub fn follow_browsers(&self) {
-        let this = self.clone();
-        let mut ends = this.inner.parts.engines.packages.ends();
-        tokio::spawn(async move {
-            while ends.changed().await.is_ok() {
-                this.forget_browser_troubles().await;
+    /// Looks after every work with a browser which profiles have failed only because of it, and
+    /// which have waited for it. Call once at the start.
+    pub async fn follow_browsers(&self) {
+        let mut ends = self.inner.parts.engines.packages.ends();
+        loop {
+            self.give_newest_at_last(None).await;
+            self.forget_browser_troubles().await;
+            if ends.changed().await.is_err() {
+                return;
             }
-        });
+        }
     }
 
     /// Profiles whose next start would find its browser are simply closed.
-    async fn forget_browser_troubles(&self) {
+    pub(super) async fn forget_browser_troubles(&self) {
         let troubled: HashSet<ProfileId> = {
             let (entries, checks) = (self.entries(), self.checks());
             let opens = entries

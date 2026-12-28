@@ -21,6 +21,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - The window of a proxy shows its IPv6 address and warns when it comes out in another country. A WireGuard profile goes without IPv6 then.
 - "Check fingerprint" also compares the scale, also the one in request headers, the available height of the screen, the version of the system, the battery and the language the browser itself uses.
 - The fingerprint window warns you not to maximize a profile whose resolution is smaller than your monitor: sites would see that the window is larger than the screen.
+- Profiles can be moved to a newer browser. When an update brings a newer Chrome or Firefox, the "Browsers" page shows "Update to Chrome …" next to the older version; the same is in the menu of the selected profiles, for agents and on the command line (`profile_update_browser`). Open profiles are updated after they close, locked ones are counted and stay, and a profile never goes back to an older browser.
 
 ### Changed
 
@@ -63,6 +64,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - Macs, iPhones and Pixels in the list have the systems of December 2026. Existing profiles keep theirs until you change it.
 - The data folder is closed to the other accounts of the computer wherever it is. If it has other things in it, only the folders of HiddenPool are closed, and the database stays open. On USB drives and on drives with exFAT or FAT32 everything stays open. The Storage page tells you when other accounts can open the folder.
 - Restoring a backup leaves agents as they are now. Before, an agent you had disconnected could come back with its old key.
+- A copy of a profile starts with the newest version of its browser.
+- An update waits until every HiddenPool running from the same folder is closed, also one with its data in another place, and says so.
 
 ### Fixed
 
@@ -107,6 +110,7 @@ Extensions:
 - The Extensions page waited for the stores before it added or deleted anything.
 - On Windows, a Chrome profile with an extension did not open when an antivirus was looking at the files of the extension.
 - On the Extensions page the arrows and Enter did nothing after a search that found nothing and "Show all".
+- Older extensions such as uBlock Origin kept the button and the pages of the HiddenPool version that had installed them. They are renewed with the program now.
 
 Fingerprints:
 
@@ -170,6 +174,8 @@ Proxies and subscriptions:
 - Lines with an @ in the login or password and SOCKS links from v2rayN were read wrongly.
 - Several proxies given to open profiles changed nothing until the profiles were closed, and nobody said so. HiddenPool asks whether to change them now and says when a proxy does not work.
 - A new profile whose chosen proxy had been deleted was created without any proxy. It is not created now, and the window says why.
+- After an update with a newer Xray or Tor, VPN and Tor profiles did not open until the download was finished, and never if HiddenPool itself went online through such a proxy. The version before now works until the new one is there.
+- When an antivirus took away the program Tor bridges need, the profile waited four minutes and advised to use bridges. Now it names the missing file at once and downloads it again.
 
 Passwords and data:
 
@@ -257,6 +263,7 @@ Window and installer:
 - The list of profiles could fail to load at the moment a profile was being locked.
 - The import window tells when a profile from the file is in the Trash.
 - An update of HiddenPool goes on from where its download broke off. Before, every break began it again from the start.
+- If an update could not be installed because another HiddenPool was open, the program did not start again. After an update it did not start either when its data were in the root of a disk.
 
 ## 0.2.2 - 2026-12-27
 

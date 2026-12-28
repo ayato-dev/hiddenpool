@@ -189,6 +189,7 @@ impl SessionsService {
     ) -> Result<Opened, CoreError> {
         let opened = self.seals().unlock(ids, password).await?;
         self.inner.parts.engines.leave_withdrawn().await?;
+        self.give_newest_at_last(None).await;
         Ok(opened)
     }
 
@@ -263,19 +264,16 @@ impl SessionsService {
     }
 
     /// What a crash of the program has left open is sealed as soon as there is a key.
-    pub fn seal_what_is_left(&self) {
-        let this = self.clone();
-        tokio::spawn(async move {
-            let left_open = this.seals().left_open().await;
-            if this.seals().has_learnt() {
-                this.tell_of_profiles();
-            }
-            for id in left_open {
-                tracing::info!(profile = %id, "the last start has left the profile open");
-                this.seal_open(*id);
-            }
-            this.tell_of_waiting(this.seals().left_waiting().await);
-        });
+    pub async fn seal_what_is_left(&self) {
+        let left_open = self.seals().left_open().await;
+        if self.seals().has_learnt() {
+            self.tell_of_profiles();
+        }
+        for id in left_open {
+            tracing::info!(profile = %id, "the last start has left the profile open");
+            self.seal_open(*id);
+        }
+        self.tell_of_waiting(self.seals().left_waiting().await);
     }
 
     /// The data of these lie in the open until somebody gives their password.

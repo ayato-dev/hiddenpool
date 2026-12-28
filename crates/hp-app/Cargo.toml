@@ -16,7 +16,7 @@ name = "hp_app"
 name = "hiddenpool"
 path = "src/main.rs"
 
-# The program for terminals; the installer ships it as `hiddenpool.com` (01 §7.8).
+# The program for terminals, beside the other one on Windows (01 §7.8).
 [[bin]]
 name = "hiddenpool-console"
 path = "src/bin/console.rs"

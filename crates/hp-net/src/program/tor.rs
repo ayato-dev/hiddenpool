@@ -61,6 +61,10 @@ pub fn start(
             known.iter().map(String::as_str).collect()
         }
     };
+    let is_dressed_up = |bridge: &&str| bridge.starts_with(|c: char| c.is_ascii_alphabetic());
+    if bridges.iter().any(is_dressed_up) && !program.with_file_name(TRANSPORTS).is_file() {
+        return Err(Untold::NoTransport);
+    }
     if tor.bridges != Bridges::None {
         settings += "UseBridges 1\nClientTransportPlugin obfs4,webtunnel,snowflake exec ";
         settings += TRANSPORTS;
@@ -137,10 +141,16 @@ mod tests {
         }
     }
 
+    /// With everything that comes with the program.
     fn settings(tor: &Tor, lines: &str) -> String {
+        let installed = tempfile::tempdir().unwrap();
+        let program = installed.path().join("tor.exe");
+        let transports = program.with_file_name(TRANSPORTS);
+        fs::create_dir_all(transports.parent().unwrap()).unwrap();
+        fs::write(transports, "").unwrap();
         // Letters every Windows can tell Tor, whatever its language.
         let folder = Path::new(r"C:\Users\Ivan Petrov\tor");
-        let start = start(tor, lines, folder, Path::new("tor.exe"), &door()).unwrap();
+        let start = start(tor, lines, folder, &program, &door()).unwrap();
         String::from_utf8_lossy(start.input.expose()).into_owned()
     }
 
@@ -187,6 +197,24 @@ mod tests {
         fs::create_dir(&transports).unwrap();
         fs::write(transports.join("pt_config.json"), r#"{ "bridges": {} }"#).unwrap();
         assert!(reason().ends_with("there is no snowflake"));
+    }
+
+    /// Tor would only be silent: an antivirus likes to take that program away.
+    #[test]
+    fn bridges_need_the_program_that_speaks_to_them() {
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("tor.exe");
+        let own = |lines| {
+            let tor = Tor {
+                country: None,
+                bridges: Bridges::Own,
+            };
+            start(&tor, lines, folder.path(), &program, &door())
+        };
+        let needs = own("192.0.2.4:1 ABC\nobfs4 192.0.2.3:80 ABC cert=a");
+        assert!(matches!(needs, Err(Untold::NoTransport)));
+        assert!(own("192.0.2.4:1 ABC").is_ok());
+        assert!(start(&Tor::default(), "", folder.path(), &program, &door()).is_ok());
     }
 
     #[test]

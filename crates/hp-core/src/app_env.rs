@@ -9,7 +9,9 @@ use hp_domain::command::app::AutostartView;
 use hp_domain::command::settings::GeneralSettingsView;
 use hp_domain::command::system::{FolderKind, FolderUsage};
 use hp_platform::PlatformError;
-use hp_platform::paths::{AppMode, DataRoots, data_dir_arguments};
+use hp_platform::installed::data_folders;
+use hp_platform::instance::is_in_use;
+use hp_platform::paths::{AppMode, DataRoots, canonical_root, data_dir_arguments};
 
 /// The name of our entry among the programs that start with the system.
 const AUTOSTART_NAME: &str = "HiddenPool";
@@ -63,6 +65,17 @@ impl AppEnv {
             command.extend(data_dir_arguments(folder.display().to_string()));
         }
         Some(command)
+    }
+
+    /// Whether the program runs from the same folder with other data as well.
+    pub(crate) fn is_another_open(&self) -> bool {
+        let known = self.exe.parent().map(data_folders);
+        let known = known.and_then(Result::ok).unwrap_or_default();
+        // Ours may be among them under the name it had before.
+        let mut now = known
+            .iter()
+            .filter_map(|data| canonical_root(data, false).ok());
+        now.any(|data| data != self.roots.data && is_in_use(&data))
     }
 
     pub(crate) fn autostart(&self) -> Result<AutostartView, PlatformError> {

@@ -811,11 +811,14 @@ async fn an_odd_version_of_the_past_does_not_hide_the_profiles() {
     let pins = [(pin(None), 1), (pin(Some(version("159.0"))), 1)];
     assert_eq!(profiles.pins().await.unwrap(), pins.into());
     profiles.restore(vec![cards[1].id]).await.unwrap();
-    let change = |old, new| profiles.change_version(EngineId::ALIASMODE, old, version(new));
-    change(None, "160.0").await.unwrap();
+    let change =
+        |old, only| profiles.change_version(EngineId::ALIASMODE, old, version("160.0"), only);
+    change(None, None).await.unwrap();
     let (new, old) = (Some(version("160.0")), Some(version("159.0")));
     assert_eq!(versions().await, [new.clone(), old.clone()]);
-    change(old, "160.0").await.unwrap();
+    change(old.clone(), Some(vec![cards[0].id])).await.unwrap();
+    assert_eq!(versions().await, [new.clone(), old.clone()]);
+    change(old, Some(vec![cards[1].id])).await.unwrap();
     assert_eq!(versions().await, [new.clone(), new]);
 }
 
@@ -834,7 +837,8 @@ async fn a_check_does_not_outlive_the_version_it_was_made_in() {
     assert_eq!(identities.last_check(id).await.unwrap(), Some(check));
     let (old, new) = (Some(version("159.0")), version("160.0"));
     let profiles = store.profiles();
-    let changed = profiles.change_version(EngineId::ALIASMODE, old, new).await;
+    let changed = profiles.change_version(EngineId::ALIASMODE, old, new, None);
+    let changed = changed.await;
     changed.unwrap();
     assert_eq!(identities.last_check(id).await.unwrap(), None);
 }

@@ -262,6 +262,32 @@ pub struct ProfileClone {
 
 request!(ProfileClone, "profile_clone", WRITE, ProfileCard);
 
+/// Moves profiles from an older version of their browser to the newest one, which has to be
+/// installed or on its way. There is no way back to the older one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProfileUpdateBrowser {
+    /// Empty: all of them, in the bin too.
+    #[serde(default)]
+    pub profile_ids: Vec<ProfileId>,
+}
+
+/// How many profiles of an older browser there were.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BrowsersUpdated {
+    pub updated: usize,
+    /// They get it by themselves, as soon as they are closed and it is downloaded.
+    pub waiting: usize,
+    /// Nobody sees what these need until their password is given. They stay as they are.
+    pub locked: usize,
+}
+
+request!(
+    ProfileUpdateBrowser,
+    "profile_update_browser",
+    DANGER,
+    BrowsersUpdated
+);
+
 /// Moves closed profiles to the bin. They can be brought back from there.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfileTrash {

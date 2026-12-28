@@ -19,6 +19,7 @@ if ((Test-Path $place) -or (Test-Path $key)) { throw "$Product is installed here
 # The data of whoever runs this stay out of it, and no window appears.
 $data = Join-Path ([IO.Path]::GetTempPath()) "hiddenpool-installer-$PID"
 $elsewhere = "$data in another place"
+$disk = 'P:'
 $env:HIDDENPOOL_DATA_DIR = $data
 $env:HIDDENPOOL_HEADLESS = '1'
 
@@ -84,6 +85,27 @@ try {
     Invoke-Program @('cli', 'app_quit') *> $null
     Start-Sleep -Seconds 3
 
+    # It runs with data in another place, and the installer knows nothing of them.
+    Start-Process (Join-Path $place 'hiddenpool.exe') -ArgumentList '--background', '--data-dir', "`"$elsewhere`""
+    $env:HIDDENPOOL_DATA_DIR = $elsewhere
+    Wait-Program
+    $env:HIDDENPOOL_DATA_DIR = $data
+    $update = Start-Process $Setup -ArgumentList '/S', '/R' -PassThru
+    Start-Sleep -Seconds 3
+    Assert (-not $update.HasExited) 'the installer waits for a program with other data too'
+    # The one that has asked for the update is not left without a program.
+    $update.WaitForExit()
+    Assert ($update.ExitCode -eq 2) 'it does not wait for ever'
+    Wait-Program
+    Assert $true 'the program that has made room for it runs again'
+    foreach ($folder in $data, $elsewhere) {
+        $env:HIDDENPOOL_DATA_DIR = $folder
+        Invoke-Program @('cli', 'app_quit') *> $null
+    }
+    $env:HIDDENPOOL_DATA_DIR = $data
+    Start-Sleep -Seconds 3
+    Remove-Item -Recurse -Force $elsewhere
+
     # A program with its data in another place comes back to them.
     # -Wait would wait for the program as well.
     (Start-Process $Setup -ArgumentList '/S', '/R', '/DATA', "`"$elsewhere`"" -PassThru).WaitForExit()
@@ -92,6 +114,18 @@ try {
     Assert (Test-Path (Join-Path $elsewhere 'hiddenpool.db')) 'it finds its data in another place'
     Invoke-Program @('cli', 'app_quit') *> $null
     Start-Sleep -Seconds 3
+    $env:HIDDENPOOL_DATA_DIR = $data
+
+    # They lie in the root of a disk.
+    New-Item -ItemType Directory $elsewhere -Force > $null
+    subst $disk $elsewhere
+    (Start-Process $Setup -ArgumentList '/S', '/R', '/DATA', "$disk\" -PassThru).WaitForExit()
+    $env:HIDDENPOOL_DATA_DIR = "$disk\"
+    Wait-Program
+    Assert $true 'it finds its data in the root of a disk'
+    Invoke-Program @('cli', 'app_quit') *> $null
+    Start-Sleep -Seconds 3
+    subst $disk /D
     $env:HIDDENPOOL_DATA_DIR = $data
 
     # An update that cannot be finished: one of the files is held.
@@ -180,6 +214,7 @@ try {
     Assert (-not (Get-ItemProperty $autostart).HiddenPool) 'Windows does not start it any more'
     Assert (-not (Test-Path $key)) 'nothing of it is left'
 } finally {
+    if (Test-Path "$disk\") { subst $disk /D }
     foreach ($folder in $data, $elsewhere, $another) {
         if (Test-Path $folder) { Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue }
     }

@@ -71,6 +71,8 @@ pub enum Untold {
     Folder,
     #[error("the bridges that come with it cannot be read: {0}")]
     Bridges(#[from] io::Error),
+    #[error("the program that speaks to the bridges is not here")]
+    NoTransport,
 }
 
 /// Ends together with this value, and with the network process.
@@ -95,7 +97,10 @@ impl Program {
             })?;
             let start = with(&door).map_err(|error| {
                 tracing::error!(%error, "a program cannot be told what to do");
-                NetProblem::ProgramFailed
+                match error {
+                    Untold::NoTransport => NetProblem::TransportMissing,
+                    Untold::Folder | Untold::Bridges(_) => NetProblem::ProgramFailed,
+                }
             })?;
             let Start { args, input, ready } = start;
             let spec = SpawnSpec {

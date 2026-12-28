@@ -16,6 +16,7 @@ use hp_ui::components::banner::Banner;
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::dialog::{self, Contents};
 use hp_ui::components::form::{FormGroup, FormRow};
+use hp_ui::components::spoken;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::{journal, words};
@@ -169,7 +170,7 @@ pub fn show(ask: Ask, window: &mut Window, cx: &mut App) {
                 .child(
                     div()
                         .text_role(TextRole::Name)
-                        .child(words::wants(&ask, cx)),
+                        .child(spoken(words::wants(&ask, cx))),
                 )
                 .children(rows)
                 .children(rights)

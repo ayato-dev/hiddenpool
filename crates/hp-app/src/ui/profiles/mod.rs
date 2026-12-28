@@ -32,6 +32,7 @@ use hp_domain::profile::{EngineId, LabelColor, ProfileCard, Shape};
 use hp_domain::query::edit::filter;
 use hp_domain::text::TextProblem;
 use hp_ui::components::list_row::lines;
+use hp_ui::components::spoken;
 use hp_ui::theme::Labels;
 use hp_ui::{Figure, Logo, LogoPicture, Picture, TextRole, TextStyled as _, metrics, tokens};
 
@@ -159,7 +160,7 @@ pub fn browser_of(card: &ProfileCard, dense: bool, cx: &App) -> impl IntoElement
 
 /// The logo and the name of the browser, side by side.
 pub fn browser(engine: &EngineId) -> impl IntoElement + use<> {
-    beside_logo(engine, div().truncate().child(engine_name(engine)))
+    beside_logo(engine, div().truncate().child(spoken(engine_name(engine))))
 }
 
 fn beside_logo(engine: &EngineId, words: impl IntoElement) -> Div {

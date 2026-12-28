@@ -1,10 +1,12 @@
 //! The page of extensions as a person uses it.
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
-use gpui_kit::{ExternalPaths, FileDropEvent, TestAppContext, point};
-use hp_domain::command::extensions::{ExtensionAdd, ExtensionList, ExtensionSetCreate};
+use gpui_kit::TestAppContext;
+use hp_domain::command::extensions::{
+    ExtensionAdd, ExtensionList, ExtensionSetCreate, ProfileExtensions,
+};
 use hp_domain::extension::Chosen;
-use hp_domain::profile::GroupName;
+use hp_domain::profile::{GroupName, ProfileCard};
 use hp_domain::session::{LaunchProblem, SessionState};
 
 use crate::ui::profiles::opening;
@@ -73,6 +75,34 @@ fn a_person_adds_an_extension_and_gives_it_to_a_profile(cx: &mut TestAppContext)
     page.press("down");
     page.press("enter");
     assert_eq!(page.shown(), ["Shop"]);
+}
+
+/// Neither the place of a line in the list nor the number of profiles is what it is called.
+#[gpui_kit::test]
+fn a_number_finds_only_the_profiles_that_have_it_in_their_name(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let shops = page.create("Shop", 30);
+    let root = tempfile::tempdir().unwrap();
+    let source = folder(root.path(), "Notes", false);
+    let notes = page.ask(ExtensionAdd { source }).id;
+    for typed in ["5", "30", "Shop 7"] {
+        page.window.update(|window, cx| {
+            extensions::give(extensions::Gift::Extension(notes), window, cx);
+        });
+        page.write(typed);
+        page.press("enter");
+        let lists = page.lists();
+        let has_it = |card: &&ProfileCard| card.extensions.added.contains(&notes);
+        let given: Vec<_> = lists.profiles.iter().filter(has_it).collect();
+        let names: Vec<_> = given.iter().map(|card| card.name.as_str()).collect();
+        let name = format!("Shop {}", typed.trim_start_matches("Shop "));
+        assert_eq!(names, [name], "{typed}");
+        page.ask(ProfileExtensions {
+            profile_ids: shops.iter().map(|card| card.id).collect(),
+            remove: vec![notes],
+            ..ProfileExtensions::default()
+        });
+    }
 }
 
 #[gpui_kit::test]
@@ -240,15 +270,7 @@ fn every_package_that_is_dropped_is_added(cx: &mut TestAppContext) {
     page.go_to(Section::Extensions);
     let root = tempfile::tempdir().unwrap();
     let drop_files = |page: &mut Page, names: &[&str]| {
-        let paths = names.iter().map(|name| root.path().join(name));
-        let paths = ExternalPaths(paths.collect());
-        let size = page.window.update(|window, _| window.viewport_size());
-        let position = point(size.width / 2., size.height / 2.);
-        page.window
-            .simulate_event(FileDropEvent::Entered { position, paths });
-        page.window
-            .simulate_event(FileDropEvent::Submit { position });
-        page.settle();
+        page.drop_files(names.iter().map(|name| root.path().join(name)));
         page.window.debug_bounds("card-close").is_some()
     };
     for name in ["Notes", "Tabs"] {
@@ -285,6 +307,21 @@ fn what_is_given_while_something_is_added_is_not_lost(cx: &mut TestAppContext) {
     page.click("add-extension");
     page.press("enter");
     assert_eq!(page.library(), 3);
+}
+
+#[gpui_kit::test]
+fn a_refusal_is_told_when_the_window_is_closed(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.go_to(Section::Extensions);
+    page.click("add-extension");
+    page.write("nothing");
+    page.key("enter");
+    page.press("escape");
+    assert_eq!((page.library(), page.toasts()), (0, 1));
+    // While the window is open, the refusal stands in it.
+    page.click("add-extension");
+    page.press("enter");
+    assert_eq!(page.toasts(), 1);
 }
 
 #[gpui_kit::test]

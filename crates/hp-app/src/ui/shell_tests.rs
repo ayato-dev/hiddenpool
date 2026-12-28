@@ -6,9 +6,11 @@ use std::rc::Rc;
 use gpui_kit::TestAppContext;
 use gpui_kit::component::WindowExt;
 
-use super::close_question;
 use super::confirm::{self, Question};
+use super::section::Section;
+use super::stage::{self, Scene};
 use super::testing::Page;
+use super::{Ui, close_question};
 
 fn question() -> Question {
     Question {
@@ -62,6 +64,37 @@ fn enter_presses_the_button_that_has_the_keyboard(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui_kit::test]
+fn a_file_with_profiles_is_taken_on_every_page(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("shops.hiddenpool");
+    std::fs::write(&file, "nothing of ours").unwrap();
+    let mut page = Page::new(cx);
+    for section in Section::ALL {
+        page.go_to(section);
+        page.drop_files([file.clone()]);
+        assert!(page.has_dialog(), "{section:?}");
+        let open = |page: &mut Page| page.window.update(|_, cx| *Ui::global(cx).section.read(cx));
+        assert_eq!(open(&mut page), Section::Profiles);
+        page.press("escape");
+        assert!(!page.has_dialog(), "{section:?}");
+        // The keyboard is on the page of the profiles.
+        page.press("secondary-n");
+        assert!(page.window.debug_bounds("create").is_some(), "{section:?}");
+        page.press("escape");
+
+        page.go_to(section);
+        page.press("secondary-o");
+        assert!(page.window.did_prompt_for_paths(), "{section:?}");
+        let chosen = file.clone();
+        page.window
+            .simulate_path_prompt_response(move |_| Some(vec![chosen]));
+        page.settle();
+        assert!(page.has_dialog(), "{section:?}");
+        page.press("escape");
+    }
+}
+
 /// The window can be closed whatever is open in it.
 #[gpui_kit::test]
 fn the_question_about_closing_comes_over_another_one_but_only_once(cx: &mut TestAppContext) {
@@ -79,4 +112,18 @@ fn the_question_about_closing_comes_over_another_one_but_only_once(cx: &mut Test
     page.window.update(WindowExt::close_dialog);
     page.settle();
     assert!(!page.has_dialog());
+}
+
+/// GPUI itself breaks off when a screen reader would be given two things of a window as one.
+#[gpui_kit::test]
+fn a_screen_reader_is_given_the_name_of_everything_there_is_to_press(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 5);
+    page.proxy(1080);
+    page.proxy(1081);
+    for scene in Scene::all() {
+        page.stage(|cx| stage::show(scene, cx));
+        assert_eq!(page.told().nameless(), [""; 0], "{scene:?}");
+        page.stage(stage::clear);
+    }
 }

@@ -10,9 +10,9 @@ use std::time::Duration;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, ScrollStrategy,
-    SharedString, Styled as _, Subscription, Task, UniformListScrollHandle, Window, div, px,
+    App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollHandle, ScrollStrategy, Styled as _,
+    Subscription, Task, UniformListScrollHandle, Window, div, px,
 };
 use hp_domain::ProfileId;
 use hp_domain::command::profiles::{ProfileBulkUpdate, ProfileClone, ProfileRestore, ProfileTrash};
@@ -24,7 +24,7 @@ use hp_ui::components::Callback;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::metrics;
 
-use super::create::{Create, Ended};
+use super::create::{Create, Created};
 use super::details::{Details, Page};
 use super::opening::{self, Press};
 use super::rows::{Rows, Tab};
@@ -32,7 +32,7 @@ use super::store::{Asked, Changed, Lists, ProfilesStore};
 use super::undo::{self, Undo};
 use super::view;
 use super::{entries, fingerprint, gate, password, presets, purge, send};
-use crate::ui::actions::{NewProfile, OpenFile, PROFILES, UndoChange};
+use crate::ui::actions::{NewProfile, PROFILES, UndoChange};
 use crate::ui::card::{OpensCards, card};
 use crate::ui::cookies;
 use crate::ui::extensions;
@@ -40,7 +40,7 @@ use crate::ui::list_page::ChoosesRows;
 use crate::ui::proxies::{self, pick};
 use crate::ui::selection::Selection;
 use crate::ui::transfer;
-use crate::ui::{Ui, engines, exchange, i18n};
+use crate::ui::{Ui, engines, i18n};
 
 /// The search waits this long for the next letter.
 const TYPING: Duration = Duration::from_millis(120);
@@ -209,22 +209,12 @@ impl ProfilesScreen {
                     });
                 }
             }),
-            cx.subscribe_in(&create, window, |this, create, event, window, cx| {
-                // The person may have gone on to another window meanwhile.
-                let is_open = matches!(this.opened, Some(Opened::Create));
-                let cards = match event {
-                    Ended::Created(cards) => cards,
-                    Ended::Refused(error) if is_open => {
-                        return create.update(cx, |create, cx| create.refuse(error, cx));
-                    }
-                    Ended::Refused(error) => {
-                        let error = error.clone();
-                        return cx.defer(move |cx| exchange::refuse(&error, cx));
-                    }
-                };
+            Self::hears_refusals(&create, |open| matches!(open, Opened::Create), cx),
+            cx.subscribe_in(&create, window, |this, _, Created(cards), window, cx| {
                 let Some(first) = cards.first() else { return };
                 this.awaited = Some(first.id);
-                if is_open {
+                // The person may have gone on to another window meanwhile.
+                if matches!(this.opened, Some(Opened::Create)) {
                     // Ready for the next `Ctrl+N` or for a start with the keyboard.
                     this.close_card(window, cx);
                     this.selection.put_cursor(first.id);
@@ -276,16 +266,6 @@ impl ProfilesScreen {
             .filter_map(|ix| self.rows.get(ix))
             .map(|card| card.name.to_string())
             .collect()
-    }
-
-    #[cfg(all(test, feature = "test-support"))]
-    pub fn open_group(&mut self, id: hp_domain::GroupId, _: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(Tab::Group(id), cx);
-    }
-
-    #[cfg(all(test, feature = "test-support"))]
-    pub fn open_bin(&mut self, cx: &mut Context<Self>) {
-        self.open_tab(Tab::Bin, cx);
     }
 
     /// The fingerprint of the first profile that passes for such a device.
@@ -416,7 +396,7 @@ impl ProfilesScreen {
         window.focus(&self.list, cx);
     }
 
-    fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    pub(super) fn open_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if self.tab != tab {
             self.tab = tab;
             self.selection.clear();
@@ -455,6 +435,17 @@ impl ProfilesScreen {
         self.opened = Some(Opened::Details(details));
         self.selection.put_cursor(id);
         cx.notify();
+    }
+
+    /// What Escape and a press beside the window for a new profile do: out of its second page they
+    /// lead to the first.
+    fn way_out_of_create(&self, cx: &Context<Self>) -> Callback {
+        let (create, close) = (self.create.clone(), Self::closer(cx));
+        Rc::new(move |window, cx| {
+            if !create.update(cx, Create::leave_build) {
+                close(window, cx);
+            }
+        })
     }
 
     /// A profile that is not in the list any more leaves no empty window behind.
@@ -637,24 +628,24 @@ impl Render for ProfilesScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = window.viewport_size().width;
         let room = width - metrics::MENU - metrics::GAP * 3. - metrics::ISLAND_SPACE * 2.;
-        let opened = self.opened.as_ref().map(|opened| {
-            let (id, name, content) = match opened {
-                Opened::Details(details) => {
-                    let shown = details.read(cx);
-                    // Another profile is another window.
-                    let id: SharedString = format!("profile-card-{}", shown.id()).into();
-                    (id, shown.name(cx), details.clone().into_any_element())
-                }
-                Opened::Create => {
-                    let name = i18n::text("profiles.new", cx);
-                    (
-                        "new-profile-card".into(),
-                        name,
-                        self.create.clone().into_any_element(),
-                    )
-                }
-            };
-            card(id, name, content, Self::closer(cx))
+        let opened = self.opened.as_ref().map(|opened| match opened {
+            Opened::Details(details) => {
+                let shown = details.read(cx);
+                // Another profile is another window.
+                let id = format!("profile-card-{}", shown.id());
+                let content = details.clone().into_any_element();
+                card(id, shown.name(cx), content, Self::closer(cx))
+            }
+            Opened::Create => {
+                let name = i18n::text("profiles.new", cx);
+                let content = self.create.clone().into_any_element();
+                card(
+                    "new-profile-card",
+                    name,
+                    content,
+                    self.way_out_of_create(cx),
+                )
+            }
         });
         let list = self.list_or_nothing(room, window, cx);
         div()
@@ -665,13 +656,6 @@ impl Render for ProfilesScreen {
             .on_action(cx.listener(|this, _: &UndoChange, _, cx| {
                 this.store.update(cx, ProfilesStore::undo);
             }))
-            .on_action(|_: &OpenFile, window, cx| transfer::choose_file(window, cx))
-            .on_drop(|files: &ExternalPaths, window, cx| {
-                let ours = files.paths().iter().find(|path| transfer::is_ours(path));
-                if let Some(path) = ours {
-                    transfer::open_file(path.clone(), window, cx);
-                }
-            })
             .flex()
             .flex_col()
             .flex_1()

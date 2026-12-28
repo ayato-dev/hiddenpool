@@ -434,6 +434,12 @@ impl Portrait {
         size * 0.3
     }
 
+    /// The same for this one.
+    #[must_use]
+    pub fn corners(&self) -> Pixels {
+        Self::radius(self.size)
+    }
+
     /// Opens the eyes of a beast.
     #[must_use]
     pub fn awake(mut self, awake: bool) -> Self {

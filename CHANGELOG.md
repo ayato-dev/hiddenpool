@@ -66,6 +66,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 - Restoring a backup leaves agents as they are now. Before, an agent you had disconnected could come back with its old key.
 - A copy of a profile starts with the newest version of its browser.
 - An update waits until every HiddenPool running from the same folder is closed, also one with its data in another place, and says so.
+- `Ctrl+O` and dropping a file with profiles work on every page, not only on Profiles.
 
 ### Fixed
 
@@ -111,6 +112,7 @@ Extensions:
 - On Windows, a Chrome profile with an extension did not open when an antivirus was looking at the files of the extension.
 - On the Extensions page the arrows and Enter did nothing after a search that found nothing and "Show all".
 - Older extensions such as uBlock Origin kept the button and the pages of the HiddenPool version that had installed them. They are renewed with the program now.
+- When you give an extension away, a number typed in the search finds the profile with that number. Before, "5" could choose another profile and "30" all thirty of them.
 
 Fingerprints:
 
@@ -264,6 +266,14 @@ Window and installer:
 - The import window tells when a profile from the file is in the Trash.
 - An update of HiddenPool goes on from where its download broke off. Before, every break began it again from the start.
 - If an update could not be installed because another HiddenPool was open, the program did not start again. After an update it did not start either when its data were in the root of a disk.
+- Screen readers are given the questions in windows, the texts below them, what is wrong with a field, and whether a profile is open, pinned or protected. Before, only buttons and names were read out.
+- "Enter password" for several profiles asks only for the locked ones and no longer calls the right password wrong. Locking an open profile tells you that it is locked when it closes.
+- A new profile no longer lands in the group of a tab you opened the window in before.
+- A device you are putting together stays when you press Escape or close the window.
+- The picture of a profile and the headings that sort the list can be reached with the keyboard, and Escape clears the selection from the buttons on the Proxies page as well.
+- If adding an extension or a proxy fails after you have closed its window, you are told.
+- "Show earlier" in the log of agents works while an agent is busy.
+- Commands and data are in a monospaced font on a Mac and on every Windows.
 
 ## 0.2.2 - 2026-12-27
 

@@ -811,6 +811,8 @@ impl ProfilesRepo {
                     replace(&mut card.group_id, request.set_group_id);
                     replace(&mut card.stage_id, request.set_stage_id);
                     replace(&mut card.pinned, request.set_pinned);
+                    let is_quiet = request.set_skip_direct_prompt;
+                    replace(&mut card.skip_direct_prompt, is_quiet);
                     let ignores = request.set_ignores_new_address;
                     replace(&mut card.ignores_new_address, ignores);
                     check_links(conn, &card, Some(card_before))?;

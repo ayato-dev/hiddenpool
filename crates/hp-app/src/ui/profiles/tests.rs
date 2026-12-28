@@ -30,14 +30,14 @@ use hp_domain::settings::{DirectPolicy, ListOrder, ProfileListSettings};
 use hp_domain::{ProfileId, RouteId};
 use serde_json::json;
 
-use super::screen::{ProfilesScreen, Work};
-use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening, presets};
+use super::rows::Tab;
+use super::screen::Work;
+use super::{Changed, ProfilesStore, fingerprint, gate, labels, opening, presets, view};
 use crate::ui::Ui;
 use crate::ui::actions::DELETE;
-use crate::ui::engines;
 use crate::ui::proxies::pick;
 use crate::ui::testing::Page;
-use crate::ui::window;
+use crate::ui::{engines, i18n, window};
 
 #[gpui_kit::test]
 fn a_profile_is_made_from_the_keyboard_alone(cx: &mut TestAppContext) {
@@ -240,24 +240,143 @@ fn a_key_on_a_button_of_the_bar_is_not_for_the_rows(cx: &mut TestAppContext) {
 fn the_row_under_the_keyboard_is_told_to_a_screen_reader(cx: &mut TestAppContext) {
     let mut page = Page::new(cx);
     page.create("Shop", 2);
-    page.window.simulate_accessibility_activation();
-    let told = |page: &mut Page| {
-        let tree = page
-            .window
-            .update(|window, _| window.debug_a11y_tree_json().unwrap());
-        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-        let focused = tree["active_descendant_focus"].as_str();
-        focused.map(|node| tree["nodes"][node].to_string())
-    };
     page.press("home");
     page.press("down");
-    let row = told(&mut page).unwrap();
+    let told = page.told();
+    let row = told.under_the_arrows().unwrap()["label"].as_str().unwrap();
     assert!(row.contains("Shop 2"), "{row}");
     page.press("space");
     page.click("chosen-more");
     page.press("down");
-    let line = told(&mut page).unwrap();
-    assert!(line.contains("MenuItem"), "{line}");
+    let told = page.told();
+    assert_eq!(told.under_the_arrows().unwrap()["role"], "MenuItem");
+}
+
+/// Whoever does not see a row hears no more of it than its name while going through the list.
+#[gpui_kit::test]
+fn a_row_tells_a_screen_reader_all_that_is_in_it(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1).remove(0).id;
+    page.ask(ProfileUpdate {
+        profile_id: id,
+        patch: ProfilePatch {
+            pinned: Some(true),
+            ..ProfilePatch::default()
+        },
+    });
+    let row = |page: &mut Page| {
+        page.press("home");
+        let told = page.told();
+        let label = &told.under_the_arrows().unwrap()["label"];
+        label.as_str().unwrap().to_owned()
+    };
+    let closed = "Shop, Закреплён, Не открывался, Chrome, Реальный, Без прокси";
+    assert_eq!(row(&mut page), closed);
+    page.hear(vec![session(id, SessionState::Running { since: 0 })]);
+    assert!(row(&mut page).starts_with("Shop, Открыт, Закреплён, "));
+    page.window.update(|_, cx| {
+        let store = Ui::global(cx).profiles.clone();
+        store.update(cx, |store, cx| {
+            store.pretend_failed(LaunchProblem::NoMemory, cx);
+        });
+    });
+    let reason = page
+        .window
+        .update(|_, cx| opening::explain(&LaunchProblem::NoMemory, cx));
+    let failed = format!("Shop, Закреплён, {reason}, ");
+    assert!(row(&mut page).starts_with(&failed), "{}", row(&mut page));
+}
+
+/// A button in a line of a window is called by the name of the line and by what it shows.
+#[gpui_kit::test]
+fn a_value_is_told_with_its_name(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press("enter");
+    let all = page.told().all();
+    for called in [
+        "Прокси: Без прокси",
+        "Отпечаток: Реальный",
+        "Группа: Без группы",
+    ] {
+        assert!(all.iter().any(|words| words == called), "{called}: {all:?}");
+    }
+}
+
+/// Not everything there is to press looks like a button.
+#[gpui_kit::test]
+fn the_keyboard_comes_to_pictures_and_to_headings(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    page.press("home");
+    page.press("enter");
+    page.tab_to("Аватар профиля");
+    page.tap("enter");
+    assert!(page.has_dialog());
+    page.press("escape");
+    page.press("escape");
+    let order = |page: &mut Page| page.window.update(|_, cx| view::settings(cx).order);
+    page.window.update(|_, cx| {
+        let settings = Ui::global(cx).settings.clone();
+        let list = ProfileListSettings {
+            dense: true,
+            ..ProfileListSettings::default()
+        };
+        settings.update(cx, |settings, cx| settings.set_profile_list(&list, cx));
+    });
+    page.settle();
+    assert_ne!(order(&mut page), ListOrder::Stage);
+    page.tab_to("Сортировка: Этап");
+    page.tap("space");
+    assert_eq!(order(&mut page), ListOrder::Stage);
+}
+
+#[gpui_kit::test]
+fn a_question_is_told_to_a_screen_reader_before_its_buttons(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let id = page.create("Shop", 1).remove(0).id;
+    page.window
+        .update(|window, cx| gate::ask_about_direct(vec![id], vec![id], window, cx));
+    page.settle();
+    let [title, text] = page.window.update(|_, cx| {
+        let title = i18n::text_counted("gate.direct.title", 1, cx);
+        [title, i18n::text("gate.direct.text", cx)].map(|words| words.to_string())
+    });
+    let said = page.told().on_the_way_in();
+    let place = |words: &String| said.iter().position(|said| said == words);
+    assert!(place(&title).is_some(), "{said:?}");
+    assert!(place(&title) < place(&text), "{said:?}");
+}
+
+#[gpui_kit::test]
+fn a_screen_reader_hears_why_something_did_not_work(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.create("Shop", 1);
+    let reason = page.window.update(|_, cx| {
+        let store = Ui::global(cx).profiles.clone();
+        store.update(cx, |store, cx| {
+            store.pretend_failed(LaunchProblem::NoMemory, cx);
+        });
+        opening::explain(&LaunchProblem::NoMemory, cx).to_string()
+    });
+    page.press("home");
+    page.press("enter");
+    let all = page.told().all();
+    assert!(all.contains(&reason), "{all:?}");
+    page.press("escape");
+
+    // The field that is left to be corrected tells what is wrong with it.
+    page.press("secondary-n");
+    page.press("backspace");
+    page.press("enter");
+    let called = page.window.update(|_, cx| {
+        let [name, refused] = ["name", "name_empty"];
+        let text = |key| i18n::text(&format!("profiles.{key}"), cx);
+        format!("{}. {}", text(name), text(refused))
+    });
+    let said = page.told().on_the_way_in();
+    assert!(said.contains(&called), "{said:?}");
 }
 
 impl Page {
@@ -283,7 +402,7 @@ impl Page {
     }
 }
 
-fn session(profile_id: ProfileId, state: SessionState) -> Session {
+pub(super) fn session(profile_id: ProfileId, state: SessionState) -> Session {
     Session {
         profile_id,
         state,
@@ -443,7 +562,7 @@ fn nothing_but_the_bin_is_for_what_is_in_it(cx: &mut TestAppContext) {
     page.press(DELETE);
     let screen = page.screen();
     page.window
-        .update(|_, cx| screen.update(cx, ProfilesScreen::open_bin));
+        .update(|_, cx| screen.update(cx, |screen, cx| screen.open_tab(Tab::Bin, cx)));
     page.settle();
     for keys in ["f2", "secondary-p", "secondary-d", "secondary-enter"] {
         page.press("home");
@@ -1077,8 +1196,8 @@ fn a_group_deleted_meanwhile_does_not_stop_the_creation(cx: &mut TestAppContext)
         color: LabelColor::Gray,
     });
     let screen = page.screen();
-    page.window.update(|window, cx| {
-        screen.update(cx, |screen, cx| screen.open_group(group.id, window, cx));
+    page.window.update(|_, cx| {
+        screen.update(cx, |screen, cx| screen.open_tab(Tab::Group(group.id), cx));
     });
     page.settle();
     page.press("secondary-n");
@@ -1090,6 +1209,42 @@ fn a_group_deleted_meanwhile_does_not_stop_the_creation(cx: &mut TestAppContext)
     };
     assert_eq!(card.name.as_str(), "Shop 1");
     assert_eq!((card.group_id, card.stage_id), (None, Some(stage.id)));
+}
+
+/// The group of the open tab, or the one that was chosen in the window.
+#[gpui_kit::test]
+fn a_new_profile_is_in_no_group_nobody_has_chosen(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    let group = page.ask(GroupCreate {
+        name: GroupName::new("Ads").unwrap(),
+        color: LabelColor::Blue,
+    });
+    let screen = page.screen();
+    let turn_to = |page: &mut Page, tab| {
+        page.window
+            .update(|_, cx| screen.update(cx, |screen, cx| screen.open_tab(tab, cx)));
+        page.settle();
+    };
+    turn_to(&mut page, Tab::Group(group.id));
+    page.press("secondary-n");
+    page.press("escape");
+    turn_to(&mut page, Tab::All);
+    page.press("secondary-n");
+    page.write("Shop");
+    page.press("enter");
+    assert_eq!(page.lists().profiles[0].group_id, None);
+    page.press("escape");
+
+    page.press("secondary-n");
+    page.write("Shop 2");
+    page.click("new-more");
+    page.choose("new-group", "menu-1");
+    page.press("escape");
+    page.press("secondary-n");
+    page.press("enter");
+    let lists = page.lists();
+    let mut in_group = lists.profiles.iter().filter(|card| card.group_id.is_some());
+    assert_eq!(in_group.next().unwrap().name.as_str(), "Shop 2");
 }
 
 #[gpui_kit::test]
@@ -1422,6 +1577,38 @@ fn a_device_put_together_by_hand_becomes_a_profile_and_a_preset(cx: &mut TestApp
     let made = page.lists().profiles.clone();
     let second = made.iter().find(|made| made.id != first.id).unwrap();
     assert_eq!(gpu_of(&mut page, second.id), card);
+}
+
+#[gpui_kit::test]
+fn a_device_that_is_being_put_together_is_not_lost(cx: &mut TestAppContext) {
+    let mut page = Page::new(cx);
+    page.window.simulate_resize(size(px(1280.), px(1400.)));
+    let is_there = |page: &mut Page, button| page.window.debug_bounds(button).is_some();
+    page.press("secondary-n");
+    page.click("new-device-1");
+    page.click("new-model");
+    page.click("choose-foot-0");
+    page.click("fingerprint-gpu");
+    page.write("1050 Ti");
+    page.press("enter");
+    // The way out leads back to the first page of the window, and only then out of it.
+    page.press("escape");
+    assert!(!is_there(&mut page, "build-done") && is_there(&mut page, "create"));
+    page.press("escape");
+    assert!(!is_there(&mut page, "create"));
+    page.press("secondary-n");
+    page.click("new-model");
+    page.click("choose-foot-0");
+    // The cross closes the window from everywhere, and the next one begins with its first page.
+    page.click("card-close");
+    page.press("secondary-n");
+    assert!(is_there(&mut page, "create"));
+    page.click("new-model");
+    page.click("choose-foot-0");
+    page.click("build-done");
+    page.click("create");
+    let made = page.lists().profiles[0].clone();
+    assert_eq!(gpu_of(&mut page, made.id), "NVIDIA GeForce GTX 1050 Ti");
 }
 
 /// None of the ready devices fits it, and that is no reason to have none.

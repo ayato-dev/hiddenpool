@@ -126,6 +126,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!("f6", "shortcuts.region", NextRegion),
     shortcut!("secondary-/", "shortcuts.help", ShowShortcuts),
     shortcut!("secondary-shift-l", "password.lock_all", LockProfiles),
+    shortcut!("secondary-o", "transfer.open", OpenFile),
     shortcut!("secondary-q", "shortcuts.quit", Quit),
     #[cfg(target_os = "macos")]
     shortcut!("secondary-w", "window.close", CloseWindow),
@@ -137,7 +138,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
     shortcut!("secondary-alt-h", "menu.hide_others", HideOthers),
     shortcut!("secondary-n", "profiles.new", NewProfile in PROFILES),
     shortcut!("secondary-z", "profiles.undo", UndoChange in PROFILES),
-    shortcut!("secondary-o", "transfer.open", OpenFile in PROFILES),
     shortcut!("secondary-enter", "profiles.launch", LaunchProfile in PROFILE_LIST),
     shortcut!("f2", "profiles.rename", RenameProfile in PROFILE_LIST),
     shortcut!("secondary-d", "profiles.copy", CopyProfile in PROFILE_LIST),

@@ -3,6 +3,7 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div, px};
 use hp_ui::components::dialog::{self, Contents};
+use hp_ui::components::spoken;
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::actions::{SHORTCUTS, Shortcut};
@@ -36,7 +37,7 @@ fn row(shortcut: &Shortcut, cx: &App) -> impl IntoElement {
         .child(
             div()
                 .text_role(TextRole::Body)
-                .child(i18n::text(shortcut.name, cx)),
+                .child(spoken(i18n::text(shortcut.name, cx))),
         )
         .child(
             div()
@@ -46,6 +47,6 @@ fn row(shortcut: &Shortcut, cx: &App) -> impl IntoElement {
                 .bg(t.bg.field)
                 .text_role(TextRole::Caption)
                 .text_color(t.text.secondary)
-                .child(shortcut.label()),
+                .child(spoken(shortcut.label())),
         )
 }

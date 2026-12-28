@@ -35,6 +35,19 @@ fn both_languages_have_the_same_keys_with_the_same_placeholders() {
     }
 }
 
+/// In Russian what is said of one thing is said of 21 and of 101 as well.
+#[test]
+fn a_text_for_one_kind_of_number_has_the_number() {
+    let (ru, _) = texts();
+    for (key, text) in &ru {
+        let counted = key.strip_suffix("_one");
+        let counted = counted.filter(|key| ru.contains_key(&format!("{key}_many")));
+        let Some(counted) = counted else { continue };
+        let is_apart = ru.contains_key(&format!("{counted}_single"));
+        assert!(is_apart || text.contains("%{count}"), "{key}: {text}");
+    }
+}
+
 /// On a Mac these stand in for the texts with the same names, so the values must be the same.
 #[test]
 fn a_mac_has_its_own_words_only_for_what_is_there() {

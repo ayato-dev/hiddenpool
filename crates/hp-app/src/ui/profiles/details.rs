@@ -14,16 +14,15 @@ use hp_domain::profile::{LaunchMode, MAX_TAGS, Note, ProfileCard, ProfileKind, P
 use hp_domain::route::Way;
 use hp_domain::session::{Hold, SessionState};
 use hp_domain::text::TextProblem;
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
-use hp_ui::components::dot;
 use hp_ui::components::fold::Fold;
 use hp_ui::components::form::{
     FieldButton, FormGroup, FormRow, Problem, TextArea, TextField, Value, sign,
 };
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
+use hp_ui::components::{Callback, dot, spoken};
 use hp_ui::{Glyph, Icon, Portrait, TextRole, TextStyled as _, metrics, motion, tokens};
 
 use super::fingerprint::Fingerprint;
@@ -369,8 +368,8 @@ impl Details {
                 entry("password.take.title", Icon::LockOpen, password::Work::Take).danger(),
             ]
         };
-        let shown = chosen(has, None);
-        let field = MenuButton::new("profile-password", name.clone(), shown, Rc::new(entries));
+        let shown = chosen(has.clone(), None);
+        let field = MenuButton::new("profile-password", has, shown, Rc::new(entries));
         Some(FormRow::new(name, field))
     }
 
@@ -415,7 +414,7 @@ impl Details {
                         .min_w_0()
                         .truncate()
                         .text_role(TextRole::Body)
-                        .child(text),
+                        .child(spoken(text)),
                 )
                 .child(button.small()),
         )

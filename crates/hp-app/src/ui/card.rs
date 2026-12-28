@@ -6,17 +6,22 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, FocusHandle, Pixels, SharedString, Window, div,
-    linear_color_stop, linear_gradient, px,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Pixels, SharedString,
+    Stateful, Subscription, Window, div, linear_color_stop, linear_gradient, px,
 };
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::form::TextField;
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::middle::Middle;
+pub use hp_ui::components::words;
+use hp_ui::components::{Callback, spoken};
 use hp_ui::{Glyph, Icon, TextRole, TextStyled as _, metrics, tokens};
 
-use super::i18n;
+use super::{i18n, window};
+
+/// Something a window has asked for was refused, and why. The window tells it itself.
+#[derive(Clone)]
+pub struct Refused(pub SharedString);
 
 /// A page that opens windows over its list.
 pub trait OpensCards: Sized + 'static {
@@ -30,6 +35,20 @@ pub trait OpensCards: Sized + 'static {
         *opened = None;
         window.focus(list, cx);
         cx.notify();
+    }
+
+    /// Tells what this window is refused while it is closed: nobody would see it there.
+    fn hears_refusals<W: EventEmitter<Refused>>(
+        window: &Entity<W>,
+        is_it: fn(&Self::Card) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe(window, move |this, _, Refused(problem), cx| {
+            if this.opened().0.as_ref().is_none_or(|open| !is_it(open)) {
+                let problem = problem.clone();
+                cx.defer(move |cx| window::tell_error(&problem, cx));
+            }
+        })
     }
 
     /// What the cross of an open window does.
@@ -68,7 +87,7 @@ pub fn head(title: impl IntoElement, close: Callback, cx: &App) -> Div {
 
 /// A heading of words alone.
 pub fn title(text: impl Into<SharedString>) -> Div {
-    div().text_role(TextRole::Panel).child(text.into())
+    div().text_role(TextRole::Panel).child(spoken(text))
 }
 
 /// A heading that tells what the window is about: its picture, its name and a line below.
@@ -117,7 +136,7 @@ pub fn subtitle(text: SharedString, cx: &App) -> Div {
         .truncate()
         .text_role(TextRole::Small)
         .text_color(tokens(cx).text.tertiary)
-        .child(text)
+        .child(spoken(text))
 }
 
 fn close_button(close: Callback, cx: &App) -> impl IntoElement {
@@ -135,10 +154,12 @@ pub fn offer(
     name: impl Into<SharedString>,
     about: Div,
     cx: &App,
-) -> Div {
-    let name = name.into();
+) -> Stateful<Div> {
+    let id = name.into();
+    let name = spoken(id.clone());
     let name = div().truncate().text_role(TextRole::BodyStrong).child(name);
     div()
+        .id(id)
         .flex()
         .flex_none()
         .items_center()
@@ -153,7 +174,7 @@ pub fn offer(
 
 /// The part of a window between its heading and its buttons. It scrolls when the screen is too
 /// low for all of it.
-pub fn body(id: &'static str) -> gpui_kit::Stateful<Div> {
+pub fn body(id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -209,14 +230,6 @@ pub fn end(cx: &App) -> Div {
         .child(edge(cx))
 }
 
-/// A few sentences in a window or in a question.
-pub fn words(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_role(TextRole::Body)
-        .text_color(tokens(cx).text.secondary)
-        .child(text.into())
-}
-
 /// What is wrong, among the words of a window.
 pub fn trouble(text: impl Into<SharedString>, cx: &App) -> Div {
     words(text, cx).text_color(tokens(cx).signal.fg)
@@ -236,7 +249,7 @@ pub fn alert(text: impl Into<SharedString>, cx: &App) -> Div {
 
 /// Something short to know before a choice is made.
 pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
-    let words = div().flex_1().min_w_0().child(text.into());
+    let words = div().flex_1().min_w_0().child(spoken(text));
     ground(cx)
         .flex()
         .items_center()
@@ -247,7 +260,7 @@ pub fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
 
 /// Something to know about it.
 pub fn note(text: impl Into<SharedString>, cx: &App) -> Div {
-    ground(cx).child(text.into())
+    ground(cx).child(spoken(text))
 }
 
 /// Where a few sentences lie apart from the rest of a window.

@@ -5,14 +5,16 @@
     reason = "test helpers outside #[test] functions"
 )]
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{
-    App, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext, Window, px,
+    App, Bounds, Entity, ExternalPaths, FileDropEvent, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseDownEvent, MouseUpEvent, Pixels, Point, TestAppContext, VisualTestContext,
+    Window, point, px,
 };
 use hp_core::{
     AppEnv, Core, CoreDeps, ENGINES, EngineIndex, Packages, SettingsService, ShutdownSignal,
@@ -81,6 +83,60 @@ impl Drop for Answered {
 pub struct Left {
     pub profiles: Vec<ProfileCard>,
     pub routes: Vec<RouteCard>,
+}
+
+/// What a screen reader is given of a window: its things by their ids.
+pub struct Told(serde_json::Value);
+
+impl Told {
+    fn nodes(&self) -> &serde_json::Map<String, serde_json::Value> {
+        self.0["nodes"].as_object().unwrap()
+    }
+
+    /// The name of this thing, the words in it or what is told about it.
+    fn words(&self, id: &str) -> Vec<String> {
+        let node = &self.nodes()[id]["aria"];
+        let words = ["label", "value", "description"].map(|key| node[key].as_str());
+        words.into_iter().flatten().map(str::to_owned).collect()
+    }
+
+    /// What can be pressed and has no name.
+    pub fn nameless(&self) -> Vec<&serde_json::Value> {
+        let can_press = |node: &serde_json::Value| {
+            let does = node["aria"]["on_action"].as_array();
+            does.is_some_and(|does| does.iter().any(|act| act == "Click"))
+        };
+        let nodes = self.nodes().iter().filter(|(_, node)| can_press(node));
+        let nameless = nodes.filter(|(id, _)| self.words(id).iter().all(String::is_empty));
+        nameless.map(|(_, node)| node).collect()
+    }
+
+    /// All the words of the window.
+    pub fn all(&self) -> Vec<String> {
+        self.nodes().keys().flat_map(|id| self.words(id)).collect()
+    }
+
+    /// What is said when the keyboard comes to where it is now: the words of everything round it,
+    /// from the outside in, and its own.
+    pub fn on_the_way_in(&self) -> Vec<String> {
+        let mut way = Vec::new();
+        let mut inner = self.0["gpui_focus"].as_str();
+        while let Some(id) = inner {
+            way.push(self.words(id));
+            let holds = |node: &serde_json::Value| {
+                let children = node["children"].as_array();
+                children.is_some_and(|children| children.iter().any(|child| child == id))
+            };
+            let outer = self.nodes().iter().find(|(_, node)| holds(node));
+            inner = outer.map(|(id, _)| id.as_str());
+        }
+        way.into_iter().rev().flatten().collect()
+    }
+
+    /// The row or the line of a menu the arrows have come to.
+    pub fn under_the_arrows(&self) -> Option<&serde_json::Value> {
+        Some(&self.nodes()[self.0["active_descendant_focus"].as_str()?]["aria"])
+    }
 }
 
 /// A started program with the page of the profiles in front.
@@ -215,6 +271,24 @@ impl Page {
         let keystroke = Keystroke::parse(key).unwrap();
         self.window.simulate_event(KeyUpEvent { keystroke });
         self.settle();
+    }
+
+    /// Goes with `Tab` to the thing a screen reader calls so.
+    pub fn tab_to(&mut self, name: &str) {
+        // More times than there is anything to stop at.
+        for _ in 0..60 {
+            self.key("tab");
+            self.window.run_until_parked();
+            if self
+                .told()
+                .on_the_way_in()
+                .last()
+                .is_some_and(|last| last == name)
+            {
+                return;
+            }
+        }
+        panic!("the keyboard does not come to {name}");
     }
 
     /// Chooses a line of the menu that this button opens.
@@ -355,6 +429,47 @@ impl Page {
             });
             self.settle();
         }
+    }
+
+    /// Shows something as for a picture, without waiting for all the core has to say to it.
+    pub fn stage(&mut self, act: impl FnOnce(&mut App)) {
+        const ROUNDS: usize = 4;
+        let cx: &TestAppContext = &self.window;
+        cx.update(act);
+        for _ in 0..ROUNDS {
+            self.runtime
+                .block_on(async { tokio::time::sleep(Duration::from_millis(2)).await });
+            self.window
+                .executor()
+                .advance_clock(Duration::from_millis(200));
+            self.window.run_until_parked();
+        }
+    }
+
+    /// What a screen reader is given of the window.
+    pub fn told(&mut self) -> Told {
+        self.window.simulate_accessibility_activation();
+        self.window.update(|window, _| window.refresh());
+        self.window.run_until_parked();
+        let tree = self
+            .window
+            .update(|window, _| window.debug_a11y_tree_json());
+        Told(serde_json::from_str(&tree.unwrap()).unwrap())
+    }
+
+    /// Lets go of these files in the middle of the window.
+    pub fn drop_files(&mut self, files: impl IntoIterator<Item = PathBuf>) {
+        let paths = ExternalPaths(files.into_iter().collect());
+        let size = self.window.update(|window, _| window.viewport_size());
+        let position = point(size.width / 2., size.height / 2.);
+        // After a key GPUI takes nothing for being under the pointer until the pointer has moved.
+        self.window
+            .simulate_mouse_move(position, None, Modifiers::default());
+        let entered = FileDropEvent::Entered { position, paths };
+        self.window.simulate_event(entered);
+        self.window
+            .simulate_event(FileDropEvent::Submit { position });
+        self.settle();
     }
 
     /// Whether nothing is painted over this element, which has a ground of its own. A click does

@@ -3,18 +3,18 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::AgentId;
 use hp_domain::agent::{AgentCard, Allowed, Area, Rights, Rule};
 use hp_domain::command::agents::{AgentDelete, AgentRenew, AgentUpdate};
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormGroup, FormRow};
 use hp_ui::components::icon_button::IconButton;
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
+use hp_ui::components::{Callback, named, spoken};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::store::{AgentsStore, Changed};
@@ -166,9 +166,12 @@ impl Details {
                 };
                 Rule::ALL.into_iter().map(entry).collect()
             });
-            let shown = chosen(words::rule(present, cx), Some(words::rule_color(present)));
-            let menu = MenuButton::new(area.as_str(), name.clone(), shown, entries);
+            let rule = words::rule(present, cx);
+            let told = named(&name, &rule);
+            let shown = chosen(rule, Some(words::rule_color(present)));
+            let menu = MenuButton::new(area.as_str(), told, shown, entries);
             div()
+                .id(area.as_str())
                 .flex()
                 .items_center()
                 .gap(px(16.))
@@ -176,12 +179,12 @@ impl Details {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_role(TextRole::BodyStrong).child(name))
+                        .child(div().text_role(TextRole::BodyStrong).child(spoken(name)))
                         .child(
                             div()
                                 .text_role(TextRole::Small)
                                 .text_color(t.text.tertiary)
-                                .child(about),
+                                .child(spoken(about)),
                         ),
                 )
                 .child(menu.size(px(190.), metrics::CONTROL))
@@ -198,7 +201,7 @@ impl Details {
                     div()
                         .text_role(TextRole::BodyStrong)
                         .text_color(t.text.secondary)
-                        .child(name),
+                        .child(spoken(name)),
                 )
                 .children(areas.iter().map(row))
                 .into_any_element()

@@ -31,6 +31,7 @@ use crate::ui::password_fields::{PasswordEvent, PasswordFields};
 use crate::ui::profiles::{chosen, engine_name, entries, undo};
 use crate::ui::proxies::pick::{Offer, ProxyList};
 use crate::ui::proxies::words;
+use crate::ui::section::{self, Section};
 use crate::ui::{Ui, card, files, i18n, window};
 
 enum State {
@@ -94,9 +95,14 @@ pub fn open(path: PathBuf, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let import = cx.new(|cx| Import::new(path, window, cx));
-    show(&import, window, cx);
-    import.update(cx, |import, cx| import.look(window, cx));
+    // There they will be.
+    section::open(Section::Profiles, cx);
+    // The keyboard comes back from a dialog to where it was, so the page has to have it by then.
+    window.defer(cx, move |window, cx| {
+        let import = cx.new(|cx| Import::new(path, window, cx));
+        show(&import, window, cx);
+        import.update(cx, |import, cx| import.look(window, cx));
+    });
 }
 
 fn show(import: &Entity<Import>, window: &mut Window, cx: &mut App) {
@@ -364,7 +370,6 @@ impl Import {
                 _ => i18n::text_counted("transfer.import.in_turn", ids.len(), cx),
             },
         };
-        let told = i18n::text_with("transfer.import.proxies_are", "name", &name, cx);
         let (this, current) = (cx.entity(), self.proxies.clone());
         let are_in_file = contents.parts.contains(&FilePart::Proxies);
         let entries = Rc::new(move |cx: &App| {
@@ -388,7 +393,7 @@ impl Import {
             entries.extend([entry("proxies.none", Proxies::Nowhere), choose]);
             entries
         });
-        MenuButton::new("import-proxies", told, chosen(name, None), entries)
+        MenuButton::new("import-proxies", name.clone(), chosen(name, None), entries)
     }
 
     /// What to take in besides the profiles, and how.

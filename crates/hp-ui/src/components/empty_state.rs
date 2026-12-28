@@ -9,9 +9,9 @@ use gpui_kit::{
     SharedString, Styled as _, Window, div, px,
 };
 
-use super::Callback;
 use super::action::{Action, ActionLook};
 use super::feedback::Hover;
+use super::{Callback, spoken};
 use crate::motion::arrive;
 use crate::{Icon, Picture, Portrait, TextRole, TextStyled as _, metrics, tokens};
 
@@ -102,7 +102,7 @@ impl RenderOnce for EmptyState {
                     .text_role(TextRole::Title)
                     .text_color(t.text.primary)
                     .text_center()
-                    .child(self.title),
+                    .child(spoken(self.title)),
             )
             .when(!self.hint.is_empty(), |this| {
                 this.child(
@@ -111,7 +111,7 @@ impl RenderOnce for EmptyState {
                         .text_role(TextRole::Body)
                         .text_color(t.text.tertiary)
                         .text_center()
-                        .child(self.hint),
+                        .child(spoken(self.hint)),
                 )
             })
             .children(self.action.map(|main| {

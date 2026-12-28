@@ -7,6 +7,7 @@
 
 pub mod action;
 pub mod banner;
+pub mod bare_button;
 pub mod check;
 pub mod choice;
 pub(crate) mod crowd;
@@ -36,7 +37,12 @@ pub mod window_bar;
 
 use std::rc::Rc;
 
-use gpui_kit::{App, Hsla, IntoElement, Pixels, Styled as _, Window, div, px};
+use gpui_kit::{
+    App, Div, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Text,
+    Window, div, px,
+};
+
+use crate::{TextRole, TextStyled as _, tokens};
 
 /// The layer of what belongs to the window itself: its buttons can always be pressed. The kit gives
 /// a dialog the number of all dialogs opened before it, so no layer it knows stays above them.
@@ -46,6 +52,30 @@ const MENU_LAYER: usize = usize::MAX;
 
 /// What a component calls when the person acts on it.
 pub type Callback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Words for a screen reader too: a plain string is only painted. The same words may not stand
+/// twice in one part of a window.
+pub fn spoken(words: impl Into<SharedString>) -> Text {
+    let words = words.into();
+    Text::new(words.clone().into(), words)
+}
+
+/// What a screen reader calls something that has a value: `Proxy: Tokyo`.
+pub fn named(name: &str, value: &str) -> SharedString {
+    if value.is_empty() {
+        name.to_owned().into()
+    } else {
+        format!("{name}: {value}").into()
+    }
+}
+
+/// A few sentences in a window or in a question.
+pub fn words(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_role(TextRole::Body)
+        .text_color(tokens(cx).text.secondary)
+        .child(spoken(text))
+}
 
 /// How wide the dot of a group or a stage is.
 pub const DOT: Pixels = px(10.);

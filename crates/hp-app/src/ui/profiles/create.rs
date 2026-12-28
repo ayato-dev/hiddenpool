@@ -42,6 +42,7 @@ use super::{
     ENGINES, device, engine_logo, engine_name, entries, explain_text, figure, label_color,
     password, picture, presets,
 };
+use crate::ui::card::Refused;
 use crate::ui::choose::Foot;
 use crate::ui::extensions;
 use crate::ui::proxies::{self, pick};
@@ -91,12 +92,12 @@ struct BuildPage {
     _done: Subscription,
 }
 
-/// What has come of a press on the button.
-pub enum Ended {
-    Created(Vec<ProfileCard>),
-    Refused(CommandError),
-}
+pub struct Created(pub Vec<ProfileCard>);
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent parts of one draft"
+)]
 pub struct Create {
     close: Callback,
     store: Entity<ProfilesStore>,
@@ -106,6 +107,8 @@ pub struct Create {
     count: Entity<InputState>,
     tags: Entity<InputState>,
     group: Option<GroupId>,
+    /// The person has chosen the group here. Otherwise it is that of the open tab.
+    is_own_group: bool,
     stage: Wanted,
     engine: EngineId,
     /// The browser the window has suggested; the person's own choice is never replaced.
@@ -113,7 +116,10 @@ pub struct Create {
     /// The kind of the `device`.
     kind_of_device: DeviceKind,
     device: Device,
+    /// What is being put together goes on from here until another device is chosen.
     build: Option<BuildPage>,
+    /// Its page is shown.
+    is_building: bool,
     /// The ready devices for each browser.
     models: HashMap<EngineId, Vec<ModelsOfDevice>>,
     /// Every start shows another device.
@@ -133,7 +139,8 @@ pub struct Create {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<Ended> for Create {}
+impl EventEmitter<Created> for Create {}
+impl EventEmitter<Refused> for Create {}
 
 impl Create {
     pub fn new(close: Callback, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -166,12 +173,14 @@ impl Create {
             count,
             tags,
             group: None,
+            is_own_group: false,
             stage: Wanted::First,
             engine: EngineId::ALIASMODE,
             suggested_engine: EngineId::ALIASMODE,
             kind_of_device: DeviceKind::This,
             device: Device::Listed(Pick::Any),
             build: None,
+            is_building: false,
             models: HashMap::new(),
             is_fresh: false,
             picture: None,
@@ -205,12 +214,12 @@ impl Create {
         .detach();
     }
 
-    /// Call when the window is shown. `group` is the open tab.
-    pub fn open(&mut self, group: Option<GroupId>, window: &mut Window, cx: &mut Context<Self>) {
-        if group.is_some() {
-            self.group = group;
+    /// Call when the window is shown. `tab` is the group of the open one.
+    pub fn open(&mut self, tab: Option<GroupId>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_own_group {
+            self.group = tab;
         }
-        self.build = None;
+        self.is_building = false;
         self.problem = None;
         self.scroll = ScrollHandle::new();
         self.suggest_engine(cx);
@@ -231,6 +240,7 @@ impl Create {
         if let (Some(only), None) = (here.next(), here.next())
             && self.engine == self.suggested_engine
             && self.engine != only
+            && self.build.is_none()
         {
             self.suggested_engine = only.clone();
             self.choose_engine(only, cx);
@@ -240,7 +250,13 @@ impl Create {
     fn choose_engine(&mut self, engine: EngineId, cx: &mut Context<Self>) {
         self.kind_of_device = self.kind_of_device.nearest(&engine);
         self.engine = engine;
-        self.device = Device::Listed(Pick::Any);
+        self.set_device(Device::Listed(Pick::Any), cx);
+    }
+
+    fn set_device(&mut self, device: Device, cx: &mut Context<Self>) {
+        self.device = device;
+        self.build = None;
+        self.is_building = false;
         cx.notify();
     }
 
@@ -357,9 +373,9 @@ impl Create {
                         store.keep_nothing();
                         store.learn(profiles.clone(), cx);
                     });
-                    cx.emit(Ended::Created(profiles));
+                    cx.emit(Created(profiles));
                 }
-                Err(error) => cx.emit(Ended::Refused(error)),
+                Err(error) => this.refuse(&error, cx),
             }
         });
     }
@@ -377,7 +393,7 @@ impl Create {
     }
 
     /// The same with what the core did not like.
-    pub fn refuse(&mut self, error: &CommandError, cx: &mut Context<Self>) {
+    fn refuse(&mut self, error: &CommandError, cx: &mut Context<Self>) {
         let reason = error.message.args.get("reason");
         let is_password = reason.is_some_and(|reason| reason.starts_with("password_"));
         let field = match error.code {
@@ -385,16 +401,20 @@ impl Create {
             ErrorCode::RouteNotFound => Field::Proxy,
             _ => Field::Name,
         };
-        self.blame((field, window::explain(error, cx)), cx);
+        let problem = window::explain(error, cx);
+        self.blame((field, problem.clone()), cx);
+        cx.emit(Refused(problem));
     }
 
-    /// Empties the draft. The browser and the device stay: the next profile is likely to want
-    /// the same.
+    /// Empties the draft. The browser and the device stay, though not one nobody has finished: the
+    /// next profile is likely to want the same.
     fn forget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.build = None;
         self.more = false;
         self.is_fresh = false;
         self.picture = None;
         self.group = None;
+        self.is_own_group = false;
         self.stage = Wanted::First;
         self.kind = ProfileKind::Persistent;
         self.proxies = Vec::new();
@@ -417,6 +437,7 @@ impl Create {
         entries::group_field("new-group", self.group, cx, move |id, _, cx| {
             this.update(cx, |this, cx| {
                 this.group = id;
+                this.is_own_group = true;
                 cx.notify();
             });
         })
@@ -498,8 +519,7 @@ impl Create {
         let choose = move |kind, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| {
                 this.kind_of_device = kind;
-                this.device = Device::Listed(Pick::Any);
-                cx.notify();
+                this.set_device(Device::Listed(Pick::Any), cx);
             });
         };
         let kind = self.kind_of_device;
@@ -572,10 +592,9 @@ impl Create {
     }
 
     fn pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
-        self.device = Device::Listed(pick);
+        self.set_device(Device::Listed(pick), cx);
         let of_preset = self.preset(cx).and_then(|preset| preset.parts.device);
         self.kind_of_device = of_preset.unwrap_or(self.kind_of_device);
-        cx.notify();
     }
 
     /// The chosen preset, if nobody has deleted it since.
@@ -602,20 +621,31 @@ impl Create {
         }
     }
 
-    /// Goes on from the device that is chosen now.
+    /// Goes on with what was put together so far, or begins with the device that is chosen now.
     pub fn open_build(&mut self, cx: &mut Context<Self>) {
+        if self.build.is_none() {
+            self.build = Some(self.begin_build(cx));
+        }
+        self.is_building = true;
+        cx.notify();
+    }
+
+    fn begin_build(&self, cx: &mut Context<Self>) -> BuildPage {
         let of_preset = self.preset(cx).map(|preset| preset.parts.clone());
         let so_far = of_preset.unwrap_or_else(|| self.parts());
         let engine = self.engine.clone();
         let build = cx.new(|cx| Build::new(engine, so_far, cx));
         let done = cx.subscribe(&build, |this, _, built: &Built, cx| {
             this.kind_of_device = built.0.device.unwrap_or_default();
-            this.device = Device::Own(Box::new(built.0.clone()));
-            this.build = None;
-            cx.notify();
+            this.set_device(Device::Own(Box::new(built.0.clone())), cx);
         });
-        self.build = Some(BuildPage { build, _done: done });
+        BuildPage { build, _done: done }
+    }
+
+    /// From the page where a device is put together to the usual one. Answers whether it was open.
+    pub fn leave_build(&mut self, cx: &mut Context<Self>) -> bool {
         cx.notify();
+        std::mem::take(&mut self.is_building)
     }
 
     /// The heading of the page where a device is put together, with the way back.
@@ -623,10 +653,7 @@ impl Create {
         let this = cx.entity();
         let back = i18n::text("card.back", cx);
         let back = IconButton::new("build-return", Icon::Back, back, move |_, cx| {
-            this.update(cx, |this, cx| {
-                this.build = None;
-                cx.notify();
-            });
+            this.update(cx, Self::leave_build);
         });
         let title = card::title(i18n::text(BUILD, cx));
         let title = div()
@@ -701,8 +728,8 @@ impl Create {
                 MenuEntry::item(take, drop).icon(Icon::LockOpen).danger(),
             ]
         });
-        let shown = chosen(i18n::text("password.has", cx), None);
-        let field = MenuButton::new("new-password", name.clone(), shown, entries);
+        let has = i18n::text("password.has", cx);
+        let field = MenuButton::new("new-password", has.clone(), chosen(has, None), entries);
         FormRow::new(name, field).problem(self.problem_of(Field::Password))
     }
 
@@ -806,7 +833,7 @@ impl Create {
 
 impl Render for Create {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(page) = &self.build {
+        if let Some(page) = self.build.as_ref().filter(|_| self.is_building) {
             let build = page.build.clone();
             return div()
                 .flex()
@@ -1111,7 +1138,7 @@ mod tests {
         page.press("home");
         page.press("enter");
         page.window
-            .update(|_, cx| create.update(cx, |_, cx| cx.emit(Ended::Created(vec![card]))));
+            .update(|_, cx| create.update(cx, |_, cx| cx.emit(Created(vec![card]))));
         page.settle();
         assert!(page.window.debug_bounds("profile-press").is_some());
     }

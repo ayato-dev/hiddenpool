@@ -159,7 +159,15 @@ impl ProfilesScreen {
         // A flag in the list means a proxy.
         let proxy_flag = Some(card.route_id).filter(|route| *route != RouteId::DIRECT);
         let proxy_flag = proxy_flag.filter(|_| !tells_proxy);
-        let proxy_flag = proxy_flag.and_then(|route| proxies::flag(route, cx));
+        let proxy_flag = proxy_flag.and_then(|route| {
+            let flag = proxies::flag(route, cx)?;
+            Some((flag, proxies::words::name(route, cx)))
+        });
+        let small = |icon| {
+            let color = t.text.tertiary;
+            let glyph = Glyph::new(icon, metrics::ICON_SMALL);
+            div().text_color(color).child(glyph)
+        };
         let detail = opening::waits_for(card, session, cx)
             .or_else(|| opening::held_by(lists.holds.get(&id), cx))
             .unwrap_or_else(|| {
@@ -199,25 +207,20 @@ impl ProfilesScreen {
             None => opening::trouble(session, lists.network(card.id), None, cx)
                 .or_else(|| broken::restart_line(id, cx)),
         })
-        .when_some(proxy_flag, ListRow::mark)
+        .when_some(opening::doing(session), |row, key| {
+            row.doing(i18n::text(key, cx))
+        })
+        .when_some(proxy_flag, |row, (flag, name)| row.mark(flag, name))
         .when_some(card.seal, |row, seal| {
-            let icon = if seal.is_locked {
-                Icon::Lock
+            let (icon, key) = if seal.is_locked {
+                (Icon::Lock, "password.locked")
             } else {
-                Icon::LockOpen
+                (Icon::LockOpen, "password.is_given")
             };
-            row.mark(
-                div()
-                    .text_color(t.text.tertiary)
-                    .child(Glyph::new(icon, metrics::ICON_SMALL)),
-            )
+            row.mark(small(icon), i18n::text(key, cx))
         })
         .when(card.pinned, |row| {
-            row.mark(
-                div()
-                    .text_color(t.text.tertiary)
-                    .child(Glyph::new(Icon::Pin, metrics::ICON_SMALL)),
-            )
+            row.mark(small(Icon::Pin), i18n::text("profiles.is_pinned", cx))
         });
         let screen = (self.tab != Tab::Bin).then_some(&this);
         let row = columns.fill(row, card, lists, screen, cx);

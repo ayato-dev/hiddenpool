@@ -51,6 +51,11 @@ impl Locale {
         rust_i18n::t!(key, locale = self.code())
     }
 
+    /// Whether there is a text under `key`.
+    pub fn has(self, key: &str) -> bool {
+        crate::_rust_i18n_try_translate(self.code(), key).is_some()
+    }
+
     /// What is said about the computer of the person has other words for a Mac. They lie under
     /// `on_mac`, with the same names.
     #[cfg(target_os = "macos")]

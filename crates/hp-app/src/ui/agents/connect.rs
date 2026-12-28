@@ -17,6 +17,7 @@ use hp_domain::command::{Command, Request};
 use hp_domain::profile::AgentName;
 use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::dialog::{self, Contents};
+use hp_ui::components::spoken;
 use hp_ui::components::toast::{self, ToastKind};
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
@@ -241,7 +242,7 @@ fn blocks(recipes: &[Recipe], cx: &App) -> Vec<AnyElement> {
                 if told.replace(&recipe.spot) != Some(&recipe.spot) {
                     blocks.push(place.into_any_element());
                 }
-                div().text_role(TextRole::BodyStrong).child(version)
+                div().text_role(TextRole::BodyStrong).child(spoken(version))
             }
             None => place,
         };

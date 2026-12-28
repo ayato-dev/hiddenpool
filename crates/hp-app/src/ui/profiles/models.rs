@@ -54,6 +54,7 @@ pub fn presets_section<'a>(presets: impl Iterator<Item = &'a Preset>, cx: &App) 
     let offer = |preset: &Preset| Offer {
         value: Pick::Preset(preset.id).value(),
         label: preset.name.to_string().into(),
+        found_by: None,
         sign: None,
         note: Some(device::name(preset.parts.device.unwrap_or_default(), cx)),
     };
@@ -84,6 +85,7 @@ pub fn open(
         offers: vec![Offer {
             value: Pick::Any.value(),
             label: i18n::text("profiles.any_model", cx),
+            found_by: None,
             sign: None,
             note: None,
         }],
@@ -114,6 +116,7 @@ fn offer(model: &Model) -> Offer {
     Offer {
         value: model.code.clone(),
         label: model.name.clone().into(),
+        found_by: Some(model.code.clone().into()),
         sign: None,
         note: None,
     }

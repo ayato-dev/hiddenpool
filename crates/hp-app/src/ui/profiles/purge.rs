@@ -12,7 +12,7 @@ use hp_ui::components::dialog::Contents;
 
 use super::undo;
 use crate::ui::awaited::{self, Awaited, Awaits};
-use crate::ui::card::{trouble, words};
+use crate::ui::card::trouble;
 use crate::ui::{Ui, i18n, window};
 
 struct Purge {
@@ -104,7 +104,7 @@ impl Render for Purge {
             move |window, cx| this.update(cx, |this, cx| this.purge(window, cx)),
         );
         Contents::new()
-            .child(words(text, cx))
+            .about(text)
             .children(self.awaited.problem().map(|text| trouble(text, cx)))
             .buttons([no, yes.busy(self.awaited.is_busy())])
     }

@@ -33,6 +33,11 @@ fn on_the_wall(unix_ms: i64) -> i64 {
     unix_ms + hp_platform::os::utc_offset_ms(unix_ms)
 }
 
+/// The number of the day on the clock on the wall.
+pub fn today() -> i64 {
+    on_the_wall(SystemClock.now_ms()).div_euclid(DAY)
+}
+
 /// `сегодня, 14:05`, `12 дек, 14:05` or `12 дек 2025`.
 pub fn moment(unix_ms: i64, cx: &App) -> SharedString {
     let local = on_the_wall(unix_ms);

@@ -2,11 +2,12 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled as _, Window,
-    div, px,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement, RenderOnce, SharedString,
+    Styled as _, Window, div, px,
 };
 
 use super::progress::Progress;
+use super::spoken;
 use super::tile::Tile;
 use crate::{Icon, TextRole, TextStyled as _, Tone, metrics, tokens};
 
@@ -76,6 +77,8 @@ impl RenderOnce for SettingRow {
             Note::Problem(text) => (text, t.signal.fg, TextRole::Small),
         });
         div()
+            // Two settings may tell the same, each of its own.
+            .id(self.title.clone())
             .flex()
             .flex_none()
             .min_h(metrics::ROW)
@@ -89,14 +92,18 @@ impl RenderOnce for SettingRow {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_role(TextRole::Name).child(self.title))
+                    .child(
+                        div()
+                            .text_role(TextRole::Name)
+                            .child(spoken(self.title.clone())),
+                    )
                     .when_some(note, |this, (text, color, role)| {
                         this.child(
                             div()
                                 .mt(px(2.))
                                 .text_role(role)
                                 .text_color(color)
-                                .child(text),
+                                .child(spoken(text)),
                         )
                     })
                     .children(

@@ -6,10 +6,9 @@ use std::rc::Rc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
-    uniform_list,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, uniform_list,
 };
 use hp_domain::ExtensionId;
 use hp_domain::command::extensions::{ExtensionCheckUpdates, ExtensionUpdates};
@@ -32,7 +31,7 @@ use super::words;
 use crate::ui::actions::{EXTENSIONS, NewExtension, is_delete};
 use crate::ui::card::{OpensCards, card};
 use crate::ui::core_link::send;
-use crate::ui::list_page::{Cursor, has_keyboard, island, nothing_found, widest};
+use crate::ui::list_page::{Cursor, Widths, has_keyboard, island, nothing_found, widest};
 use crate::ui::page_head::page_head;
 use crate::ui::section::Section;
 use crate::ui::{Ui, i18n, profiles};
@@ -50,6 +49,8 @@ pub struct ExtensionsScreen {
     rows: Vec<ExtensionId>,
     /// How many profiles have each extension.
     uses: HashMap<ExtensionId, usize>,
+    /// How wide it is to tell that.
+    width: Widths<Pixels>,
     cursor: Cursor,
     list: FocusHandle,
     opened: Option<Opened>,
@@ -78,13 +79,12 @@ impl ExtensionsScreen {
         let ready = cx.new(|cx| Ready::new(close, cx));
         let subscriptions = vec![
             cx.subscribe(&store, |this, _, _: &Changed, cx| {
-                this.uses = uses(cx);
+                this.count_uses(cx);
                 this.close_after_one_that_is_gone(cx);
                 this.choose_rows(cx);
             }),
             cx.subscribe(&of_profiles, |this, _, _: &profiles::Changed, cx| {
-                this.uses = uses(cx);
-                cx.notify();
+                this.count_uses(cx);
             }),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -102,6 +102,8 @@ impl ExtensionsScreen {
                     _ => this.close_card(window, cx),
                 }
             }),
+            Self::hears_refusals(&add, |open| matches!(open, Opened::Add), cx),
+            Self::hears_refusals(&ready, |open| matches!(open, Opened::Ready), cx),
             cx.observe_in(&settings, window, |this, _, window, cx| {
                 // The language may have changed, and the field keeps its own copy of the text.
                 let placeholder = i18n::text("proxies.search", cx);
@@ -116,6 +118,7 @@ impl ExtensionsScreen {
             search,
             rows: Vec::new(),
             uses: uses(cx),
+            width: Widths::default(),
             cursor: Cursor::default(),
             list: cx.focus_handle().tab_stop(true),
             opened: None,
@@ -142,6 +145,12 @@ impl ExtensionsScreen {
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.choose_rows(cx);
         window.focus(&self.list, cx);
+    }
+
+    fn count_uses(&mut self, cx: &mut Context<Self>) {
+        self.uses = uses(cx);
+        self.width.forget();
+        cx.notify();
     }
 
     fn choose_rows(&mut self, cx: &mut Context<Self>) {
@@ -335,9 +344,12 @@ impl ExtensionsScreen {
         .detail(detail)
         .trouble(words::trouble(card, cx))
         .when_some(logo, |row, logo| {
-            row.mark(LogoPicture::new(logo, metrics::ICON_SMALL))
+            let browser = words::browser(card.description.family);
+            row.mark(LogoPicture::new(logo, metrics::ICON_SMALL), browser)
         })
-        .when_some(used, |row, width| row.told(width, self.used(id, cx)))
+        .when_some(used, |row, width| {
+            row.told(width, used_by(&self.uses, id, cx))
+        })
         .end(
             Icon::Plus,
             i18n::text("extensions.give_short", cx),
@@ -382,19 +394,16 @@ impl ExtensionsScreen {
         .into_any_element()
     }
 
-    fn used(&self, id: ExtensionId, cx: &App) -> SharedString {
-        words::used(self.uses.get(&id).copied().unwrap_or(0), cx)
+    fn width_of_uses(&mut self, window: &Window, cx: &App) -> Pixels {
+        let (cards, uses) = (self.store.read(cx).cards().iter(), &self.uses);
+        self.width.get(cx, || {
+            let told = cards.map(|card| used_by(uses, card.id, cx));
+            widest(TextRole::Body, told, window)
+        })
     }
 
-    /// `room`: there is room to tell how many profiles have an extension.
-    fn rows(
-        &self,
-        room: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let used = self.rows.iter().map(|id| self.used(*id, cx));
-        let used = room.then(|| widest(TextRole::Body, used, window));
+    /// `used`: how wide it is to tell in how many profiles an extension is, if there is room.
+    fn rows(&self, used: Option<Pixels>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         uniform_list(
             "extensions",
             self.rows.len(),
@@ -422,11 +431,11 @@ impl ExtensionsScreen {
         .size_full()
     }
 
-    fn list(&self, room: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn list(&self, used: Option<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
         let content = if self.rows.is_empty() {
             self.nothing(cx)
         } else {
-            let rows = self.rows(room, window, cx);
+            let rows = self.rows(used, cx);
             island(cx).child(rows).into_any_element()
         };
         div()
@@ -441,6 +450,11 @@ impl ExtensionsScreen {
             .flex_col()
             .child(content)
     }
+}
+
+/// In how many profiles the extension is.
+fn used_by(uses: &HashMap<ExtensionId, usize>, id: ExtensionId, cx: &App) -> SharedString {
+    words::used(uses.get(&id).copied().unwrap_or(0), cx)
 }
 
 /// Looks for newer versions of everything and says what has come of it.
@@ -464,6 +478,7 @@ fn check_all(_: &mut Window, cx: &mut App) {
 impl Render for ExtensionsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let room = window.viewport_size().width >= px(1080.);
+        let used = room.then(|| self.width_of_uses(window, cx));
         let opened = self.opened.as_ref().map(|opened| {
             let (id, name, content) = match opened {
                 Opened::Details(details) => {
@@ -494,12 +509,6 @@ impl Render for ExtensionsScreen {
         div()
             .key_context(EXTENSIONS)
             .on_action(cx.listener(|this, _: &NewExtension, window, cx| this.show_add(window, cx)))
-            // A package or a folder may be thrown anywhere on the page.
-            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                let paths = files.paths().iter();
-                let sources = paths.map(|path| path.display().to_string()).collect();
-                this.take(sources, window, cx);
-            }))
             .flex()
             .flex_col()
             .flex_1()
@@ -507,7 +516,7 @@ impl Render for ExtensionsScreen {
             .gap(metrics::GAP)
             .child(self.head(cx))
             .children(has_extensions.then(|| self.finder(cx)))
-            .child(self.list(room, window, cx))
+            .child(self.list(used, cx))
             .children(opened)
     }
 }

@@ -194,6 +194,8 @@ pub struct ProfileBulkUpdate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub set_pinned: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub set_skip_direct_prompt: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub set_ignores_new_address: Option<bool>,
     pub add_tags: Vec<Tag>,
     pub remove_tags: Vec<Tag>,

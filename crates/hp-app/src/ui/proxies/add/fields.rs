@@ -19,10 +19,12 @@ use hp_ui::components::action::{Action, ActionLook};
 use hp_ui::components::choice::{Choice, Choices};
 use hp_ui::components::form::{FormGroup, FormRow, TextArea, TextField};
 use hp_ui::components::menu::{Entries, MenuButton, MenuEntry};
+use hp_ui::components::spoken;
 use hp_ui::{Icon, TextRole, TextStyled as _, metrics, tokens};
 
 use super::draft::{Draft, Group, Kind, Reason, Shield, Slot, Transport};
 use super::read_text;
+use crate::ui::card::Refused;
 use crate::ui::files::{self, Wanted};
 use crate::ui::profiles::{chosen, explain_text};
 use crate::ui::proxies::{entries, words};
@@ -48,6 +50,7 @@ pub struct Fields {
 }
 
 impl EventEmitter<Filled> for Fields {}
+impl EventEmitter<Refused> for Fields {}
 
 impl Fields {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -388,7 +391,9 @@ impl Fields {
                 }
                 // Nothing but the name may be refused after all that was looked at here.
                 Err(error) => {
-                    this.problem = Some((Slot::Name, window::explain(&error, cx)));
+                    let problem = window::explain(&error, cx);
+                    this.problem = Some((Slot::Name, problem.clone()));
+                    cx.emit(Refused(problem));
                 }
             }
         });
@@ -468,7 +473,7 @@ impl Fields {
                     .min_w_0()
                     .text_role(TextRole::Small)
                     .text_color(tokens(cx).text.secondary)
-                    .child(text),
+                    .child(spoken(text)),
             )
             .child(button.small())
             .into_any_element()
@@ -514,9 +519,8 @@ impl Fields {
         entries: Entries,
         cx: &App,
     ) -> FormRow {
-        let name = i18n::text(name, cx);
-        let button = MenuButton::new(id, name.clone(), chosen(value, None), entries);
-        FormRow::new(name, button)
+        let button = MenuButton::new(id, value.clone(), chosen(value, None), entries);
+        FormRow::new(i18n::text(name, cx), button)
     }
 
     fn cipher(&self, cx: &mut Context<Self>) -> FormRow {

@@ -4,13 +4,13 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Subscription, Window, div, px,
 };
 use hp_domain::command::subscriptions::{SubscriptionDelete, SubscriptionRefresh};
 use hp_domain::subscription::{FetchProblem, SubscriptionCard};
-use hp_ui::components::Callback;
 use hp_ui::components::action::{Action, ActionLook};
+use hp_ui::components::{Callback, spoken};
 use hp_ui::{TextRole, TextStyled as _, metrics, tokens};
 
 use super::store::ProxiesStore;
@@ -42,7 +42,7 @@ impl Subscriptions {
             div()
                 .text_role(TextRole::Body)
                 .text_color(if wrong { t.signal.fg } else { t.text.secondary })
-                .child(text)
+                .child(spoken(text))
         };
         let delete = {
             let name = card.name.to_string();
@@ -72,6 +72,7 @@ impl Subscriptions {
             Action::new(id, i18n::text(label, cx), ActionLook::Nested, press).small()
         };
         div()
+            .id(SharedString::from(id.to_string()))
             .flex()
             .flex_col()
             .flex_none()
@@ -83,7 +84,7 @@ impl Subscriptions {
                 div()
                     .truncate()
                     .text_role(TextRole::Heading)
-                    .child(card.name.to_string()),
+                    .child(spoken(card.name.to_string())),
             )
             .children(lines(card, cx).into_iter().map(|text| line(text, false)))
             .children(card.problem.map(|found| line(problem(found, cx), true)))

@@ -21,9 +21,11 @@ use super::i18n;
 /// Something to choose.
 #[derive(Debug, Clone)]
 pub struct Offer {
-    /// What the core calls it. It is found by this as well.
+    /// What the core calls it.
     pub value: String,
     pub label: SharedString,
+    /// What people may type to find it besides its label.
+    pub found_by: Option<SharedString>,
     pub sign: Option<Sign>,
     /// A word at the end of the row that tells offers of several kinds apart.
     pub note: Option<SharedString>,
@@ -250,13 +252,14 @@ pub fn open_sections(
 
 fn item(offer: &Offer, is_current: bool) -> CommandItem {
     let Offer {
-        value,
+        value: _,
         label,
+        found_by,
         sign,
         note,
     } = offer.clone();
     CommandItem::new()
-        .keywords([value])
+        .keywords(found_by)
         .label(label.clone())
         .child(move |_, cx| {
             let sign = sign.map(|sign| sign.show(cx));

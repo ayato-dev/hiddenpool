@@ -5,10 +5,11 @@ use gpui_kit::component::dialog::{Dialog, DialogEntrance};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use super::action::Action;
+use super::{spoken, words};
 use crate::{TextRole, TextStyled as _, metrics, tokens};
 
 /// What gpui-kit leaves below a heading by itself.
@@ -36,15 +37,31 @@ pub fn framed(dialog: Dialog, width: Pixels, cx: &App) -> Dialog {
 }
 
 /// [`framed`] with a heading.
+pub fn titled(dialog: Dialog, title: impl Into<SharedString>, width: Pixels, cx: &App) -> Titled {
+    let title = title.into();
+    let heading = div()
+        .pb(metrics::TITLE_SPACE - KIT_SPACE)
+        .text_role(TextRole::Panel)
+        .text_color(tokens(cx).text.primary)
+        .child(spoken(title.clone()));
+    let dialog = framed(dialog, width, cx).centered().title(heading);
+    Titled { dialog, title }
+}
+
+/// A dialog with a heading that waits for what stands below it.
 #[must_use]
-pub fn titled(dialog: Dialog, title: impl Into<SharedString>, width: Pixels, cx: &App) -> Dialog {
-    framed(dialog, width, cx).centered().title(
-        div()
-            .pb(metrics::TITLE_SPACE - KIT_SPACE)
-            .text_role(TextRole::Panel)
-            .text_color(tokens(cx).text.primary)
-            .child(title.into()),
-    )
+pub struct Titled {
+    dialog: Dialog,
+    title: SharedString,
+}
+
+impl Titled {
+    /// The kit names a dialog only by a heading that looks as its own do. So what stands below
+    /// ours has the name, and a screen reader says it as soon as the keyboard comes in.
+    pub fn child(self, contents: impl IntoElement) -> Dialog {
+        let named = div().id("titled").role(Role::Group).aria_label(self.title);
+        self.dialog.child(named.child(contents))
+    }
 }
 
 /// What stands in a dialog below its heading: the parts, which are its children, and the
@@ -52,6 +69,7 @@ pub fn titled(dialog: Dialog, title: impl Into<SharedString>, width: Pixels, cx:
 /// whatever can be pressed.
 #[derive(Default, IntoElement)]
 pub struct Contents {
+    about: Option<SharedString>,
     parts: Vec<AnyElement>,
     buttons: Vec<AnyElement>,
 }
@@ -60,6 +78,14 @@ impl Contents {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The first of the parts: what there is to know before one of the buttons is pressed. A
+    /// screen reader says it after the heading.
+    #[must_use]
+    pub fn about(mut self, text: impl Into<SharedString>) -> Self {
+        self.about = Some(text.into());
+        self
     }
 
     /// They share the width equally. The main one is the last.
@@ -83,8 +109,9 @@ impl ParentElement for Contents {
 const BEYOND: Pixels = px(4.);
 
 impl RenderOnce for Contents {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let column = || div().flex().flex_col();
+        let about = self.about.clone().map(|text| words(text, cx));
         // The buttons stay in sight however many parts there are.
         let parts = column()
             .id("parts")
@@ -93,8 +120,13 @@ impl RenderOnce for Contents {
             .m(-BEYOND)
             .overflow_y_scroll()
             .gap(metrics::PART_SPACE)
+            .children(about)
             .children(self.parts);
         column()
+            .id("contents")
+            .when_some(self.about, |this, text| {
+                this.role(Role::Group).aria_description(text)
+            })
             .gap(metrics::FOOT_SPACE)
             .child(parts)
             .when(!self.buttons.is_empty(), |this| {

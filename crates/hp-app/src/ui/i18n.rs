@@ -28,11 +28,17 @@ pub fn text_with(key: &str, name: &str, value: &str, cx: &App) -> SharedString {
 }
 
 /// The text for `count` things: `key` has a form for each kind of number the language tells
-/// apart, such as `key_one` and `key_many`.
+/// apart, such as `key_one` and `key_many`. A text that does without the number of one thing has
+/// `key_single` for that: `key_one` is for 21 of them as well.
 pub fn text_counted(key: &str, count: usize, cx: &App) -> SharedString {
-    let form = plural_form(count, locale(cx));
-    let number = number(count, cx);
-    text_with(&format!("{key}_{form}"), "count", &number, cx)
+    counted(key, count, locale(cx)).into()
+}
+
+fn counted(key: &str, count: usize, locale: Locale) -> String {
+    let single = (count == 1).then(|| format!("{key}_single"));
+    let single = single.filter(|key| locale.has(key));
+    let key = single.unwrap_or_else(|| format!("{key}_{}", plural_form(count, locale)));
+    locale.fill(&key, &[("count", &grouped(count, locale))])
 }
 
 /// The rules of CLDR for whole numbers.
@@ -115,6 +121,16 @@ mod tests {
             ]
         );
         assert_eq!(forms(Locale::En)[..3], ["many", "one", "many"]);
+    }
+
+    #[test]
+    fn one_thing_is_told_of_in_words_of_its_own() {
+        let title = |count| counted("gate.direct.title", count, Locale::Ru);
+        assert_eq!(title(1), "Открыть без прокси?");
+        assert_eq!(title(21), "Открыть 21\u{a0}профиль без прокси?");
+        // Not every text has such words.
+        let made = |count| counted("profiles.made", count, Locale::En);
+        assert!(made(1).contains('1'), "{}", made(1));
     }
 
     #[test]

@@ -618,7 +618,8 @@ pub struct MenuButton {
 }
 
 impl MenuButton {
-    /// `name` is what a screen reader says; `content` is what the button shows.
+    /// `content` is what the button shows, and `name` how a screen reader says it. In a form the
+    /// name of the line comes before it.
     pub fn new(
         id: impl Into<ElementId>,
         name: impl Into<SharedString>,
@@ -680,8 +681,15 @@ impl RenderOnce for MenuButton {
         let t = tokens(cx);
         let mut in_line = self.place;
         let menu = Menu::of(&self.id, window, cx);
-        let name = self.name.clone();
-        let shown = opened(&self.id, Some(name), &menu, &self.entries, window, cx);
+        let name = in_line.called_with(&self.name);
+        let shown = opened(
+            &self.id,
+            Some(name.clone()),
+            &menu,
+            &self.entries,
+            window,
+            cx,
+        );
         let hover = Hover::of(&self.id, window, cx);
         let focus = focus_of(&self.id, window, cx);
         let ring = focus_ring(&focus, metrics::RADIUS, window, cx);
@@ -704,7 +712,7 @@ impl RenderOnce for MenuButton {
         let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::clone(bounds.read(cx));
         let place = place(&bounds);
         let selector = self.id.to_string();
-        let (hint, has_words) = (self.name.clone(), self.arrow);
+        let (hint, has_words) = (self.name, self.arrow);
         let entries = self.entries;
         // The words of the menu stand below the words of the value.
         let words = in_line.indent() - metrics::ISLAND_SPACE - LINE_SIDE;
@@ -713,7 +721,7 @@ impl RenderOnce for MenuButton {
         let button = in_line
             .edge
             .round(Button::new(self.id))
-            .accessibility_label(self.name)
+            .accessibility_label(name)
             .track_focus(&focus)
             .on_click(move |_, window, cx| {
                 let mut beside = bounds.get().extend(Edges {

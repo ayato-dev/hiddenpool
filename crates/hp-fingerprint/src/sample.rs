@@ -62,8 +62,10 @@ fn base(kind: &str, records: Vec<(Ipv4Addr, Vec<u8>)>) -> Vec<u8> {
     let mut nodes = vec![[Branch::Nothing; 2]];
     let mut data = Vec::new();
     for (ip, record) in records {
+        // Addresses of IPv4 lie among those of IPv6 that begin with zeros.
+        let ip = ip.to_ipv6_compatible();
         let mut node = 0;
-        for bit in (0..32).rev() {
+        for bit in (0..128).rev() {
             let side = usize::from(ip.to_bits() >> bit & 1 == 1);
             if bit == 0 {
                 nodes[node][side] = Branch::Data(data.len());
@@ -97,7 +99,7 @@ fn base(kind: &str, records: Vec<(Ipv4Addr, Vec<u8>)>) -> Vec<u8> {
         map(9),
         [text("node_count"), number(UINT32, count)].concat(),
         [text("record_size"), number(UINT16, 24)].concat(),
-        [text("ip_version"), number(UINT16, 4)].concat(),
+        [text("ip_version"), number(UINT16, 6)].concat(),
         [text("database_type"), text(kind)].concat(),
         // An empty array and an empty map.
         [text("languages"), vec![0, 4]].concat(),

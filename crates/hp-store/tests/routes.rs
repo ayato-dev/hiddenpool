@@ -666,6 +666,7 @@ async fn a_check_nobody_can_read_is_no_check() {
             ip: [198, 51, 100, 20].into(),
         },
         ipv6: None,
+        ipv6_country: None,
         latency_ms: None,
         datagrams: DatagramCheck::OtherAddress {
             ip: [198, 51, 100, 21].into(),

@@ -92,6 +92,17 @@ pub(crate) struct Entrance {
     way: mpsc::UnboundedSender<Ask>,
 }
 
+/// What may go through an entrance.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Passage {
+    /// Whether datagrams come back this way.
+    pub datagrams: bool,
+    /// Whether pages may go to sites by IPv6, where that is for us to say.
+    pub ipv6: bool,
+    /// Where the way is known to come out.
+    pub approved: Option<IpAddr>,
+}
+
 /// What a profile sees of its entrance.
 #[derive(Debug, Clone, Default)]
 struct Door {
@@ -165,19 +176,17 @@ impl NetworkService {
         }
     }
 
-    /// A port that leads to the route, which is known to come out at `approved`.
+    /// A port that leads to the route.
     pub async fn open(
         &self,
         route_id: RouteId,
         listener_id: Uuid,
-        datagrams: bool,
-        approved: Option<IpAddr>,
+        passage: Passage,
     ) -> Result<Entrance, LaunchProblem> {
         let (reply, answer) = oneshot::channel();
         let open = Ask::Open {
             listener_id,
-            datagrams,
-            approved,
+            passage,
             reply,
         };
         self.ask(route_id, open);

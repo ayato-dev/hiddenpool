@@ -20,7 +20,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 use uuid::Uuid;
 
 use super::link::{Link, NotBegun, Told};
-use super::{Door, Entrance, Shared};
+use super::{Door, Entrance, Passage, Shared};
 use crate::run_state::{EntranceRecord, WorkerRecord};
 
 const BEAT: Duration = Duration::from_secs(5);
@@ -43,10 +43,7 @@ pub(super) type Answer = oneshot::Sender<Result<Entrance, LaunchProblem>>;
 pub(super) enum Ask {
     Open {
         listener_id: Uuid,
-        /// Whether datagrams come back this way.
-        datagrams: bool,
-        /// Where it is known to come out.
-        approved: Option<IpAddr>,
+        passage: Passage,
         reply: Answer,
     },
     FindAgain {
@@ -236,11 +233,10 @@ impl Way {
         match ask {
             Ask::Open {
                 listener_id,
-                datagrams,
-                approved,
+                passage,
                 reply,
             } => {
-                let opened = self.open(listener_id, datagrams, approved).await;
+                let opened = self.open(listener_id, passage).await;
                 let _ = reply.send(opened);
             }
             Ask::FindAgain {
@@ -385,14 +381,19 @@ impl Way {
     async fn open(
         &mut self,
         listener_id: Uuid,
-        datagrams: bool,
-        approved: Option<IpAddr>,
+        passage: Passage,
     ) -> Result<Entrance, LaunchProblem> {
+        let Passage {
+            datagrams,
+            ipv6,
+            approved,
+        } = passage;
         let wanted = ListenerOpen {
             listener_id,
             port: 0,
             avoid_ports: self.promised_ports(),
             datagrams,
+            ipv6,
             is_shut: false,
             approved,
         };
@@ -405,8 +406,9 @@ impl Way {
             listener_id: wanted.listener_id,
             way_id: self.id,
             port,
-            datagrams: wanted.datagrams,
-            approved: wanted.approved,
+            datagrams,
+            ipv6,
+            approved,
         };
         self.promise(record, None, false)
     }
@@ -707,6 +709,7 @@ async fn reopen(
         port: record.port,
         avoid_ports: Vec::new(),
         datagrams: record.datagrams,
+        ipv6: record.ipv6,
         is_shut,
         approved: record.approved,
     };
@@ -766,6 +769,7 @@ mod tests {
             way_id: way.id,
             port: 4711,
             datagrams: false,
+            ipv6: true,
             approved: None,
         };
         let entrance = way.promise(record, None, false).unwrap();

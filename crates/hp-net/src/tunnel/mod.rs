@@ -75,8 +75,8 @@ impl Tunnel {
         self.engine.is_finished()
     }
 
-    /// The addresses of `host` the tunnel leads to.
-    async fn find(&self, host: &Host) -> Result<Vec<IpAddr>, NetProblem> {
+    /// The addresses of `host` the tunnel leads to, with those of IPv6 or without them.
+    async fn find(&self, host: &Host, has_six: bool) -> Result<Vec<IpAddr>, NetProblem> {
         let found = match host {
             Host::Ip(ip) => vec![*ip],
             Host::Name(name) => {
@@ -88,15 +88,15 @@ impl Tunnel {
             return Err(self.blame(NetProblem::SiteNotFound));
         }
         let mut found = policy::sift(found)?;
-        found.retain(|ip| self.written.leads_to(*ip));
+        found.retain(|ip| self.written.leads_to(*ip) && (has_six || ip.is_ipv4()));
         if found.is_empty() {
             return Err(NetProblem::NoNetwork);
         }
         Ok(found)
     }
 
-    pub async fn connect(&self, target: &Target) -> Result<Stream, NetProblem> {
-        let found = self.find(&target.host).await?;
+    pub async fn connect(&self, target: &Target, has_six: bool) -> Result<Stream, NetProblem> {
+        let found = self.find(&target.host, has_six).await?;
         let connect = |ip| self.stack.connect(SocketAddr::new(ip, target.port));
         match dial::race(found, connect).await {
             Ok(connection) => Ok(Box::new(connection)),
@@ -117,11 +117,12 @@ impl Tunnel {
         }
     }
 
-    pub fn datagrams(self: &Arc<Self>) -> Result<Datagrams, NetProblem> {
+    pub fn datagrams(self: &Arc<Self>, has_six: bool) -> Result<Datagrams, NetProblem> {
         let letters = self.stack.datagrams().map_err(|_| NetProblem::NoNetwork)?;
         Ok(Datagrams {
             tunnel: Arc::clone(self),
             letters,
+            has_six,
         })
     }
 }
@@ -130,13 +131,14 @@ impl Tunnel {
 pub struct Datagrams {
     tunnel: Arc<Tunnel>,
     letters: Letters,
+    has_six: bool,
 }
 
 impl Datagrams {
     /// The address of `host`, if the tunnel leads there.
     pub fn find(&self, host: Host) -> impl Future<Output = Option<IpAddr>> + use<> {
-        let tunnel = Arc::clone(&self.tunnel);
-        async move { tunnel.find(&host).await.ok()?.first().copied() }
+        let (tunnel, has_six) = (Arc::clone(&self.tunnel), self.has_six);
+        async move { tunnel.find(&host, has_six).await.ok()?.first().copied() }
     }
 
     pub fn send(&self, to: SocketAddr, data: &[u8]) {

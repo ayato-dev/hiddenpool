@@ -412,6 +412,22 @@ async fn a_browser_does_not_start_without_a_way_it_knows() {
     assert_eq!(shop.args(), None, "the browser has started");
 }
 
+/// A site that has both sees the profile in two countries.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_of_ipv6_in_another_country_is_told_of() {
+    let shop = shop().await;
+    shop.outside.exits_at(CHICAGO.ip).await;
+    for (entry, country) in [(CHICAGO, Value::Null), (TOKYO, json!("JP"))] {
+        let six = entry.ip.to_ipv6_compatible().to_string();
+        shop.outside.says("six.test", page_with(&six)).await;
+        let check = shop.check().await;
+        assert_eq!(
+            (&check["ipv6"], &check["ipv6_country"]),
+            (&json!(six), &country)
+        );
+    }
+}
+
 /// Sites ask other bases than ours. An address does not move when nobody answers.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_place_is_where_most_services_believe_it() {

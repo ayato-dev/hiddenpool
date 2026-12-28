@@ -211,6 +211,8 @@ pub struct ListenerOpen {
     pub avoid_ports: Vec<u16>,
     /// Whether datagrams come back through this way.
     pub datagrams: bool,
+    /// Whether pages may go to sites by IPv6, where it is this process that looks their names up.
+    pub ipv6: bool,
     /// Nothing goes through until `listener.shut` says otherwise.
     pub is_shut: bool,
     /// Where the way is known to come out. One that may come out elsewhere by now lets nothing

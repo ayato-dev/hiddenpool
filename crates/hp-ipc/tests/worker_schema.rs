@@ -39,10 +39,11 @@ fn messages_keep_their_form() {
             port: 0,
             avoid_ports: vec![5],
             datagrams: true,
+            ipv6: true,
             is_shut: false,
             approved: Some([198, 51, 100, 1].into()),
         },
-        &json!({ "listener_id": id, "port": 0, "avoid_ports": [5], "datagrams": true,
+        &json!({ "listener_id": id, "port": 0, "avoid_ports": [5], "datagrams": true, "ipv6": true,
             "is_shut": false, "approved": "198.51.100.1" }),
     );
     same(

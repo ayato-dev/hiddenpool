@@ -563,6 +563,7 @@ impl Details {
         let works = report.works();
         let rows = [
             row("proxies.exit", words::exit(report, cx)),
+            row("proxies.ipv6", report.ipv6.map(|ip| ip.to_string().into())),
             row("proxies.place", place.map(|place| words::place(place, cx))),
             row(
                 "proxies.time_zone",

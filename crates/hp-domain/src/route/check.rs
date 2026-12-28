@@ -131,6 +131,10 @@ pub struct CheckReport {
     pub exit: Exit,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipv6: Option<Ipv6Addr>,
+    /// The country of that address when it is another one than that of the exit. A site that has
+    /// both sees both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6_country: Option<String>,
     /// From the first word to the first answer of a site, as at the first request of a
     /// browser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,6 +215,7 @@ mod tests {
             checked_at: 1,
             exit,
             ipv6: None,
+            ipv6_country: None,
             latency_ms: Some(140),
             datagrams,
             problem: None,

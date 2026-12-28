@@ -162,7 +162,16 @@ pub fn trouble(report: &CheckReport, way: &Way, cx: &App) -> Option<SharedString
         return Some(i18n::text("broken.why.bare", cx));
     }
     if report.works() {
-        return None;
+        // Where names are looked up here, pages simply go without IPv6 then.
+        let country = report.ipv6_country.as_ref();
+        let country = country.filter(|_| !matches!(way, Way::Tunnel(_)))?;
+        let country = self::country(country, cx);
+        return Some(i18n::text_with(
+            "proxies.problem.ipv6",
+            "country",
+            &country,
+            cx,
+        ));
     }
     Some(match report.problem {
         // A VPN server never says what it does not like.

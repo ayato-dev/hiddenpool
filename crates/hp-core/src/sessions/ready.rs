@@ -25,7 +25,7 @@ use uuid::Uuid;
 use super::gate::{self, Accepted, Verdict};
 use super::sealed::opening_problem;
 use super::{Parts, Wishes};
-use crate::network::Entrance;
+use crate::network::{Entrance, Passage};
 use crate::seal::Hears;
 
 /// A profile nothing stands in the way of.
@@ -88,6 +88,8 @@ pub struct Surroundings {
     /// Where that address is.
     pub place: Option<Place>,
     pub datagrams: bool,
+    /// Its IPv6 comes out in another country.
+    pub has_two_places: bool,
 }
 
 /// For what nobody has foreseen: the log knows more.
@@ -358,6 +360,7 @@ impl Parts {
                     is_near,
                     place: Some(place),
                     datagrams,
+                    has_two_places: report.ipv6_country.is_some(),
                 };
                 (surroundings, verdict)
             }
@@ -421,10 +424,14 @@ impl Parts {
         let Ready {
             card, surroundings, ..
         } = ready;
-        let (datagrams, exit) = (surroundings.datagrams, surroundings.exit);
+        let passage = Passage {
+            datagrams: surroundings.datagrams,
+            ipv6: !surroundings.has_two_places,
+            approved: surroundings.exit,
+        };
         let network = &self.network;
         network
-            .open(card.route_id, ready.listener_id, datagrams, exit)
+            .open(card.route_id, ready.listener_id, passage)
             .await
     }
 

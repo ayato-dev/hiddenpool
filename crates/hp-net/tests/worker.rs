@@ -113,7 +113,7 @@ impl App {
     }
 
     async fn open(&self, id: Uuid, port: u16, avoid: &[u16]) -> Result<u16, RpcError> {
-        let params = json!({ "listener_id": id, "port": port, "avoid_ports": avoid, "datagrams": true,
+        let params = json!({ "listener_id": id, "port": port, "avoid_ports": avoid, "datagrams": true, "ipv6": true,
                 "is_shut": false });
         let opened = self.call(LISTENER_OPEN, params).await?;
         Ok(opened["port"].as_u64().unwrap().try_into().unwrap())

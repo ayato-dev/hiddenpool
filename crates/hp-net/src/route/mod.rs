@@ -75,7 +75,10 @@ enum Kind {
         /// Begins it anew for every entrance.
         begin: Straight,
     },
-    Tunnel(Arc<Tunnel>),
+    Tunnel {
+        tunnel: Arc<Tunnel>,
+        has_six: bool,
+    },
     Proxies(Proxies),
 }
 
@@ -83,7 +86,7 @@ impl fmt::Debug for Route {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match &self.0 {
             Kind::Straight { .. } => "Straight",
-            Kind::Tunnel(_) => "Tunnel",
+            Kind::Tunnel { .. } => "Tunnel",
             Kind::Proxies(_) => "Proxies",
         })
     }
@@ -124,8 +127,9 @@ impl Route {
         keys: &TunnelKeys,
         dialer: Arc<dyn Dialer>,
     ) -> Result<Self, NetProblem> {
-        let tunnel = Tunnel::start(written, keys, dialer).await?;
-        Ok(Self(Kind::Tunnel(Arc::new(tunnel))))
+        let tunnel = Arc::new(Tunnel::start(written, keys, dialer).await?);
+        let has_six = true;
+        Ok(Self(Kind::Tunnel { tunnel, has_six }))
     }
 
     /// Through a server that is spoken to by Xray, the program at `path`. It listens on none of
@@ -168,10 +172,22 @@ impl Route {
     pub fn apart(self: Arc<Self>, listener_id: Uuid) -> Arc<Self> {
         let apart = match &self.0 {
             Kind::Straight { begin, .. } => Some(Self::straight(Arc::clone(begin))),
-            Kind::Tunnel(_) => None,
+            Kind::Tunnel { .. } => None,
             Kind::Proxies(proxies) => proxies.apart(listener_id).map(Self::from),
         };
         apart.map_or(self, Arc::new)
+    }
+
+    /// The same way without IPv6, where that is for us to say: a proxy takes any address of a name
+    /// it likes.
+    pub fn without_ipv6(self: Arc<Self>) -> Arc<Self> {
+        match &self.0 {
+            Kind::Tunnel { tunnel, .. } => Arc::new(Self(Kind::Tunnel {
+                tunnel: Arc::clone(tunnel),
+                has_six: false,
+            })),
+            Kind::Straight { .. } | Kind::Proxies(_) => self,
+        }
     }
 
     /// Whether a page may go to `host` this way.
@@ -201,7 +217,7 @@ impl Route {
     pub fn has_fallen(&self) -> bool {
         match &self.0 {
             Kind::Straight { .. } => false,
-            Kind::Tunnel(tunnel) => tunnel.has_fallen(),
+            Kind::Tunnel { tunnel, .. } => tunnel.has_fallen(),
             Kind::Proxies(proxies) => {
                 let program = proxies.program.as_ref();
                 program.is_some_and(|inner| inner.program.has_ended())
@@ -236,7 +252,9 @@ impl Route {
                     Err(miss) => Err(problem(miss.of_site())),
                 }
             }
-            Kind::Tunnel(tunnel) => tunnel.connect(target).await.map_err(problem),
+            Kind::Tunnel { tunnel, has_six } => {
+                tunnel.connect(target, *has_six).await.map_err(problem)
+            }
             Kind::Proxies(proxies) => proxies.connect(target).await,
         }
     }
@@ -244,7 +262,7 @@ impl Route {
     fn proxies(&self) -> Option<&Proxies> {
         match &self.0 {
             Kind::Proxies(proxies) => Some(proxies),
-            Kind::Straight { .. } | Kind::Tunnel(_) => None,
+            Kind::Straight { .. } | Kind::Tunnel { .. } => None,
         }
     }
 
@@ -258,7 +276,7 @@ impl Route {
     pub fn is_near(&self) -> bool {
         match &self.0 {
             Kind::Straight { dialer, .. } => dialer.is_near(),
-            Kind::Tunnel(_) => false,
+            Kind::Tunnel { .. } => false,
             Kind::Proxies(proxies) => proxies.is_near(),
         }
     }
@@ -290,7 +308,7 @@ impl Route {
     /// only a check.
     pub fn carries_datagrams(&self) -> bool {
         match &self.0 {
-            Kind::Straight { .. } | Kind::Tunnel(_) => true,
+            Kind::Straight { .. } | Kind::Tunnel { .. } => true,
             Kind::Proxies(proxies) => match &proxies.hops[..] {
                 [hop] => !proxies.is_tor() && matches!(hop.kit, Kit::Socks5 | Kit::Shadowsocks(_)),
                 _ => false,
@@ -303,7 +321,7 @@ impl Route {
         let opened = match &self.0 {
             Kind::Straight { .. } if self.has_moved() => Err(NetProblem::Moved),
             Kind::Straight { dialer, .. } => Datagrams::direct(Arc::clone(dialer)).await,
-            Kind::Tunnel(tunnel) => tunnel.datagrams().map(Datagrams::Tunnel),
+            Kind::Tunnel { tunnel, has_six } => tunnel.datagrams(*has_six).map(Datagrams::Tunnel),
             Kind::Proxies(proxies) => proxies.datagrams().await,
         };
         opened.map_err(|problem| HopProblem { hop: 0, problem })

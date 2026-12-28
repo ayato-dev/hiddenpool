@@ -348,7 +348,10 @@ impl Worker {
             .await
             .map_err(taken)?;
         let limits = Limits::new(Arc::clone(&self.everywhere));
-        let route = self.route()?.apart(wanted.listener_id);
+        let mut route = self.route()?.apart(wanted.listener_id);
+        if !wanted.ipv6 {
+            route = route.without_ipv6();
+        }
         let opening = Opening {
             datagrams: wanted.datagrams,
             is_shut: wanted.is_shut,

@@ -41,9 +41,17 @@ pub struct EntranceRecord {
     pub way_id: Uuid,
     pub port: u16,
     pub datagrams: bool,
+    /// Whether pages may go to sites by IPv6, where that is for us to say.
+    #[serde(default = "as_ever")]
+    pub ipv6: bool,
     /// Where the way came out when the profile opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved: Option<IpAddr>,
+}
+
+/// Versions up to 0.2.2 have let every way have it.
+fn as_ever() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

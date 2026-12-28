@@ -190,6 +190,26 @@ async fn an_address_outside_the_tunnel_is_nowhere() {
     assert_eq!(spy.seen(), ["datagrams 127.0.0.1"]);
 }
 
+/// Its IPv6 comes out in another country than the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_goes_without_ipv6_when_that_is_wanted() {
+    let outside = Outside::with_a_site().await;
+    let mut vpn = vpn(&outside, None).await;
+    vpn.written.addresses.push("fd66::2/128".parse().unwrap());
+    vpn.written.peers[0].allowed.push("::/0".parse().unwrap());
+    let route = through(&vpn, &Spy::default()).await;
+    let six = "2606:4700::1111";
+    let waits = timeout(
+        Duration::from_millis(300),
+        browse(&entrance(&route), six, 80),
+    )
+    .await;
+    assert!(waits.is_err(), "it goes there: {waits:?}");
+    let entrance = entrance(&route.without_ipv6());
+    assert_eq!(browse(&entrance, six, 80).await.unwrap_err(), 3);
+    talk(&mut browse(&entrance, SITE, 80).await.unwrap(), b"hello").await;
+}
+
 /// K1 for a VPN: a server that is gone leaves the browser without a network.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_server_does_not_let_anything_out() {

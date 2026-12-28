@@ -919,6 +919,7 @@ proxies:
   hops_few: "%{count}\u00a0proxies in the chain"
   hops_many: "%{count}\u00a0proxies in the chain"
   exit: "IP"
+  ipv6: "IPv6"
   changing: "Changing"
   place: "Location"
   time_zone: "Time zone"
@@ -982,6 +983,7 @@ proxies:
     tor_silent: "Could not connect to Tor. If Tor is blocked in your network, use bridges."
     moved: "The computer’s IP address has changed, so sites do not open. Turn the VPN back on or reopen the profile."
     exit_unknown: "Sites do not open through the proxy."
+    ipv6: "IPv6 comes out in another country: %{country}. Sites may see both addresses."
     in_chain: "Proxy %{number}. %{problem}"
   line:
     at: "Line %{number}. %{problem}"

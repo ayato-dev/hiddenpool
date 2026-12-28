@@ -277,6 +277,13 @@ impl ChecksService {
         self.find_place(&mut report, None).await;
         // An open profile without a proxy may go out from where the computer was before.
         if route_id != RouteId::DIRECT && self.inner.network.is_current(route_id, way_id) {
+            if !entrance.record.ipv6 {
+                // Nobody could ask by a way without it, and the next profile has to know.
+                let card = self.inner.store.routes().get(route_id).await.ok();
+                let last = card.and_then(|card| card.last_check);
+                (report.ipv6, report.ipv6_country) =
+                    last.map_or_default(|last| (last.ipv6, last.ipv6_country));
+            }
             report.bare = self.bareness(route_id, &report, false).await;
             self.remember(route_id, &report).await;
             self.tell_of(route_id).await;
@@ -404,6 +411,7 @@ impl ChecksService {
             };
             let Some(ip) = report.ip() else { continue };
             report.place = self.inner.places.find(ip).await.ok().flatten();
+            self.compare_ipv6(&mut report).await;
             if let Err(error) = routes.note_check(card.id, report).await {
                 tracing::info!(%error, "a place is not remembered");
             }
@@ -453,6 +461,17 @@ impl ChecksService {
         let before = last.filter(|last| told.is_empty() && last.ip() == Some(ip));
         let before = before.and_then(|last| last.place);
         report.place = before.or_else(|| agreed(told, ours));
+        self.compare_ipv6(report).await;
+    }
+
+    /// Whether the IPv6 of the way comes out in another country than the rest.
+    async fn compare_ipv6(&self, report: &mut CheckReport) {
+        let (Some(ip), Some(place)) = (report.ipv6, &report.place) else {
+            return;
+        };
+        let there = self.inner.places.find(ip.into()).await.ok().flatten();
+        let there = there.map(|there| there.country);
+        report.ipv6_country = there.filter(|country| *country != place.country);
     }
 
     async fn remember(&self, id: RouteId, report: &CheckReport) {
@@ -519,6 +538,7 @@ fn broken_at(
             checked_at: now,
             exit: Exit::Unknown { answers: 0 },
             ipv6: None,
+            ipv6_country: None,
             latency_ms: None,
             datagrams: DatagramCheck::No,
             problem: Some(HopProblem {
@@ -575,6 +595,7 @@ mod tests {
             checked_at: minute * MINUTE,
             exit: (*exit).clone(),
             ipv6: None,
+            ipv6_country: None,
             latency_ms: None,
             datagrams: DatagramCheck::No,
             problem: None,

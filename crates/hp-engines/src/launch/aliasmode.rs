@@ -347,14 +347,14 @@ mod tests {
             "--fingerprint-device-memory=4",
             "--force-device-scale-factor=1.25",
             #[cfg(not(target_os = "macos"))]
-            "--fingerprint-geolocation=52.520000,-13.400000,90",
+            "--fingerprint-geolocation=52.520000,-13.400000,141",
             // The proxy carries datagrams, but the person does not want them.
             "--fingerprint-webrtc-udp=block",
             // The screen is not the monitor: the window has to fit it.
             #[cfg(not(target_os = "macos"))]
             "--window-size=1920,1032",
             #[cfg(target_os = "macos")]
-            "--window-size=1920,973",
+            "--window-size=1920,977",
         ] {
             assert!(
                 args.iter().any(|arg| arg == wanted),

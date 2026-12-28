@@ -482,7 +482,7 @@ mod tests {
         let config = Value::Object(config(&launch, 8, &[]));
         assert_eq!(config["screen.width"], 1920);
         assert_eq!(config["geolocation:latitude"], 52.52);
-        assert_eq!(config["geolocation:accuracy"], 90.);
+        assert_eq!(config["geolocation:accuracy"], 141.);
         assert_eq!(
             prefs(&identity, launch.point().is_some())["permissions.default.geo"],
             ASK

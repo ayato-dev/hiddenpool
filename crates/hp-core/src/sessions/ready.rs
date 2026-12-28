@@ -16,7 +16,6 @@ use hp_domain::settings::DirectPolicy;
 use hp_domain::{ProfileId, RouteId};
 use hp_engines::{Hands, Launch, Network, PackagesError, bring_tabs_back, keep_tabs};
 use hp_extensions::{Installed, foreign_with_proxy, has_files, install};
-use hp_fingerprint::Draw;
 use hp_platform::held::is_held;
 use hp_platform::memory;
 use hp_platform::process::{Process, SpawnSpec};
@@ -473,7 +472,6 @@ impl Parts {
                 hands,
                 is_unseen: hands == Hands::Ours || are_unseen,
                 extensions: &extensions,
-                chance: |seed, purpose, count| Draw::new(seed, purpose).below(count),
             };
             let mut spec = launch.prepare()?;
             if card.seal.is_some() || card.kind == ProfileKind::Disposable {

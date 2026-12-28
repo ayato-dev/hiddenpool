@@ -377,8 +377,7 @@ fn network(launch: &Launch<'_>) -> Value {
     // Nobody has taken the time: that of a line at home.
     let latency = launch.network.latency.unwrap_or(100);
     // Most computers tell from 1.4 to 2.9 megabits, whatever their line can do.
-    let drawn = (launch.chance)(&launch.identity.seed, "downlink", 31);
-    let downlink = 28 + u8::try_from(drawn).unwrap_or_default();
+    let downlink = 28 + u8::try_from(launch.drawn("downlink", 31)).unwrap_or_default();
     json!({
         // The other half was the way to and fro that opens a connection.
         "http_rtt_ms": (latency / 2).min(3000),
@@ -748,7 +747,7 @@ fn inputs(launch: &Launch<'_>) -> Value {
             "Speakers (Realtek(R) Audio)",
         ),
     };
-    let drawn = (launch.chance)(&launch.identity.seed, "camera", LAPTOP_CAMERAS.len());
+    let drawn = launch.drawn("camera", LAPTOP_CAMERAS.len());
     // Only a laptop has a battery, and a camera of its own.
     let has_battery = device.is_some_and(|device| device.battery.is_some());
     let built_in = match kind {
@@ -788,10 +787,7 @@ fn inputs(launch: &Launch<'_>) -> Value {
                 "environment",
             ),
             (DeviceKind::Mac, _) => ("FaceTime HD Camera".to_owned(), "user"),
-            _ => (
-                LAPTOP_CAMERAS[drawn % LAPTOP_CAMERAS.len()].to_owned(),
-                "user",
-            ),
+            _ => (LAPTOP_CAMERAS[drawn].to_owned(), "user"),
         };
         let group = format!("camera-{count}");
         devices.push(
@@ -1201,15 +1197,15 @@ mod tests {
             labels(&laptop)[..2],
             [
                 "sound-0 Microphone (Realtek(R) Audio)",
-                "camera-0 USB2.0 HD UVC WebCam (13d3:56a2)"
+                "camera-0 Chicony USB2.0 Camera (04f2:b6ea)"
             ]
         );
         tower.device.as_mut().unwrap().battery = None;
         assert_eq!(
             labels(&tower)[..2],
             [
-                "webcam-0 Microphone (HD Pro Webcam C920)",
-                "webcam-0 HD Pro Webcam C920 (046d:082d)"
+                "webcam-0 Microphone (Logitech BRIO)",
+                "webcam-0 Logitech BRIO (046d:085e)"
             ]
         );
         let own = tower.device.as_mut().unwrap();
@@ -1218,10 +1214,10 @@ mod tests {
             labels(&tower)[..5],
             [
                 "sound-0 Built-in Audio Analog Stereo",
-                "webcam-0 HD Pro Webcam C920 Analog Stereo",
-                "webcam-1 Logitech BRIO Analog Stereo",
-                "webcam-0 HD Pro Webcam C920 (046d:082d)",
-                "webcam-1 Logitech BRIO (046d:085e)"
+                "webcam-0 Logitech BRIO Analog Stereo",
+                "webcam-1 HD Pro Webcam C920 Analog Stereo",
+                "webcam-0 Logitech BRIO (046d:085e)",
+                "webcam-1 HD Pro Webcam C920 (046d:082d)"
             ]
         );
         tower.device.as_mut().unwrap().microphones = 0;
@@ -1285,7 +1281,7 @@ mod tests {
             };
             let told = network(&launch);
             assert_eq!(told["http_rtt_ms"], wanted);
-            assert_eq!(told["downlink_mbps"], 2.15);
+            assert_eq!(told["downlink_mbps"], 2.1);
         }
     }
 

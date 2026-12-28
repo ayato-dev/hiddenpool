@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hp_domain::identity::{
-    DeviceKind, Geolocation, Gpu, Identity, IdentitySeed, Machine, Monitor, OsFamily, PhoneView,
-    ScreenSize, WebRtc, user_agent,
+    DeviceKind, Geolocation, Gpu, Identity, Machine, Monitor, OsFamily, PhoneView, ScreenSize,
+    WebRtc, user_agent,
 };
 use hp_domain::profile::{EngineId, LaunchOptions, Startup, WindowSize};
 use hp_domain::route::Point;
+use hp_fingerprint::Draw;
 use hp_platform::process::SpawnSpec;
 
 /// The way out of a browser: a port of this computer and nothing else.
@@ -105,11 +106,14 @@ pub struct Launch<'a> {
     pub is_unseen: bool,
     /// Folders of extensions, for the browsers that have to be told.
     pub extensions: &'a [PathBuf],
-    /// What the seed draws for a purpose, out of so many.
-    pub chance: fn(&IdentitySeed, &str, usize) -> usize,
 }
 
 impl Launch<'_> {
+    /// One of `0..count` for a `purpose`, the same at every start.
+    fn drawn(&self, purpose: &str, count: usize) -> usize {
+        Draw::new(&self.identity.seed, purpose).below(count)
+    }
+
     /// Where the browser keeps its data.
     fn data(&self) -> PathBuf {
         self.folder.join("browser")
@@ -166,7 +170,7 @@ impl Launch<'_> {
                     (true, false) => NOTCH_BAR_15,
                     (true, true) => NOTCH_BAR,
                 };
-                let more = (self.chance)(&self.identity.seed, "dock", DOCKS);
+                let more = self.drawn("dock", DOCKS);
                 (menu, DOCK + u32::try_from(more).unwrap_or_default())
             }
             DeviceKind::Linux => (TOP_BAR, 0),
@@ -265,8 +269,7 @@ impl Launch<'_> {
     fn accuracy(&self) -> u16 {
         /// From 30 to 150.
         const CHOICES: usize = 121;
-        let drawn = (self.chance)(&self.identity.seed, "accuracy", CHOICES);
-        30 + u16::try_from(drawn).unwrap_or_default()
+        30 + u16::try_from(self.drawn("accuracy", CHOICES)).unwrap_or_default()
     }
 
     /// Writes the files of the browser and tells how to start it. The browser must not run.
@@ -328,7 +331,7 @@ fn is_unwanted(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use hp_domain::identity::{Device, Geo, Os};
+    use hp_domain::identity::{Device, Geo, IdentitySeed, Os};
 
     use super::*;
 
@@ -391,7 +394,6 @@ mod tests {
             hands: Hands::Person,
             is_unseen: false,
             extensions: &[],
-            chance: |_, _, count| count / 2,
         }
     }
 
@@ -471,7 +473,7 @@ mod tests {
             version.clone_into(&mut identity.os.version);
             identity.screen = Some(ScreenSize { width, height });
             let window = launch(&identity, &options).window().unwrap();
-            let free = height - u32::try_from(top).unwrap() - 82;
+            let free = height - u32::try_from(top).unwrap() - DOCK;
             assert_eq!((window.y, window.height), (top, free), "{version}");
         }
     }

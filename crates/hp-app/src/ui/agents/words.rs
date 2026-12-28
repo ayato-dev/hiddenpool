@@ -247,6 +247,7 @@ mod tests {
                 asked_at: 0,
                 until: 0,
                 can_remember: true,
+                is_again: false,
             };
             let two = ask(json!({ "route_ids": routes[..2], "reassign_to": other }));
             let does = wants(&two, cx);

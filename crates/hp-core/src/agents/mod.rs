@@ -390,6 +390,7 @@ impl AgentsService {
             asked_at: now,
             until: now + lives,
             can_remember: call.name.can_be_remembered(),
+            is_again: false,
         };
         // Without the service itself: a question may outlive everything else.
         let events = self.inner.events.clone();

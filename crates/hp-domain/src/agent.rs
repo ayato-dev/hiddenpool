@@ -428,6 +428,9 @@ pub struct Ask {
     pub until: i64,
     /// Whether the person may say yes for always.
     pub can_remember: bool,
+    /// The person has said no to the same a little while ago. Nobody calls them for it.
+    #[serde(default)]
+    pub is_again: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]

@@ -118,7 +118,7 @@ impl AgentsStore {
     }
 
     fn take(&mut self, list: AgentListOutput, cx: &mut Context<Self>) {
-        let is_new = |ask: &&Ask| !self.heard.contains(&ask.id);
+        let is_new = |ask: &&Ask| !ask.is_again && !self.heard.contains(&ask.id);
         if let Some(ask) = list.asks.iter().find(is_new) {
             call_the_person(ask, cx);
         }

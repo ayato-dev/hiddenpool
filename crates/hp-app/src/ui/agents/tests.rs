@@ -283,6 +283,12 @@ fn a_notice_of_the_system_names_only_what_the_journal_keeps(cx: &mut TestAppCont
         let told = notice(&ids);
         assert!(!names.iter().any(|name| told.contains(name)), "{told}");
     }
+    // Whoever repeats what was refused is in the bar, and nobody is called for it.
+    let params = json!({ "profile_ids": [open] });
+    let asked = calls(&mut page, key, "profile_trash", &params);
+    assert_eq!(page.window.delivered_system_notifications().len(), 0);
+    page.click("ask-no");
+    assert!(!page.wait(asked));
 }
 
 #[gpui_kit::test]

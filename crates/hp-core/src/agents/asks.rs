@@ -15,7 +15,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 const WAITS_IN_CALL: Duration = Duration::from_secs(50);
 /// How long a question stays on the screen.
 pub const LIVES: Duration = Duration::from_secs(300);
-/// How long an answer waits for the agent to come back for it.
+/// How long an answer waits for the agent to come back for it, and how long a no is not forgotten.
 const KEPT: Duration = Duration::from_secs(600);
 /// An agent that asks more than this has lost its way.
 const MOST: usize = 20;
@@ -56,16 +56,22 @@ pub enum Told {
     TooMany,
 }
 
+fn still_good(some: &Mutex<Vec<Arc<Pending>>>) -> MutexGuard<'_, Vec<Arc<Pending>>> {
+    let mut some = lock(some);
+    some.retain(|pending| pending.until > Instant::now());
+    some
+}
+
 #[derive(Default)]
 pub struct Asks {
     all: Mutex<Vec<Arc<Pending>>>,
+    /// Those the person has said no to, whether the agent has heard it or not.
+    refused: Mutex<Vec<Arc<Pending>>>,
 }
 
 impl Asks {
     fn all(&self) -> MutexGuard<'_, Vec<Arc<Pending>>> {
-        let mut all = lock(&self.all);
-        all.retain(|pending| pending.until > Instant::now());
-        all
+        still_good(&self.all)
     }
 
     /// What waits for the person now, the oldest first.
@@ -79,7 +85,7 @@ impl Asks {
 
     /// Asks the person, or goes on waiting for the answer to the same question. `changed` hears
     /// when it is there to be seen, and when nobody waits for it any more.
-    pub async fn ask(&self, ask: Ask, mark: Mark, changed: impl Fn() + Send + 'static) -> Told {
+    pub async fn ask(&self, mut ask: Ask, mark: Mark, changed: impl Fn() + Send + 'static) -> Told {
         let pending = {
             let mut all = self.all();
             let same =
@@ -91,6 +97,9 @@ impl Asks {
                 if all.iter().filter(theirs).count() >= MOST {
                     return Told::TooMany;
                 }
+                let refused = still_good(&self.refused);
+                ask.is_again = refused.iter().any(|old| seen(&old.ask) == seen(&ask));
+                drop(refused);
                 let new = Arc::new(Pending {
                     ask,
                     mark,
@@ -142,12 +151,16 @@ impl Asks {
             .position(|pending| pending.ask.id == id && *pending.answer.borrow() == Answer::None)?;
         let known = Arc::clone(&all[place]);
         // The agent may come back for it a little later.
-        all[place] = Arc::new(Pending {
+        let answered = Arc::new(Pending {
             ask: known.ask.clone(),
             mark: known.mark,
             answer: known.answer.clone(),
             until: Instant::now() + KEPT,
         });
+        if !is_allowed {
+            still_good(&self.refused).push(Arc::clone(&answered));
+        }
+        all[place] = answered;
         let word = if is_allowed { Answer::Yes } else { Answer::No };
         known.answer.send_replace(word);
         Some(known.ask.clone())
@@ -187,6 +200,7 @@ mod tests {
             asked_at: 0,
             until: 0,
             can_remember: false,
+            is_again: false,
         }
     }
 
@@ -240,6 +254,32 @@ mod tests {
         let sites: Vec<_> = sites.collect();
         assert_eq!(sites, ["https://b.example", "https://a.example"]);
         assert_eq!(again("https://a.example", "1").await, Told::Yes);
+    }
+
+    /// Whoever repeats it until the person gives in does not call them every time.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_that_was_refused_comes_back_without_a_call() {
+        let (asks, agent) = (Asks::default(), AgentId::new());
+        let on = |site: &str| Ask {
+            site: Some(site.to_owned()),
+            ..ask(agent)
+        };
+        let comes = async |site: &str, mark: u8, is_allowed: bool| {
+            let soon = Duration::from_millis(1);
+            let _ = timeout(soon, asks.ask(on(site), [mark; 32], || {})).await;
+            let open = asks.open().remove(0);
+            asks.answer(open.id, is_allowed).unwrap();
+            let told = asks.ask(on(site), [mark; 32], || {}).await;
+            assert_eq!(told == Told::Yes, is_allowed);
+            open.is_again
+        };
+        assert!(!comes("https://a.example", 1, true).await);
+        assert!(!comes("https://a.example", 1, false).await);
+        // What the person sees is the same, whatever else is in it.
+        assert!(comes("https://a.example", 2, false).await);
+        assert!(!comes("https://b.example", 1, false).await);
+        tokio::time::sleep(KEPT).await;
+        assert!(!comes("https://a.example", 1, false).await);
     }
 
     #[tokio::test(start_paused = true)]

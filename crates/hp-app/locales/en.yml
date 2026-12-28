@@ -1493,6 +1493,7 @@ start:
   channel: "The control channel could not be opened: %{error}. Its name is in use by another program or session."
   window: "The HiddenPool window could not be opened. Update the graphics card driver.\nSee the log for details: %{logs}"
   removal: "HiddenPool was not removed completely: %{error}. Drag it from Applications to the Trash manually."
+  update: "The update was not installed: %{error}"
   other: "HiddenPool could not start: %{error}"
 
 cli:

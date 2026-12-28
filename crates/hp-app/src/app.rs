@@ -84,6 +84,9 @@ pub fn run(args: &Args) -> ExitCode {
         Some(leaves @ AfterQuit::Remove { .. }) => {
             after::follow(leaves, args).map_err(StartError::Removal)
         }
+        Some(update @ AfterQuit::Update { .. }) => {
+            after::follow(update, args).map_err(StartError::Update)
+        }
         Some(after) => Ok(after::follow(after, args)?),
         None => Ok(()),
     });

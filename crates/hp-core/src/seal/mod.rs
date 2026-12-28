@@ -368,7 +368,7 @@ impl SealService {
         }
     }
 
-    /// After the browser has ended: seals what it has left. On failure the data stay where they
+    /// After the browser has ended: seals what lies in the open. On failure the data stay where they
     /// are, and the next closing or the next start seals them. `false`: there was nothing to do.
     pub async fn close(&self, id: ProfileId, hears: Hears) -> Result<bool, SealProblem> {
         self.left().await;
@@ -376,12 +376,19 @@ impl SealService {
         let Some(row) = self.row(id).await? else {
             return Ok(false);
         };
+        let has_closed = self.close_newest(&row, Arc::clone(&hears)).await?;
+        Ok(self.seal_forgotten(&row, hears).await? || has_closed)
+    }
+
+    /// Seals what the browser has left.
+    async fn close_newest(&self, row: &SealRow, hears: Hears) -> Result<bool, SealProblem> {
+        let id = row.profile_id;
         if !row.is_open {
             if !self.inner.folders.lies_open(id) {
                 return Ok(false);
             }
             // Another program has held the open data when they were sealed.
-            if self.tidy(&row).await? {
+            if self.tidy(row).await? {
                 return Ok(true);
             }
         }
@@ -400,7 +407,8 @@ impl SealService {
         let unlocked = seals.key(id).ok_or(SealProblem::Locked)?;
         let _slot = self.inner.slots.acquire().await;
         let next = files::next(&self.inner.folders, id, row.generation);
-        let written = self.pack(id, next, row.envelope, Arc::clone(&unlocked), hears);
+        let (folders, envelope) = (&self.inner.folders, row.envelope.clone());
+        let written = self.pack(folders, id, next, envelope, Arc::clone(&unlocked), hears);
         let written = written.await?;
         let sealed = seals.sealed(id, written).await;
         sealed.map_err(|error| of_store(id, &error))?;
@@ -412,8 +420,33 @@ impl SealService {
         Ok(true)
     }
 
+    /// The password covers what was put aside when the profile came back in a file as well. It gets
+    /// archives of its own, where it lies.
+    async fn seal_forgotten(&self, row: &SealRow, hears: Hears) -> Result<bool, SealProblem> {
+        let id = row.profile_id;
+        let mut has_found = false;
+        for there in self.inner.folders.forgotten(id) {
+            if !there.lies_open(id) {
+                continue;
+            }
+            if there.path(id).exists() {
+                let unlocked = self.inner.store.seals().key(id);
+                let unlocked = unlocked.ok_or(SealProblem::Locked)?;
+                let _slot = self.inner.slots.acquire().await;
+                let (next, envelope) = (files::next(&there, id, 0), row.envelope.clone());
+                let hears = Arc::clone(&hears);
+                self.pack(&there, id, next, envelope, unlocked, hears)
+                    .await?;
+            }
+            blocking(move || files::drop_open(&there, id)).await?;
+            has_found = true;
+        }
+        Ok(has_found)
+    }
+
     async fn pack(
         &self,
+        folders: &ProfileFolders,
         id: ProfileId,
         generation: u64,
         envelope: Envelope,
@@ -425,7 +458,7 @@ impl SealService {
         let engine = self.card(id).await?.engine;
         // Counting the files takes a moment of its own.
         hears(0, 0);
-        let (folders, now) = (self.inner.folders.clone(), self.inner.clock.now_ms());
+        let (folders, now) = (folders.clone(), self.inner.clock.now_ms());
         blocking(move || {
             let contents = Contents {
                 envelope,
@@ -508,6 +541,7 @@ impl SealService {
         files::spare(&self.inner.folders, id, self.inner.clock.now_ms())?;
         let generation = files::next(&self.inner.folders, id, 0);
         let packed = self.pack(
+            &self.inner.folders,
             id,
             generation,
             envelope.clone(),
@@ -550,7 +584,8 @@ impl SealService {
             0 => {
                 let next = files::next(&folders, id, row.generation);
                 let (envelope, unlocked) = (envelope.clone(), Arc::clone(&unlocked));
-                self.pack(id, next, envelope, unlocked, hears).await?
+                self.pack(&folders, id, next, envelope, unlocked, hears)
+                    .await?
             }
             known => {
                 let settings = seals.settings(id).await;
@@ -722,6 +757,8 @@ impl SealService {
                 seals.stays_sealed(id).await?;
             }
             match self.tidy(row).await {
+                // What was put aside once waits for the password.
+                Ok(true) if self.inner.folders.lies_open(id) => return Ok(Found::Waiting),
                 Ok(true) => return Ok(Found::InOrder),
                 Ok(false) => {}
                 // What does not go now is taken away once more, before the eyes of the person.

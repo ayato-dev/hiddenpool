@@ -348,6 +348,7 @@ impl TransferService {
             Ok(())
         })
         .await?;
+        parts.sessions.look_at_new(&profile_ids).await?;
         parts.extensions.tell();
         parts.engines.leave_withdrawn().await?;
         Ok(ProfileImportOutput { profile_ids })

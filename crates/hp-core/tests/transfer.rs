@@ -642,6 +642,15 @@ async fn an_archive_with_a_number_nobody_reaches_is_refused() {
     assert_eq!(refused, "transfer_damaged");
 }
 
+/// Where data lie that nobody knew of when the profile came in, and their archive if it has a
+/// password.
+fn put_aside(core: &TestCore, id: &Value) -> [PathBuf; 2] {
+    let folder = folder(core, id).with_extension("old");
+    let there = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap();
+    let id = id.as_str().unwrap();
+    [id.to_owned(), format!("{id}.sealed/1.hpa")].map(|place| there.path().join(place))
+}
+
 /// The database was an older copy, and the person brings the profile back from a file.
 #[tokio::test(flavor = "multi_thread")]
 async fn data_of_a_forgotten_profile_are_not_lost_to_older_ones() {
@@ -659,11 +668,36 @@ async fn data_of_a_forgotten_profile_are_not_lost_to_older_ones() {
     let cookies = kept(&there, &shop.id, "Default/Network/Cookies");
     assert_eq!(cookies.unwrap(), b"cookies of the shop");
     assert_eq!(kept(&there, &shop.id, "Cookies"), None);
-    let spared = folder(&there, &shop.id).with_extension("old");
-    let spared = std::fs::read_dir(spared).unwrap().next().unwrap().unwrap();
-    let spared = spared.path().join(shop.id.as_str().unwrap());
+    let [spared, archive] = put_aside(&there, &shop.id);
     let cookies = std::fs::read(spared.join("browser/Cookies"));
     assert_eq!(cookies.unwrap(), b"of yesterday");
+
+    // A password is for them too.
+    let password = json!({ "profile_ids": [shop.id], "password": OF_PROFILE });
+    ask(&there, "profile_seal", password).await;
+    until_closed(&there).await;
+    assert!(!spared.exists() && archive.exists());
+}
+
+/// Nobody can encrypt them before the password is given, and that is no secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn forgotten_data_of_a_sealed_profile_wait_for_its_password() {
+    let (shop, there) = (Shop::new().await, computer().await);
+    let password = json!({ "profile_ids": [shop.id], "password": OF_PROFILE });
+    ask(&shop.core, "profile_seal", password.clone()).await;
+    until_closed(&shop.core).await;
+    shop.export(PASSWORD).await;
+    keep(&there, &shop.id, "Cookies", b"of yesterday");
+    shop.import(&there, PASSWORD).await.unwrap();
+    let sessions = ask(&there, "session_list", json!({})).await;
+    assert_eq!(
+        (&sessions[0]["profile_id"], &sessions[0]["state"]),
+        (&shop.id, &json!("failed"))
+    );
+    ask(&there, "profile_unlock", password).await;
+    until_closed(&there).await;
+    let [spared, archive] = put_aside(&there, &shop.id);
+    assert!(!spared.exists() && archive.exists());
 }
 
 /// Open data are taken for newer than an archive, and these are of another time.

@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hp_automation::{DriveError, Driver};
-use hp_domain::ProfileId;
 use hp_domain::command::Ack;
 use hp_domain::command::fingerprints::Checking;
 use hp_domain::identity::{Identity, SelfCheck};
 use hp_domain::session::LaunchProblem;
+use hp_domain::{ProfileId, RouteId};
 use hp_platform::files::{patiently, remove_folder};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -21,7 +21,10 @@ use crate::error::CoreError;
 
 const ANSWERS_IN: Duration = Duration::from_secs(30);
 /// Asked for the address of datagrams, as in a check of a proxy.
-const STUN: &str = "stun.l.google.com:19302";
+const STUN: &str = "stun.cloudflare.com:3478";
+/// The same where it sees the address of this computer: whoever sees that has to see no profile
+/// behind a proxy.
+const OWN_STUN: &str = "stun.l.google.com:19302";
 
 impl SessionsService {
     pub fn checking(&self, id: ProfileId) -> Option<Checking> {
@@ -67,7 +70,11 @@ impl SessionsService {
             LaunchProblem::Internal
         };
         let (own, _) = parts.store.identities().get(id).await.map_err(internal)?;
-        let (stranger, seen) = self.in_a_strange_browser(id, look).await?;
+        let card = parts.store.profiles().get(id).await.map_err(internal)?;
+        let shows_computer = card.route_id == RouteId::DIRECT && !parts.checks.is_hidden();
+        let stun = if shows_computer { OWN_STUN } else { STUN };
+        let looks = move |driver| look(driver, stun);
+        let (stranger, seen) = self.in_a_strange_browser(id, looks).await?;
         let Stranger {
             identity,
             version,
@@ -117,10 +124,10 @@ pub struct Stranger {
     pub exit: Option<IpAddr>,
 }
 
-async fn look(driver: Driver) -> Result<Value, DriveError> {
+async fn look(driver: Driver, stun: &str) -> Result<Value, DriveError> {
     let page = driver.open().await?;
     page.go_nowhere().await?;
-    let script = hp_fingerprint::probe(STUN);
+    let script = hp_fingerprint::probe(stun);
     let seen = page.evaluate(&script, ANSWERS_IN).await?;
     // It is ended anyway; closing only spares it the trouble.
     let _ = driver.close().await;

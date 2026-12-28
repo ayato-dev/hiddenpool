@@ -195,8 +195,6 @@ pub struct RouteCheck {
 pub enum CheckDepth {
     /// Only the address, as one service sees it: often, and for as few bytes as possible.
     Glance,
-    /// The same for this computer itself, from a service that sees no profile.
-    Own,
     /// While a person waits for a browser.
     Launch,
     /// While a person waits for the check itself.

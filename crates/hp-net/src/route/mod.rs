@@ -271,6 +271,11 @@ impl Route {
         }
     }
 
+    /// Whether whoever is spoken to this way sees the address of this computer.
+    pub(crate) fn shows_computer(&self) -> bool {
+        matches!(self.0, Kind::Straight { .. }) && !self.is_near()
+    }
+
     /// The proxy that is to blame when it takes every connection and none leads anywhere.
     pub(crate) fn silent(&self) -> Option<HopProblem> {
         let hop = self.proxies()?.hops.len().checked_sub(1)?;

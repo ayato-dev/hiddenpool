@@ -36,6 +36,26 @@ pub struct Page {
     pub path: String,
 }
 
+/// Whom to ask about a way.
+#[derive(Debug, Clone)]
+pub struct Services {
+    /// About a way that shows this computer. None of the others may see its address: it would know
+    /// who is behind a profile.
+    pub own: Probes,
+    /// About every other way.
+    pub hidden: Probes,
+}
+
+impl Services {
+    pub fn of(&self, route: &Route) -> &Probes {
+        if route.shows_computer() {
+            &self.own
+        } else {
+            &self.hidden
+        }
+    }
+}
+
 /// The services a check asks. They know nothing of each other.
 #[derive(Debug, Clone)]
 pub struct Probes {
@@ -43,9 +63,6 @@ pub struct Probes {
     pub v4: Vec<Page>,
     /// Asked when too few of the others have answered.
     pub v4_spare: Page,
-    /// Asked about the address of this computer itself. None of the others may see that one: it
-    /// would know who is behind a profile.
-    pub own: Vec<Page>,
     /// Reachable only by IPv6.
     pub v6: Vec<Page>,
     /// Answers with nothing, as fast as it can.
@@ -70,30 +87,54 @@ fn page(host: &str, path: &str) -> Page {
     }
 }
 
-impl Default for Probes {
+/// A page that answers with nothing.
+fn ping(host: &str) -> Page {
+    Page {
+        secure: false,
+        target: target(host, 80),
+        path: "/generate_204".to_owned(),
+    }
+}
+
+impl Default for Services {
     fn default() -> Self {
         Self {
-            v4: vec![
-                page("api.ipify.org", "/"),
-                page("checkip.amazonaws.com", "/"),
-                page("ipv4.icanhazip.com", "/"),
-            ],
-            v4_spare: page("v4.ident.me", "/"),
-            own: vec![page("ipinfo.io", "/ip"), page("ifconfig.me", "/ip")],
-            v6: vec![page("api6.ipify.org", "/"), page("ipv6.icanhazip.com", "/")],
-            ping: Page {
-                secure: false,
-                target: target("cp.cloudflare.com", 80),
-                path: "/generate_204".to_owned(),
+            own: Probes {
+                v4: vec![
+                    page("ipinfo.io", "/ip"),
+                    page("ipv4.wtfismyip.com", "/text"),
+                    page("ifconfig.me", "/ip"),
+                ],
+                v4_spare: page("ipv4.seeip.org", "/"),
+                v6: vec![
+                    page("v6.ipinfo.io", "/ip"),
+                    page("ipv6.wtfismyip.com", "/text"),
+                ],
+                ping: ping("connectivitycheck.gstatic.com"),
+                stun: vec![
+                    target("stun.l.google.com", 19302),
+                    target("stun.nextcloud.com", 3478),
+                ],
+                places: vec![page("ipinfo.io", "/json")],
             },
-            stun: vec![
-                target("stun.l.google.com", 19302),
-                target("stun.cloudflare.com", 3478),
-            ],
-            places: vec![
-                page("get.geojs.io", "/v1/ip/geo.json"),
-                page("ipwho.is", "/"),
-            ],
+            hidden: Probes {
+                v4: vec![
+                    page("api.ipify.org", "/"),
+                    page("checkip.amazonaws.com", "/"),
+                    page("ipv4.icanhazip.com", "/"),
+                ],
+                v4_spare: page("v4.ident.me", "/"),
+                v6: vec![page("api6.ipify.org", "/"), page("ipv6.icanhazip.com", "/")],
+                ping: ping("cp.cloudflare.com"),
+                stun: vec![
+                    target("stun.cloudflare.com", 3478),
+                    target("global.stun.twilio.com", 3478),
+                ],
+                places: vec![
+                    page("get.geojs.io", "/v1/ip/geo.json"),
+                    page("ipwho.is", "/"),
+                ],
+            },
         }
     }
 }
@@ -184,15 +225,16 @@ async fn by<T>(end: Instant, part: impl Future<Output = T>, nothing: T) -> T {
     timeout_at(end, part).await.unwrap_or(nothing)
 }
 
-/// Only the address, from the first of the `pages` that answers.
-pub async fn glance(route: &Route, pages: &[Page], now_ms: i64) -> CheckReport {
+/// Only the address, from the first service that answers. `datagrams`: and whether they come out
+/// there too.
+pub async fn glance(route: &Route, probes: &Probes, datagrams: bool, now_ms: i64) -> CheckReport {
     let trouble = Mutex::new(None);
     let asker = Asker {
         route,
         trouble: &trouble,
     };
     let mut exit = Exit::Unknown { answers: 0 };
-    for page in pages {
+    for page in &probes.v4 {
         let seen = asker.address::<std::net::Ipv4Addr>(page, V4_ANSWERS).await;
         if let Some(ip) = seen {
             exit = Exit::Known { ip: ip.into() };
@@ -204,6 +246,10 @@ pub async fn glance(route: &Route, pages: &[Page], now_ms: i64) -> CheckReport {
             break;
         }
     }
+    let datagrams = match exit {
+        Exit::Known { .. } if datagrams => follow(route, probes, &exit).await,
+        _ => DatagramCheck::No,
+    };
     let trouble = trouble.into_inner().unwrap_or_default();
     CheckReport {
         checked_at: now_ms,
@@ -213,15 +259,15 @@ pub async fn glance(route: &Route, pages: &[Page], now_ms: i64) -> CheckReport {
         exit,
         ipv6: None,
         latency_ms: None,
-        datagrams: DatagramCheck::No,
+        datagrams,
         bare: Bare::No,
         told: Vec::new(),
         place: None,
     }
 }
 
-/// Whether datagrams come out at the `exit` of the way, as at the start.
-pub async fn datagrams(route: &Route, probes: &Probes, exit: &Exit) -> DatagramCheck {
+/// Whether datagrams come out at the `exit` of the way as well.
+async fn follow(route: &Route, probes: &Probes, exit: &Exit) -> DatagramCheck {
     let mapped = mapped(route, &probes.stun).await;
     let ipv6 = match mapped {
         DatagramCheck::OtherAddress { ip } if ip.is_ipv6() => ipv6(route, &probes.v6).await,

@@ -486,6 +486,7 @@ mod tests {
 
     use super::*;
     use crate::System;
+    use crate::check::Services;
 
     #[tokio::test]
     async fn what_was_opened_during_a_hold_that_is_over_is_opened_again() {
@@ -494,7 +495,7 @@ mod tests {
         let limits = Limits::new(Arc::new(Semaphore::new(1)));
         let probes = Probes {
             v4: Vec::new(),
-            ..Probes::default()
+            ..Services::default().own
         };
         let entrance =
             Entrance::open(listener, route, Opening::default(), &probes, limits).unwrap();

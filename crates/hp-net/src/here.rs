@@ -179,10 +179,10 @@ mod tests {
     async fn this_computer_goes_online_from_its_own_address() {
         use hp_domain::route::DatagramCheck;
 
-        use crate::check::{Depth, Probes, check};
+        use crate::check::{Depth, Services, check};
 
         let route = crate::Route::straight(|| std::sync::Arc::new(Here::now()));
-        let report = check(&route, &Probes::default(), Depth::LAUNCH, 0).await;
+        let report = check(&route, &Services::default().own, Depth::LAUNCH, 0).await;
         assert!(report.ip().is_some(), "{:?}", report.problem);
         assert_ne!(report.datagrams, DatagramCheck::No);
         assert!(!route.has_moved());

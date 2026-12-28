@@ -324,7 +324,7 @@ impl ChecksService {
         {
             return own.ip;
         }
-        let wanted = self.wanted(CheckDepth::Own, Uuid::nil());
+        let wanted = self.wanted(CheckDepth::Glance, Uuid::nil());
         let seen = self.inner.network.check(RouteId::DIRECT, wanted);
         let seen = timeout(DIRECT_ANSWERS, seen).await;
         let ip = seen

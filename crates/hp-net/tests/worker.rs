@@ -15,7 +15,7 @@ use hp_ipc::worker::{
 };
 use hp_ipc::{IpcError, RpcClient, RpcError, RpcRequest};
 use hp_net::System;
-use hp_net::check::Probes;
+use hp_net::check::Services;
 use hp_net::worker::{self, WorkerExit};
 use hp_platform::pipe::{ClientEnd, PipeClient, pipe_name};
 use hp_platform::process::{SpawnSpec, spawn};
@@ -31,11 +31,11 @@ const SOON: Duration = Duration::from_secs(5);
 const KEY: &str = "the key of this start";
 
 fn start(hops: Vec<hp_domain::route::Hop>) -> (String, JoinHandle<WorkerExit>) {
-    start_among(Probes::default(), hops)
+    start_among(Services::default(), hops)
 }
 
 fn start_among(
-    probes: Probes,
+    services: Services,
     hops: Vec<hp_domain::route::Hop>,
 ) -> (String, JoinHandle<WorkerExit>) {
     let worker_id = Uuid::new_v4();
@@ -55,7 +55,7 @@ fn start_among(
     let bytes = init.expose_for_bootstrap().unwrap();
     let init = worker::read_init(bytes.expose().as_slice()).unwrap();
     let patience = Duration::from_secs(30);
-    let running = worker::run_with(init, || Arc::new(System), probes, patience);
+    let running = worker::run_with(init, || Arc::new(System), services, patience);
     (pipe, tokio::spawn(running))
 }
 
@@ -243,7 +243,7 @@ async fn a_glance_follows_the_datagrams_of_a_program_beside_us() {
     let outside = Outside::default();
     outside.exits_at(server).await;
     let socks = proxy(&outside, Kind::Socks5, "", "").await;
-    let (pipe, _running) = start_among(Outside::probes(), vec![hop(Kind::Socks5, socks, "", "")]);
+    let (pipe, _running) = start_among(Outside::services(), vec![hop(Kind::Socks5, socks, "", "")]);
     let app = App::enter(&pipe).await;
     let id = Uuid::new_v4();
     app.open(id, 0, &[]).await.unwrap();

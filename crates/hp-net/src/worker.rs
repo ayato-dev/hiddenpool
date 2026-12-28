@@ -30,7 +30,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::check::{Depth, Probes, check, datagrams, glance};
+use crate::check::{Depth, Services, check, glance};
 use crate::here::Here;
 use crate::port::listen_beside;
 use crate::{Counts, Dialer, Entrance, Limits, Look, Opening, Route, Straight, System, Unexplored};
@@ -67,7 +67,7 @@ pub fn read_init(input: impl Read) -> io::Result<WorkerInit> {
 /// Works until the application says goodbye or nobody needs the route any more.
 pub async fn run(init: WorkerInit) -> WorkerExit {
     let straight = || Arc::new(Here::now()) as Arc<dyn Dialer>;
-    run_with(init, straight, Probes::default(), PATIENCE).await
+    run_with(init, straight, Services::default(), PATIENCE).await
 }
 
 /// Like [`run`], with another straight way, other services to ask in a check and another
@@ -75,7 +75,7 @@ pub async fn run(init: WorkerInit) -> WorkerExit {
 pub async fn run_with(
     init: WorkerInit,
     straight: Straight,
-    probes: Probes,
+    services: Services,
     patience: Duration,
 ) -> WorkerExit {
     let mut pipe = match PipeServer::bind(&init.pipe_name) {
@@ -93,7 +93,7 @@ pub async fn run_with(
         folder: init.folder,
         route: OnceLock::new(),
         straight,
-        probes,
+        services,
         patience,
         everywhere: Arc::new(Semaphore::new(Limits::CONNECTIONS_EVERYWHERE)),
         doors: Arc::default(),
@@ -132,7 +132,7 @@ struct Worker {
     folder: PathBuf,
     route: OnceLock<Arc<Route>>,
     straight: Straight,
-    probes: Probes,
+    services: Services,
     patience: Duration,
     everywhere: Arc<Semaphore>,
     doors: Arc<Mutex<HashMap<Uuid, Door>>>,
@@ -325,16 +325,9 @@ impl Worker {
             datagrams: has_datagrams,
             ..depth
         };
-        let (probes, now) = (&self.probes, wanted.now_ms);
+        let (probes, now) = (self.services.of(&route), wanted.now_ms);
         let report = match wanted.depth {
-            CheckDepth::Glance => {
-                let mut report = glance(&route, &probes.v4, now).await;
-                if has_datagrams && report.works() {
-                    report.datagrams = datagrams(&route, probes, &report.exit).await;
-                }
-                report
-            }
-            CheckDepth::Own => glance(&route, &probes.own, now).await,
+            CheckDepth::Glance => glance(&route, probes, has_datagrams, now).await,
             CheckDepth::Launch => check(&route, probes, depth(Depth::LAUNCH), now).await,
             CheckDepth::Full => check(&route, probes, depth(Depth::FULL), now).await,
         };
@@ -359,7 +352,8 @@ impl Worker {
             is_shut: wanted.is_shut,
             approved: wanted.approved,
         };
-        let entrance = Entrance::open(listener, route, opening, &self.probes, limits);
+        let probes = self.services.of(&route);
+        let entrance = Entrance::open(listener, route, opening, probes, limits);
         let entrance = entrance.map_err(taken)?;
         let port = entrance.port();
         let door = Door {

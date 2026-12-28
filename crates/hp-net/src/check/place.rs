@@ -9,13 +9,21 @@ const LONGEST_NAME: usize = 80;
 /// The services have different names for the same things. `None`: the answer is no good.
 pub fn read(answer: &[u8]) -> Option<Told> {
     let answer: Value = serde_json::from_slice(answer).ok()?;
-    let country = answer["country_code"].as_str()?;
+    let country = answer["country_code"].as_str();
+    let country = country.or(answer["country"].as_str())?;
     let is_code = country.len() == 2 && country.bytes().all(|letter| letter.is_ascii_uppercase());
     let zone = &answer["timezone"];
     let zone = zone.as_str().or(zone["id"].as_str());
     let network = answer["organization_name"].as_str();
     let network = network.or(answer["connection"]["org"].as_str());
+    // `AS3320 Deutsche Telekom AG`
+    let numbered = answer["org"].as_str().and_then(|org| org.split_once(' '));
+    let network = network.or(numbered.map(|(_, name)| name));
     let point = degrees(&answer["latitude"]).zip(degrees(&answer["longitude"]));
+    let point = point.or_else(|| {
+        let (latitude, longitude) = answer["loc"].as_str()?.split_once(',')?;
+        degrees(&latitude.into()).zip(degrees(&longitude.into()))
+    });
     is_code.then_some(Told {
         ip: answer["ip"].as_str()?.parse().ok()?,
         place: Place {
@@ -47,7 +55,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_kinds_of_answers_are_read() {
+    fn every_kind_of_answer_is_read() {
         let one = br#"{ "ip": "198.51.100.20", "country_code": "US", "city": "Denver",
             "latitude": "39.7392", "longitude": "-104.9903", "timezone": "America/Denver",
             "organization_name": "Example, inc." }"#;
@@ -55,6 +63,9 @@ mod tests {
             "city": "Denver", "latitude": 39.7392, "longitude": -104.9903,
             "timezone": { "id": "America/Denver", "abbr": "MST" },
             "connection": { "org": "Example, inc." } }"#;
+        let third = br#"{ "ip": "198.51.100.20", "city": "Denver", "region": "Colorado",
+            "country": "US", "loc": "39.7392,-104.9903", "org": "AS64500 Example, inc.",
+            "timezone": "America/Denver" }"#;
         let told = read(one).unwrap();
         assert_eq!(told.ip.to_string(), "198.51.100.20");
         assert_eq!(
@@ -67,7 +78,8 @@ mod tests {
             told.place.point,
             Some(Point::from_degrees(39.7392, -104.9903))
         );
-        assert_eq!(read(other), Some(told));
+        assert_eq!(read(other).as_ref(), Some(&told));
+        assert_eq!(read(third), Some(told));
     }
 
     #[test]

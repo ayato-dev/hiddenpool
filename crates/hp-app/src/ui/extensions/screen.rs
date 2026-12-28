@@ -103,6 +103,7 @@ impl ExtensionsScreen {
                 }
             }),
             Self::hears_refusals(&add, |open| matches!(open, Opened::Add), cx),
+            Self::hears_refusals(&ready, |open| matches!(open, Opened::Ready), cx),
             cx.observe_in(&settings, window, |this, _, window, cx| {
                 // The language may have changed, and the field keeps its own copy of the text.
                 let placeholder = i18n::text("proxies.search", cx);

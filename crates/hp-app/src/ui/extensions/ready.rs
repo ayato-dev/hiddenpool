@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, Pixels, ScrollHandle, SharedString,
-    Subscription, Window, div, px,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Pixels, ScrollHandle,
+    SharedString, Subscription, Window, div, px,
 };
 use hp_domain::catalogue::{Category, ReadyBuild, ReadyExtension};
 use hp_domain::command::extensions::{ExtensionCatalogueAdd, ExtensionCatalogueAdded};
@@ -22,6 +22,7 @@ use hp_ui::{Icon, LogoPicture, Tone, metrics, tokens};
 
 use super::store::{Changed, ExtensionsStore};
 use super::words;
+use crate::ui::card::Refused;
 use crate::ui::{Ui, card, i18n, window};
 
 /// Lives as long as the page: what was pressed goes on while its window is closed.
@@ -40,6 +41,8 @@ pub struct Ready {
     focus: FocusHandle,
     _changes: Subscription,
 }
+
+impl EventEmitter<Refused> for Ready {}
 
 fn sign(category: Category) -> (Icon, Tone) {
     match category {
@@ -97,6 +100,7 @@ impl Ready {
                 this.adding.remove(&entry);
                 if let Some(problem) = &problem {
                     this.problems.insert(entry.clone(), problem.clone());
+                    cx.emit(Refused(problem.clone()));
                 }
                 if let Ok(ExtensionCatalogueAdded { added, .. }) = answer {
                     this.store
@@ -300,7 +304,7 @@ impl Render for Ready {
 
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{Modifiers, TestAppContext};
     use hp_domain::extension::Family;
 
     use super::*;
@@ -332,6 +336,16 @@ mod tests {
                 assert_eq!(ready.shown, None);
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn one_that_did_not_come_is_told_of_when_the_window_is_closed(cx: &mut TestAppContext) {
+        let mut page = Page::new(cx);
+        ready(&mut page);
+        let add = page.bounds("add-ublock-origin").center();
+        page.window.simulate_click(add, Modifiers::default());
+        page.press("escape");
+        assert_eq!(page.toasts(), 1);
     }
 
     #[gpui_kit::test]

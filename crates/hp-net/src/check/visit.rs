@@ -14,13 +14,26 @@ use crate::{Route, Target};
 
 const HTTPS: u16 = 443;
 const OPENS_IN: Duration = Duration::from_secs(20);
+/// How long a site has to open by itself. A slow one is not taken for one that is kept back.
+const OPENS_BY_ITSELF_IN: Duration = Duration::from_secs(10);
 /// How long a site may say nothing in the middle of its page.
 const SILENCE: Duration = Duration::from_secs(6);
 /// Some filters let the beginning of a page through, about 16 KB, and nothing after it.
 const ENOUGH: usize = 64 * 1024;
 
-/// Opens the first page of `site`.
-pub async fn visit(route: &Route, site: &Host) -> SiteAnswer {
+/// Opens the first page of `site` by the `plain` way and by the one `past` the filters.
+pub async fn visit(plain: &Route, past: &Route, site: &Host) -> SiteAnswer {
+    let by_itself = timeout(OPENS_BY_ITSELF_IN, open(plain, site, Trust::System));
+    let (by_itself, slipping) = tokio::join!(by_itself, open_soon(past, site));
+    match (by_itself, slipping) {
+        (Ok(SiteAnswer::Open), _) => SiteAnswer::Open,
+        (_, SiteAnswer::Open) => SiteAnswer::Slipped,
+        (_, answer) => answer,
+    }
+}
+
+/// Opens the first page of `site` this very way.
+pub async fn open_soon(route: &Route, site: &Host) -> SiteAnswer {
     let opened = timeout(OPENS_IN, open(route, site, Trust::System)).await;
     opened.unwrap_or(SiteAnswer::Closed)
 }
@@ -51,7 +64,6 @@ async fn open(route: &Route, site: &Host, trust: Trust) -> SiteAnswer {
         return SiteAnswer::Closed;
     }
     match read(&mut stream).await {
-        Page::Whole if route.has_slipped(&site.to_string()) => SiteAnswer::Slipped,
         Page::Whole => SiteAnswer::Open,
         Page::Part => SiteAnswer::Stuck,
         Page::Nothing => SiteAnswer::Closed,

@@ -33,11 +33,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::check::{Depth, Services, check, follow, glance, visit};
-use crate::here::Here;
+use crate::here::straight;
 use crate::port::listen_beside;
-use crate::{
-    Counts, Dialer, Entrance, Limits, Look, Opening, Route, Slips, Straight, System, Unexplored,
-};
+use crate::{Counts, Entrance, Limits, Look, Opening, Route, Slips, Straight, System, Unexplored};
 
 /// How often the application learns what has changed.
 const TICK: Duration = Duration::from_secs(1);
@@ -70,8 +68,7 @@ pub fn read_init(input: impl Read) -> io::Result<WorkerInit> {
 
 /// Works until the application says goodbye or nobody needs the route any more.
 pub async fn run(init: WorkerInit) -> WorkerExit {
-    let straight = Arc::new(|is_filtered| Arc::new(Here::now(is_filtered)) as Arc<dyn Dialer>);
-    run_with(init, straight, Services::default(), PATIENCE).await
+    run_with(init, straight(), Services::default(), PATIENCE).await
 }
 
 /// Like [`run`], with another straight way, other services to ask in a check and another
@@ -318,8 +315,9 @@ impl Worker {
 
     /// Looks which of these sites open, also past the filters of the provider.
     async fn visit(&self, wanted: SitesVisit) -> Result<Value, RpcError> {
-        let route = self.route()?.past_filters();
-        let visits = wanted.sites.iter().map(|site| visit(&route, site));
+        let route = self.route()?;
+        let (plain, past) = (route.slipping(None), route.slipping(Some(Arc::default())));
+        let visits = wanted.sites.iter().map(|site| visit(&plain, &past, site));
         to_value(&join_all(visits).await)
     }
 

@@ -5,7 +5,7 @@ mod place;
 pub(crate) mod stun;
 mod visit;
 
-pub use visit::visit;
+pub use visit::{open_soon, visit};
 
 use std::net::{IpAddr, Ipv6Addr};
 use std::pin::pin;

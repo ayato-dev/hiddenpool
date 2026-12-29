@@ -308,25 +308,11 @@ impl Route {
         }
     }
 
-    /// The straight way past the filters of the provider, whether this one goes there or not. Any
-    /// other way stays as it is.
-    pub fn past_filters(self: Arc<Self>) -> Arc<Self> {
+    /// The straight way with these `slips`, whatever this one has. Any other way stays as it is.
+    pub fn slipping(self: &Arc<Self>, slips: Option<Arc<Slips>>) -> Arc<Self> {
         match &self.0 {
-            Kind::Straight { begin, .. } => {
-                Arc::new(Self::straight(Arc::clone(begin), Some(Arc::default())))
-            }
-            Kind::Tunnel { .. } | Kind::Proxies(_) => self,
-        }
-    }
-
-    /// Whether the site `name` has opened only with a trick.
-    pub(crate) fn has_slipped(&self, name: &str) -> bool {
-        match &self.0 {
-            Kind::Straight { slips, .. } => {
-                let slips = slips.as_ref();
-                slips.is_some_and(|slips| slips.helps(name).is_some())
-            }
-            Kind::Tunnel { .. } | Kind::Proxies(_) => false,
+            Kind::Straight { begin, .. } => Arc::new(Self::straight(Arc::clone(begin), slips)),
+            Kind::Tunnel { .. } | Kind::Proxies(_) => Arc::clone(self),
         }
     }
 

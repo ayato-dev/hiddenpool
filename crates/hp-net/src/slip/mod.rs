@@ -53,9 +53,18 @@ pub struct Slips {
     known: Mutex<HashMap<String, Known>>,
     /// Another site of the same filter most likely needs the same.
     latest: Mutex<Option<Trick>>,
+    /// Nothing else is tried: to find out what this one does to a filter.
+    only: Option<Trick>,
 }
 
 impl Slips {
+    pub fn only(trick: Trick) -> Self {
+        Self {
+            only: Some(trick),
+            ..Self::default()
+        }
+    }
+
     /// A connection to the site `name` by what `open` opens. `first`: the first of these.
     pub fn slip<F>(
         self: Arc<Self>,
@@ -158,6 +167,9 @@ impl Slips {
 
     /// In which order the words are said. `None`: as they are.
     fn ways(&self, name: &str) -> Vec<Option<Trick>> {
+        if self.only.is_some() {
+            return vec![self.only];
+        }
         let mut ways = match self.known().get(site_of(name)) {
             Some(Known::Hopeless(until)) if Instant::now() < *until => return vec![None],
             Some(Known::Helps(trick)) => vec![Some(*trick), None],

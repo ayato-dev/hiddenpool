@@ -6,7 +6,7 @@
 
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket as StdUdpSocket};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
@@ -15,6 +15,7 @@ use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
 use hp_platform::net::{own_ipv4, own_ipv6};
 
+use crate::Straight;
 use crate::dial::{Dialer, System, prepared};
 use crate::names::Names;
 
@@ -30,6 +31,11 @@ pub struct Here {
     is_near: bool,
     seen: Mutex<Seen>,
     names: Names,
+}
+
+/// The straight way of this computer.
+pub fn straight() -> Straight {
+    Arc::new(|is_filtered| Arc::new(Here::now(is_filtered)))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -185,10 +191,7 @@ mod tests {
 
         use crate::check::{Depth, Services, check};
 
-        let route = crate::Route::straight(
-            std::sync::Arc::new(|_| std::sync::Arc::new(Here::now(false))),
-            None,
-        );
+        let route = crate::Route::straight(straight(), None);
         let report = check(&route, &Services::default().own, Depth::LAUNCH, 0).await;
         assert!(report.ip().is_some(), "{:?}", report.problem);
         assert_ne!(report.datagrams, DatagramCheck::No);

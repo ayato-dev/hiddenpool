@@ -24,6 +24,7 @@ pub mod world;
 
 pub use dial::{Dialer, System};
 pub use entrance::{Counts, Entrance, Limits, Look, Opening};
+pub use here::straight;
 pub use policy::allows;
 pub use route::{BadHop, Explored, Route, Straight, Stream, Unexplored};
 pub use slip::{Slips, Trick};

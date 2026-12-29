@@ -153,7 +153,7 @@ async fn a_site_kept_back_opens_with_the_first_trick_that_helps() {
 async fn a_site_never_sees_the_byte_that_misleads_a_filter() {
     let tried = Arc::new(AtomicUsize::new(0));
     let tries = Arc::clone(&tried);
-    let is_last = move |_: &[u8]| tries.fetch_add(1, Ordering::Relaxed) == 4;
+    let is_last = move |_: &[u8]| tries.fetch_add(1, Ordering::Relaxed) == Trick::ALL.len();
     let (site, entrance, slips) = Site::behind(is_last, false).await;
     assert!(opens(&entrance, NAME).await);
     assert_eq!(slips.helps(NAME), Some(Trick::Urgent));

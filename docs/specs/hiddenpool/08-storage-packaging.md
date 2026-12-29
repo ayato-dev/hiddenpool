@@ -598,6 +598,7 @@ UI, MCP,  │ async-методы с типами: store.profiles().trash(ids) и
 | Ключ | Тип | По умолчанию | Раздел |
 |---|---|---|---|
 | `launch.direct_policy` | `allow`, `ask` или `deny`: запуск профиля с маршрутом Direct | `ask` | 01-architecture §4.3, §13 |
+| `network.past_filters` | Без прокси идти мимо фильтров провайдера | `false` | 03-network §6.4 |
 | `trash.retention_days` | 1, 7, 30, 90 или `null` (не удалять сам) | 30 | 5 |
 | `backup.daily` | bool | `true` | 2.11 |
 | `updates.auto_check` | bool | `true` | 7.1 |

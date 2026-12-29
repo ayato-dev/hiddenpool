@@ -5,6 +5,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com), and versions f
 
 ## Unreleased
 
+### Added
+
+- "Bypass blocking" in Settings, Network: without a proxy, sites that the provider keeps back by their name open, on Windows and on a Mac, without a driver. It finds by itself what helps and leaves other sites alone. "Check sites" shows which sites open, which need the bypass and which need a proxy. It does not hide the IP address and does not help where the address of a site is blocked.
+
 ### Fixed
 
 - A profile whose proxy does not work did not open and only its row said why. A window tells the reason now: try again, or choose another proxy, and the profile opens with it.

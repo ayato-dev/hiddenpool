@@ -434,7 +434,7 @@ async fn a_browser_found_again_is_closed_only_when_its_helpers_have_written_ever
 async fn sites_are_looked_at_without_a_proxy() {
     let core = core_with_browser().await;
     // The second one is there and does not speak TLS.
-    let sites = json!({ "sites": ["nobody.test", "map.test"] });
+    let sites = json!({ "sites": ["nobody.test", "own-a.test"] });
     let answers = ask(&core, "sites_check", sites).await.unwrap();
     assert_eq!(answers, json!(["not_found", "closed"]));
 }

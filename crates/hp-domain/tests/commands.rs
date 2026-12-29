@@ -89,6 +89,7 @@ fn names_are_unique_and_match_the_request_constants() {
         "tab_id": "t1", "direction": "back", "keys": "Enter", "options": [], "accept": true,
         "script": "", "reason": "a", "is_taken": true, "preset_id": id,
         "path": "C:/a", "entry": "a", "create": { "name": "A", "engine": "aliasmode" },
+        "sites": ["a.example"],
     });
     for n in CommandName::ALL {
         let mut params = params.clone();

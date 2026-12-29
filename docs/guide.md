@@ -78,6 +78,8 @@ You can open a profile without a proxy. Sites will see the IP address of your co
 
 If your computer is connected to a VPN, profiles without a proxy go through it. So do their DNS queries: they go to the VPN's own DNS server or, if it has none, to Cloudflare, Google or Quad9 through the VPN. Your provider doesn't see them.
 
+If your provider keeps some sites from opening, there is **Bypass blocking** in the settings, under **Network**. It works only without a proxy and a VPN, and it doesn't hide your IP address. **Check sites** shows which sites it helps with and which need a proxy.
+
 ## Fingerprints
 
 A fingerprint is created together with the profile, and its language and time zone follow the country of the proxy. When you create a profile, choose a device:

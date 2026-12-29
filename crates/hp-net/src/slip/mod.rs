@@ -1,5 +1,5 @@
 //! Past a filter of the provider that looks for names of sites in the first words of a browser
-//! (03 §13). The site gets the very same bytes: only the packets they come in are cut otherwise,
+//! (03 §6.4). The site gets the very same bytes: only the packets they come in are cut otherwise,
 //! so that the filter does not find the name. Nobody else stands on the way, and the site sees the
 //! address of this computer.
 //!

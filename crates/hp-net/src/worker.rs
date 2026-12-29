@@ -33,7 +33,9 @@ use zeroize::Zeroizing;
 use crate::check::{Depth, Services, check, follow, glance};
 use crate::here::Here;
 use crate::port::listen_beside;
-use crate::{Counts, Dialer, Entrance, Limits, Look, Opening, Route, Straight, System, Unexplored};
+use crate::{
+    Counts, Dialer, Entrance, Limits, Look, Opening, Route, Slips, Straight, System, Unexplored,
+};
 
 /// How often the application learns what has changed.
 const TICK: Duration = Duration::from_secs(1);
@@ -66,7 +68,8 @@ pub fn read_init(input: impl Read) -> io::Result<WorkerInit> {
 
 /// Works until the application says goodbye or nobody needs the route any more.
 pub async fn run(init: WorkerInit) -> WorkerExit {
-    let straight = Arc::new(|| Arc::new(Here::now()) as Arc<dyn Dialer>);
+    let is_filtered = init.is_filtered;
+    let straight = Arc::new(move || Arc::new(Here::now(is_filtered)) as Arc<dyn Dialer>);
     run_with(init, straight, Services::default(), PATIENCE).await
 }
 
@@ -93,6 +96,7 @@ pub async fn run_with(
         folder: init.folder,
         route: OnceLock::new(),
         straight,
+        slips: init.is_filtered.then(Arc::default),
         services,
         patience,
         everywhere: Arc::new(Semaphore::new(Limits::CONNECTIONS_EVERYWHERE)),
@@ -132,6 +136,7 @@ struct Worker {
     folder: PathBuf,
     route: OnceLock<Arc<Route>>,
     straight: Straight,
+    slips: Option<Arc<Slips>>,
     services: Services,
     patience: Duration,
     everywhere: Arc<Semaphore>,
@@ -264,7 +269,7 @@ impl Worker {
             let dialer = Arc::new(System);
             let route = match waiting {
                 FullWay::Proxies(hops) if hops.is_empty() => {
-                    Route::straight(Arc::clone(&self.straight))
+                    Route::straight(Arc::clone(&self.straight), self.slips.clone())
                 }
                 FullWay::Proxies(hops) => {
                     let copies = hops.iter().map(copy_of).collect();

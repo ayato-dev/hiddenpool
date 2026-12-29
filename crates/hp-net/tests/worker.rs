@@ -50,6 +50,7 @@ fn start_among(
         way: hp_domain::route::FullWay::Proxies(hops),
         program: None,
         folder: "tor".into(),
+        is_filtered: false,
     };
     // As it goes through the standard input of a real process.
     let bytes = init.expose_for_bootstrap().unwrap();

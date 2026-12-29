@@ -69,6 +69,10 @@ name = "entrance"
 required-features = ["test-support"]
 
 [[test]]
+name = "slip"
+required-features = ["test-support"]
+
+[[test]]
 name = "check"
 required-features = ["test-support"]
 

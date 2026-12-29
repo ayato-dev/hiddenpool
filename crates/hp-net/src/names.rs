@@ -278,6 +278,8 @@ pub enum Silence {
 pub struct Names {
     /// Of the network the pages go by.
     near: Vec<SocketAddr>,
+    /// These servers may lie, so they are asked only where nobody else answers.
+    are_near_last: bool,
     services: Vec<(String, SocketAddr)>,
     trust: Trust,
     known: Known,
@@ -303,9 +305,21 @@ impl Names {
         }
     }
 
+    /// Like [`Names::new`], where the provider may keep the names of sites back. The services are
+    /// called by their addresses: their own names would stand in the first words to them.
+    pub fn past_filters(near: Vec<IpAddr>) -> Self {
+        let services = SERVICES.map(|(_, ip)| (ip.to_string(), (ip, 443).into()));
+        Self {
+            services: services.into(),
+            are_near_last: true,
+            ..Self::new(near)
+        }
+    }
+
     pub fn of(services: Vec<(String, SocketAddr)>, trust: Trust) -> Self {
         Self {
             near: Vec::new(),
+            are_near_last: false,
             services,
             trust,
             known: Known::default(),
@@ -342,14 +356,16 @@ impl Names {
         }
         let mut search = Search::new(name, has_six).ok_or(Silence::OfOne)?;
         let are_near_resting = self.near().is_resting();
-        if !are_near_resting {
+        let is_later = self.are_near_last || are_near_resting;
+        if !is_later {
             self.ask_near(network, &mut search).await;
         }
         if !search.is_enough() {
             let is_told = self.ask_services(network, &mut search).await;
             // Whoever has answered before is asked all the same when nobody else is there: the
             // whole network may have been away for a moment.
-            if !is_told && are_near_resting && self.near().heard_at.is_some() {
+            let may_answer = !are_near_resting || self.near().heard_at.is_some();
+            if !is_told && is_later && may_answer {
                 self.ask_near(network, &mut search).await;
             }
         }
@@ -502,7 +518,7 @@ impl Line {
     ) -> Option<Self> {
         let stream = network.call(address).await.ok()?;
         let connector = tls::speaking(trust, &[b"h2"]).ok()?;
-        let name = Host::Name(service.to_owned());
+        let name: Host = service.parse().ok()?;
         let stream = tls::wrap(&connector, &name, stream).await.ok()?;
         let handshake = http2::handshake(TokioExecutor::new(), TokioIo::new(stream));
         let (sender, connection) = handshake.await.ok()?;

@@ -64,6 +64,9 @@ pub struct WorkerInit {
     /// A folder of the route for what this program has to remember.
     #[serde(default)]
     pub folder: PathBuf,
+    /// Without a proxy, the provider may keep sites back, and the way goes past its filters.
+    #[serde(default)]
+    pub is_filtered: bool,
 }
 
 impl WorkerInit {

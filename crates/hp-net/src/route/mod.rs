@@ -8,6 +8,7 @@ mod socks4;
 mod socks5;
 
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +34,7 @@ use crate::Target;
 use crate::dial::{self, Dialer, Miss};
 use crate::policy::{self, Closed};
 use crate::program::{Program, tor, xray};
+use crate::slip::Slips;
 use crate::tls::{self, NoTls, Trust};
 use crate::tunnel::Tunnel;
 
@@ -74,6 +76,8 @@ enum Kind {
         dialer: Arc<dyn Dialer>,
         /// Begins it anew for every entrance.
         begin: Straight,
+        /// Goes past the filters of the provider.
+        slips: Option<Arc<Slips>>,
     },
     Tunnel {
         tunnel: Arc<Tunnel>,
@@ -90,6 +94,15 @@ impl fmt::Debug for Route {
             Kind::Proxies(_) => "Proxies",
         })
     }
+}
+
+/// Another connection to the same site, unless the computer has moved meanwhile.
+async fn reach_again(dialer: Arc<dyn Dialer>, target: Target) -> io::Result<TcpStream> {
+    if dialer.is_gone() {
+        return Err(io::ErrorKind::AddrNotAvailable.into());
+    }
+    let reached = dial::reach(&*dialer, &target, policy::sift).await;
+    reached.map_err(|_| io::ErrorKind::HostUnreachable.into())
 }
 
 /// A proxy with everything prepared to speak to it.
@@ -109,10 +122,12 @@ enum Kit {
 
 impl Route {
     /// Straight to the site, for every entrance from where this computer is when it opens.
-    pub fn straight(begin: Straight) -> Self {
+    /// `slips`: goes past the filters of the provider.
+    pub fn straight(begin: Straight, slips: Option<Arc<Slips>>) -> Self {
         Self(Kind::Straight {
             dialer: begin(),
             begin,
+            slips,
         })
     }
 
@@ -174,7 +189,9 @@ impl Route {
     /// where this computer is now.
     pub fn apart(self: Arc<Self>, listener_id: Uuid) -> Arc<Self> {
         let apart = match &self.0 {
-            Kind::Straight { begin, .. } => Some(Self::straight(Arc::clone(begin))),
+            Kind::Straight { begin, slips, .. } => {
+                Some(Self::straight(Arc::clone(begin), slips.clone()))
+            }
             Kind::Tunnel { .. } => None,
             Kind::Proxies(proxies) => proxies.apart(listener_id).map(Self::from),
         };
@@ -249,11 +266,17 @@ impl Route {
             return Err(problem(NetProblem::Moved));
         }
         match &self.0 {
-            Kind::Straight { dialer, .. } => {
-                match dial::reach(&**dialer, target, policy::sift).await {
-                    Ok(stream) => Ok(Box::new(stream)),
-                    Err(miss) => Err(problem(miss.of_site())),
-                }
+            Kind::Straight { dialer, slips, .. } => {
+                let reached = dial::reach(&**dialer, target, policy::sift).await;
+                let site = reached.map_err(|miss| problem(miss.of_site()))?;
+                // A VPN of the computer has no filter of the provider behind it.
+                let slips = slips.as_ref().filter(|_| !dialer.is_near());
+                let (Some(slips), Host::Name(name)) = (slips, &target.host) else {
+                    return Ok(Box::new(site));
+                };
+                let (dialer, target) = (Arc::clone(dialer), target.clone());
+                let again = move || reach_again(Arc::clone(&dialer), target.clone());
+                Ok(Box::new(Arc::clone(slips).slip(name.clone(), site, again)))
             }
             Kind::Tunnel { tunnel, has_six } => {
                 tunnel.connect(target, *has_six).await.map_err(problem)

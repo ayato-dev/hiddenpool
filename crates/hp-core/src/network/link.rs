@@ -102,6 +102,7 @@ impl Link {
             way,
             program,
             folder: home.tor.join(route_id.to_string()),
+            is_filtered: false,
         };
         let spec = SpawnSpec {
             program: home.program.clone(),

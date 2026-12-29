@@ -497,7 +497,7 @@ mod tests {
 
     #[tokio::test]
     async fn what_was_opened_during_a_hold_that_is_over_is_opened_again() {
-        let route = Arc::new(Route::straight(Arc::new(|| Arc::new(System))));
+        let route = Arc::new(Route::straight(Arc::new(|| Arc::new(System)), None));
         let listener = hp_platform::net::listen_on_loopback(0).unwrap();
         let limits = Limits::new(Arc::new(Semaphore::new(1)));
         let probes = Probes {

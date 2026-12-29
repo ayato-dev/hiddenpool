@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::check::{Page, Probes, Services};
-use crate::{Dialer, Entrance, Limits, Opening, Route, System, Target};
+use crate::{Dialer, Entrance, Limits, Opening, Route, Slips, Straight, System, Target};
 use futures::future::BoxFuture;
 use hp_domain::Secret;
 use hp_domain::host::Host;
@@ -733,8 +733,14 @@ pub fn named_hop(kind: Kind, host: &str, port: u16, login: &str, password: &str)
 
 /// Without any proxy, as the `spy` sees it.
 pub fn straight(spy: &Spy) -> Arc<Route> {
+    straight_past(spy, None)
+}
+
+/// The same with the ways past the filters of a provider.
+pub fn straight_past(spy: &Spy, slips: Option<Arc<Slips>>) -> Arc<Route> {
     let spy = spy.clone();
-    Arc::new(Route::straight(Arc::new(move || Arc::new(spy.clone()))))
+    let begin: Straight = Arc::new(move || Arc::new(spy.clone()));
+    Arc::new(Route::straight(begin, slips))
 }
 
 pub fn through(spy: &Spy, hops: Vec<Hop>) -> Arc<Route> {

@@ -41,13 +41,19 @@ enum Seen {
 }
 
 impl Here {
-    /// Sends nothing: the system only tells where it would send from.
-    pub fn now() -> Self {
+    /// Sends nothing: the system only tells where it would send from. `is_filtered`: the provider
+    /// may keep sites back.
+    pub fn now(is_filtered: bool) -> Self {
         let (four, six) = (own_ipv4(), own_ipv6());
         // Many a VPN carries only IPv4, and IPv6 goes past it from the real address.
         let goes_along =
             |six: &IpAddr| four.is_none_or(|four| hp_platform::net::share_adapter(four, *six));
-        Self::at(four, six.filter(goes_along))
+        let here = Self::at(four, six.filter(goes_along));
+        if here.is_near || !is_filtered {
+            return here;
+        }
+        let names = Names::past_filters(four.map_or_else(Vec::new, hp_platform::net::name_servers));
+        Self { names, ..here }
     }
 
     fn at(four: Option<IpAddr>, six: Option<IpAddr>) -> Self {
@@ -179,8 +185,10 @@ mod tests {
 
         use crate::check::{Depth, Services, check};
 
-        let route =
-            crate::Route::straight(std::sync::Arc::new(|| std::sync::Arc::new(Here::now())));
+        let route = crate::Route::straight(
+            std::sync::Arc::new(|| std::sync::Arc::new(Here::now(false))),
+            None,
+        );
         let report = check(&route, &Services::default().own, Depth::LAUNCH, 0).await;
         assert!(report.ip().is_some(), "{:?}", report.problem);
         assert_ne!(report.datagrams, DatagramCheck::No);

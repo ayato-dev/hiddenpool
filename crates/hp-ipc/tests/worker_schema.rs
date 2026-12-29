@@ -121,6 +121,7 @@ fn the_password_goes_only_into_the_start() {
         }]),
         program: None,
         folder: "tor".into(),
+        is_filtered: false,
     };
     assert!(!format!("{init:?}").contains("s3cret"));
     let bytes = init.expose_for_bootstrap().unwrap();

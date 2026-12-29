@@ -15,7 +15,7 @@ use crate::tls::{self, Trust};
 use crate::{Route, Stream};
 
 /// What the most ordinary program of this kind says.
-const AGENT: &str = "curl/8.9.1";
+pub const AGENT: &str = "curl/8.9.1";
 
 pub struct Answer {
     pub first_byte: Instant,

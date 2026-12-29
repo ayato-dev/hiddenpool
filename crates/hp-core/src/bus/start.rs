@@ -91,16 +91,13 @@ impl Core {
             &deps.env,
             &instance,
         );
-        let routes = RoutesService::new(
-            deps.store.clone(),
-            vault.clone(),
-            events.clone(),
-            deps.system_proxy,
-        );
+        let proxy = deps.system_proxy;
+        let routes = RoutesService::new(deps.store.clone(), vault.clone(), events.clone(), proxy);
         let network = NetworkService::new(
             &deps.env,
             instance,
             routes.clone(),
+            deps.settings.clone(),
             Arc::clone(&state),
             events.clone(),
         );

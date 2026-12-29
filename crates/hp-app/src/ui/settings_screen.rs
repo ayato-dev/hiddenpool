@@ -24,8 +24,8 @@ use super::list_page::low_island;
 use super::page_head::page_head;
 use super::section::Section;
 use super::settings_controls::{
-    bin_days, button, change, closings, direct_policies, download_route, folder_row, languages,
-    places_row, switch, theme_row,
+    bin_days, button, change, closings, direct_policies, download_route, filters_row, folder_row,
+    languages, places_row, switch, theme_row,
 };
 use super::settings_store::{Setting, SettingsStore};
 use super::sounds::{self, Sound};
@@ -66,7 +66,7 @@ impl Part {
         match self {
             Self::Look => &[Row::Theme, Row::Language, Row::Sounds],
             Self::Work => &[Row::Autostart, Row::Closing, Row::Shortcuts],
-            Self::Network => &[Row::Direct, Row::Downloads, Row::Places],
+            Self::Network => &[Row::Direct, Row::Filters, Row::Downloads, Row::Places],
             Self::Storage => &[Row::Copies, Row::Restore, Row::Bin, Row::Folders],
             Self::Diagnostics => &[Row::VerboseLog, Row::Logs, Row::Report],
             Self::About => &[
@@ -91,6 +91,7 @@ enum Row {
     Closing,
     Shortcuts,
     Direct,
+    Filters,
     Downloads,
     Places,
     Copies,
@@ -122,6 +123,7 @@ impl Row {
             Self::Closing => "settings.closing.title",
             Self::Shortcuts => "settings.shortcuts.title",
             Self::Direct => "settings.direct.title",
+            Self::Filters => "settings.filters.title",
             Self::Downloads => "settings.downloads.title",
             Self::Places => "settings.places.title",
             Self::Copies => "settings.copies.title",
@@ -363,6 +365,7 @@ impl SettingsScreen {
                 .note(problem(Setting::Direct, cx))
                 .child(direct_policies(title, cx))
                 .into_any_element(),
+            Row::Filters => filters_row(title, problem(Setting::Filters, cx), cx),
             Row::Downloads => {
                 let is_proxied = SettingsStore::db(cx).network_app_route.is_some();
                 let hint =

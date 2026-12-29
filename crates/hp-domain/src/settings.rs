@@ -58,6 +58,9 @@ pub struct Settings {
     /// The proxy the program itself downloads through; `None` means straight.
     #[serde(rename = "network.app_route")]
     pub network_app_route: Option<RouteId>,
+    /// Without a proxy, go past the filters of the provider.
+    #[serde(rename = "network.past_filters")]
+    pub network_past_filters: bool,
     /// 1, 7, 30 or 90 days; `None` means never purge.
     #[serde(rename = "trash.retention_days")]
     pub trash_retention_days: Option<u16>,
@@ -76,6 +79,7 @@ impl Default for Settings {
             mcp_port: 47811,
             launch_direct_policy: DirectPolicy::Ask,
             network_app_route: None,
+            network_past_filters: false,
             trash_retention_days: Some(30),
             backup_daily: true,
             updates_auto_check: true,

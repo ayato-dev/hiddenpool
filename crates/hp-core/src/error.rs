@@ -59,6 +59,8 @@ pub enum CoreError {
     Pages(#[from] PagesError),
     #[error("the system gives no random numbers")]
     NoRandomness,
+    #[error("no network process starts")]
+    NoNetwork,
     #[error("the browser of profile {0} is open")]
     ProfileRunning(ProfileId),
     #[error("an operation goes on")]

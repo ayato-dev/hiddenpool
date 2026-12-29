@@ -7,14 +7,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hp_domain::RouteId;
-use hp_domain::route::{CheckReport, FullWay, HopProblem};
+use hp_domain::route::{CheckReport, FullWay, HopProblem, SiteAnswer};
 use hp_ipc::rpc::MAX_IN_FLIGHT;
 use hp_ipc::server::{HELLO, parse_params, to_value};
 use hp_ipc::worker::{
     AttachHolder, HEALTH, Hello, Holder, LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_OPEN,
     LISTENER_SHUT, LONGEST_FRAME, ListenerClose, ListenerOpen, ListenerOpened, ListenerShut,
     ListenerState, Listeners, MAJOR, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck,
-    RouteStart, RouteStarted, SHUTDOWN, STATE_DUMP, WorkerInit,
+    RouteStart, RouteStarted, SHUTDOWN, SITES_VISIT, STATE_DUMP, SitesVisit, WorkerInit,
 };
 use hp_ipc::{IpcError, RpcClient, RpcRequest};
 use hp_platform::PlatformError;
@@ -84,6 +84,7 @@ impl Link {
         (route_id, way_id): (RouteId, Uuid),
         way: FullWay,
         program: Option<PathBuf>,
+        is_filtered: bool,
     ) -> Result<(Self, Told, WorkerRecord), NoLink> {
         let system_proxy = match &way {
             FullWay::Proxies(hops) if route_id == RouteId::DIRECT => {
@@ -102,7 +103,7 @@ impl Link {
             way,
             program,
             folder: home.tor.join(route_id.to_string()),
-            is_filtered: false,
+            is_filtered,
         };
         let spec = SpawnSpec {
             program: home.program.clone(),
@@ -214,6 +215,19 @@ impl Link {
             let _turn = checks.acquire().await;
             let params = to_value(&wanted).map_err(IpcError::Rpc)?;
             let answer = client.call(ROUTE_CHECK, params, CHECKS_IN).await?;
+            parse_params(answer).map_err(IpcError::Rpc)
+        }
+    }
+
+    /// Which of these sites open.
+    pub fn visit(
+        &self,
+        wanted: SitesVisit,
+    ) -> impl Future<Output = Result<Vec<SiteAnswer>, IpcError>> + Send + 'static {
+        let client = Arc::clone(&self.client);
+        async move {
+            let params = to_value(&wanted).map_err(IpcError::Rpc)?;
+            let answer = client.call(SITES_VISIT, params, CHECKS_IN).await?;
             parse_params(answer).map_err(IpcError::Rpc)
         }
     }

@@ -170,6 +170,10 @@ settings:
     ask: "Ask"
     allow: "Allow"
     deny: "Block"
+  filters:
+    title: "Bypass blocking"
+    hint: "For profiles without a proxy. Sites see the real IP address."
+    check: "Check sites"
   downloads:
     title: "Proxy for downloads"
     hint: "Browsers, extensions, subscriptions, updates and the GeoIP database are downloaded through it. One browser takes up to 1.3\u00a0GB."
@@ -1152,6 +1156,20 @@ gate:
     change: "%{own}, will be %{wanted}"
     as_is: "Open anyway"
     fit: "Fix"
+
+sites:
+  title: "Site check"
+  videos: "YouTube videos"
+  other: "Another site"
+  not_a_site: "Enter the address of a site, such as example.com."
+  looking: "Checking…"
+  open: "Opens"
+  slipped: "Opens with the bypass"
+  stuck: "Breaks off. A proxy or a VPN is needed"
+  replaced: "The provider replaces the site"
+  closed: "Does not open"
+  not_found: "Address not found"
+  turn_on: "Turn on the bypass"
 
 language:
   ar: "Arabic"

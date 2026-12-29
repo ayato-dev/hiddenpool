@@ -3,6 +3,9 @@
 pub(crate) mod http;
 mod place;
 pub(crate) mod stun;
+mod visit;
+
+pub use visit::visit;
 
 use std::net::{IpAddr, Ipv6Addr};
 use std::pin::pin;

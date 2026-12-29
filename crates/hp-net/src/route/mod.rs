@@ -43,8 +43,9 @@ const SERVER_ANSWERS: Duration = Duration::from_secs(8);
 /// How long the others wait in Tor for the first connection.
 const FOLLOWS: Duration = Duration::from_secs(5);
 
-/// Gives the straight way of one entrance. It may keep to what this computer is at that moment.
-pub type Straight = Arc<dyn Fn() -> Arc<dyn Dialer> + Send + Sync>;
+/// Gives the straight way of one entrance. It may keep to what this computer is at that moment. It
+/// is told whether it goes past the filters of the provider.
+pub type Straight = Arc<dyn Fn(bool) -> Arc<dyn Dialer> + Send + Sync>;
 
 /// A connection, whatever is under it.
 pub type Stream = Box<dyn Duplex>;
@@ -125,7 +126,7 @@ impl Route {
     /// `slips`: goes past the filters of the provider.
     pub fn straight(begin: Straight, slips: Option<Arc<Slips>>) -> Self {
         Self(Kind::Straight {
-            dialer: begin(),
+            dialer: begin(slips.is_some()),
             begin,
             slips,
         })
@@ -304,6 +305,28 @@ impl Route {
             Kind::Straight { dialer, .. } => dialer.is_near(),
             Kind::Tunnel { .. } => false,
             Kind::Proxies(proxies) => proxies.is_near(),
+        }
+    }
+
+    /// The straight way past the filters of the provider, whether this one goes there or not. Any
+    /// other way stays as it is.
+    pub fn past_filters(self: Arc<Self>) -> Arc<Self> {
+        match &self.0 {
+            Kind::Straight { begin, .. } => {
+                Arc::new(Self::straight(Arc::clone(begin), Some(Arc::default())))
+            }
+            Kind::Tunnel { .. } | Kind::Proxies(_) => self,
+        }
+    }
+
+    /// Whether the site `name` has opened only with a trick.
+    pub(crate) fn has_slipped(&self, name: &str) -> bool {
+        match &self.0 {
+            Kind::Straight { slips, .. } => {
+                let slips = slips.as_ref();
+                slips.is_some_and(|slips| slips.helps(name).is_some())
+            }
+            Kind::Tunnel { .. } | Kind::Proxies(_) => false,
         }
     }
 

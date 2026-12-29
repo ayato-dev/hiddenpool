@@ -186,7 +186,7 @@ mod tests {
         use crate::check::{Depth, Services, check};
 
         let route = crate::Route::straight(
-            std::sync::Arc::new(|| std::sync::Arc::new(Here::now(false))),
+            std::sync::Arc::new(|_| std::sync::Arc::new(Here::now(false))),
             None,
         );
         let report = check(&route, &Services::default().own, Depth::LAUNCH, 0).await;

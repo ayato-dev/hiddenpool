@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use hp_domain::RouteId;
 use hp_domain::profile::EngineId;
-use hp_domain::route::{CheckReport, NetProblem, Proxy};
+use hp_domain::route::{CheckReport, NetProblem, Proxy, SiteAnswer};
 use hp_domain::session::{LaunchProblem, NetworkState};
 use hp_ipc::worker::{
     CheckDepth, Holder, ListenerOpen, ListenerState, Listeners, PORT_UNAVAILABLE, RouteCheck,
-    STATS_TICK,
+    STATS_TICK, SitesVisit,
 };
 use hp_ipc::{IpcError, RpcRequest};
 use hp_platform::sync::lock;
@@ -74,6 +74,11 @@ pub(super) enum Ask {
     Check {
         wanted: RouteCheck,
         reply: oneshot::Sender<Result<CheckReport, LaunchProblem>>,
+    },
+    Visit {
+        wanted: SitesVisit,
+        /// It goes when nobody can tell.
+        reply: oneshot::Sender<Vec<SiteAnswer>>,
     },
     /// A check that was asked for has come to its end.
     Checked(CheckDepth),
@@ -303,6 +308,21 @@ impl Way {
                     }
                 }
             }
+            Ask::Visit { wanted, reply } => {
+                let visit = self.linked().await.map(|link| link.visit(wanted));
+                if let (Ok(visit), Some(own)) = (visit, self.own.upgrade()) {
+                    self.checking += 1;
+                    tokio::spawn(async move {
+                        match visit.await {
+                            Ok(answers) => {
+                                let _ = reply.send(answers);
+                            }
+                            Err(error) => tracing::error!(%error, "no site was looked at"),
+                        }
+                        let _ = own.send(Ask::Checked(CheckDepth::Full));
+                    });
+                }
+            }
             Ask::Checked(depth) => {
                 self.checking = self.checking.saturating_sub(1);
                 // Whoever checks thousands of proxies needs none of them now.
@@ -333,7 +353,9 @@ impl Way {
                 self.begins_slowly = way.program() == Some(EngineId::TOR);
                 let program = self.shared.program(way.program()).await?;
                 let ids = (self.route_id, self.id);
-                let started = Link::start(&self.shared.home, ids, way, program).await;
+                let is_filtered = self.shared.is_filtered(self.route_id).await;
+                let home = &self.shared.home;
+                let started = Link::start(home, ids, way, program, is_filtered).await;
                 let (new, told, record) = started.map_err(|error| {
                     tracing::error!(%error, route = %self.route_id, "no network process");
                     LaunchProblem::NoNetwork
@@ -737,6 +759,7 @@ fn lost_port(error: &IpcError) -> LaunchProblem {
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use hp_domain::SystemClock;
+    use hp_domain::settings::{FileSettings, Settings};
     use hp_platform::paths::{AppMode, DataRoots};
     use hp_platform::test_support::MemoryKeychain;
     use hp_store::{Store, Vault};
@@ -747,6 +770,7 @@ mod tests {
     use crate::network::NetworkService;
     use crate::routes::RoutesService;
     use crate::run_state::StateFile;
+    use crate::settings::SettingsService;
 
     /// The browser goes on for a moment, and nobody else may get its port meanwhile.
     #[tokio::test]
@@ -764,9 +788,15 @@ mod tests {
             commit: "",
             built_at: None,
         };
+        let settings = SettingsService::new(
+            store.settings(),
+            dir.path().join("settings.toml"),
+            FileSettings::default(),
+            Settings::default(),
+        );
         let routes = RoutesService::new(store, vault, events.clone(), || None);
         let state = Arc::new(StateFile::open(dir.path()));
-        let network = NetworkService::new(&env, "0123".to_owned(), routes, state, events);
+        let network = NetworkService::new(&env, "0123".to_owned(), routes, settings, state, events);
 
         let shared = Arc::clone(&network.shared);
         let (mut way, _asks) = Way::new(shared, RouteId::DIRECT);

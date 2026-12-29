@@ -20,6 +20,22 @@ pub enum Exit {
     Unknown { answers: u8 },
 }
 
+/// Whether a site opens without a proxy. Many a provider keeps some of them back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteAnswer {
+    Open,
+    /// Only past the filter of the provider.
+    Slipped,
+    /// The beginning comes, and nothing after it.
+    Stuck,
+    /// Somebody else answers in its place.
+    Replaced,
+    Closed,
+    /// Nobody knows its address.
+    NotFound,
+}
+
 /// Whether datagrams come back. `WebRTC` and HTTP/3 need them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "datagrams", rename_all = "snake_case")]

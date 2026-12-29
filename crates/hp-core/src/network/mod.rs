@@ -16,10 +16,11 @@ use std::time::Duration;
 
 use hp_domain::RouteId;
 use hp_domain::event::CoreEvent;
+use hp_domain::host::Host;
 use hp_domain::profile::EngineId;
-use hp_domain::route::{CheckReport, HopProblem, NetProblem, Proxy};
+use hp_domain::route::{CheckReport, HopProblem, NetProblem, Proxy, SiteAnswer};
 use hp_domain::session::{LaunchProblem, NetworkState};
-use hp_ipc::worker::{Holder, RouteCheck};
+use hp_ipc::worker::{Holder, RouteCheck, SitesVisit};
 use hp_platform::files::remove;
 use hp_platform::process::Identity;
 use hp_platform::sync::lock;
@@ -28,9 +29,11 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::app_env::AppEnv;
+use crate::error::CoreError;
 use crate::events::Events;
 use crate::routes::RoutesService;
 use crate::run_state::{EntranceRecord, StateFile, WorkerRecord};
+use crate::settings::SettingsService;
 use crate::tools::ToolsService;
 use way::{Ask, Way};
 
@@ -53,6 +56,7 @@ struct Home {
 struct Shared {
     home: Home,
     routes: RoutesService,
+    settings: SettingsService,
     state: Arc<StateFile>,
     events: Events,
     ways: Mutex<Ways>,
@@ -120,6 +124,7 @@ impl NetworkService {
         env: &AppEnv,
         instance: String,
         routes: RoutesService,
+        settings: SettingsService,
         state: Arc<StateFile>,
         events: Events,
     ) -> Self {
@@ -132,6 +137,7 @@ impl NetworkService {
         let shared = Shared {
             home,
             routes,
+            settings,
             state,
             events,
             ways: Mutex::default(),
@@ -188,6 +194,14 @@ impl NetworkService {
         self.ask(route_id, open);
         // The way is gone only when the program ends.
         answer.await.unwrap_or(Err(LaunchProblem::NoNetwork))
+    }
+
+    /// Which of these sites open without a proxy, also past the filters of the provider.
+    pub async fn visit(&self, sites: Vec<Host>) -> Result<Vec<SiteAnswer>, CoreError> {
+        let (reply, answer) = oneshot::channel();
+        let wanted = SitesVisit { sites };
+        self.ask(RouteId::DIRECT, Ask::Visit { wanted, reply });
+        answer.await.map_err(|_| CoreError::NoNetwork)
     }
 
     /// Everything about the route but its place, and the id of the way that was checked.
@@ -346,6 +360,11 @@ impl NetworkService {
 }
 
 impl Shared {
+    /// Whether a new process of the route goes past the filters of the provider.
+    async fn is_filtered(&self, route_id: RouteId) -> bool {
+        route_id == RouteId::DIRECT && self.settings.view().await.db.network_past_filters
+    }
+
     /// The program at its place, for a way that needs one.
     async fn program(&self, program: Option<EngineId>) -> Result<Option<PathBuf>, LaunchProblem> {
         match (program, self.tools.get()) {

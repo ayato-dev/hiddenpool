@@ -430,6 +430,46 @@ async fn a_browser_found_again_is_closed_only_when_its_helpers_have_written_ever
     drop(old);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn sites_are_looked_at_without_a_proxy() {
+    let core = core_with_browser().await;
+    // The second one is there and does not speak TLS.
+    let sites = json!({ "sites": ["nobody.test", "map.test"] });
+    let answers = ask(&core, "sites_check", sites).await.unwrap();
+    assert_eq!(answers, json!(["not_found", "closed"]));
+}
+
+/// The open one stays on the way it has opened by, and keeps its connections.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_opens_after_a_change_goes_past_the_filters() {
+    let core = core_with_browser().await;
+    let mut cards = create(
+        &core,
+        json!({ "name": "Shop", "engine": "aliasmode", "count": 2 }),
+    )
+    .await
+    .into_iter();
+    let (first, second) = (cards.next().unwrap(), cards.next().unwrap());
+    launch(&core, &first).await;
+    until(&core, &first, runs).await;
+    let on = json!({ "db": { "network.past_filters": true } });
+    ask(&core, "settings_general_set", on).await.unwrap();
+    launch(&core, &second).await;
+    until(&core, &second, runs).await;
+
+    let state = std::fs::read(core.dir.path().join("run/state.json")).unwrap();
+    let state: Value = serde_json::from_slice(&state).unwrap();
+    let workers = state["workers"].as_array().unwrap().iter();
+    let mut are_old: Vec<_> = workers.map(|worker| worker["is_old"].as_bool()).collect();
+    are_old.sort_unstable();
+    assert_eq!(are_old, [Some(false), Some(true)]);
+    until(&core, &first, runs).await;
+    for card in [first, second] {
+        stop(&core, &card, false).await;
+        until(&core, &card, |state| state.is_none()).await;
+    }
+}
+
 /// "Relaunch" in the settings of the browser. The new one would have no network.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_browser_that_begins_anew_goes_on_in_its_profile() {

@@ -474,6 +474,7 @@ impl Core {
                 self.inner.checks.bring_places();
                 done(&Ack {})
             }
+            Command::SitesCheck(request) => answer(self.inner.network.visit(request.sites)).await,
             Command::RouteGet(request) => answer(store.routes().get(request.route_id)).await,
             Command::RouteLink(request) => answer(routes.link(request)).await,
             Command::RouteCreate(request) => {
@@ -698,12 +699,16 @@ impl Core {
 
     async fn settings_set(&self, request: SettingsGeneralSet) -> Result<Reply, CommandError> {
         let settings = &self.inner.settings;
-        let before = settings.view().await.revision;
+        let before = settings.view().await;
         let saved = settings.set(request).await;
         // One half may have been saved before the other failed: whoever goes by it still has to
         // learn about the change that happened.
-        let revision = settings.view().await.revision;
-        if revision != before {
+        let now = settings.view().await;
+        let revision = now.revision;
+        if now.db.network_past_filters != before.db.network_past_filters {
+            self.inner.network.renew(RouteId::DIRECT);
+        }
+        if revision != before.revision {
             self.inner.way_out.follow().await;
             self.publish(CoreEvent::SettingsChanged { revision });
             self.inner.agents.follow(settings).await;

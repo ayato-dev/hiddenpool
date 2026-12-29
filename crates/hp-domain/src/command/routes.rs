@@ -7,9 +7,10 @@ use super::profiles::{Changed, ProfilesOutput};
 use super::{Ack, CommandMeta, Request};
 use crate::engine::EngineVersion;
 use crate::geo::GeoBaseState;
+use crate::host::Host;
 use crate::id::{ProfileId, RouteId};
 use crate::profile::RouteName;
-use crate::route::{ConfProblem, LineProblem, Password, Protocol, RouteCard, Way};
+use crate::route::{ConfProblem, LineProblem, Password, Protocol, RouteCard, SiteAnswer, Way};
 
 /// Lines one list may have.
 pub const MAX_LINES: usize = 10_000;
@@ -208,6 +209,25 @@ pub struct RouteCheck {
 }
 
 request!(RouteCheck, "route_check", READ, Ack);
+
+/// Looks which of these sites open without a proxy, and which only past the filter of the
+/// provider. The sites see the address of this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SitesCheck {
+    pub sites: Vec<Host>,
+}
+
+// The answers come in the order of the sites.
+request!(
+    SitesCheck,
+    "sites_check",
+    CommandMeta {
+        ui_only: true,
+        ..READ
+    }
+    .slow(),
+    Vec<SiteAnswer>
+);
 
 /// Brings the base that tells the countries, or a newer one. Answers at once; `route_list` tells
 /// how far it is.

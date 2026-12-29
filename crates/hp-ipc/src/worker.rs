@@ -6,6 +6,7 @@
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+use hp_domain::host::Host;
 use hp_domain::route::tor::Tor;
 use hp_domain::route::tunnel::{Tunnel, TunnelKeys};
 use hp_domain::route::xray::{Server, ServerKeys};
@@ -18,12 +19,13 @@ pub const PROTO: &str = "hp.worker";
 /// Rises with everything the kill switch relies on as well: a process of an earlier version would
 /// pass over what it does not know, and nobody would notice.
 pub const MAJOR: u32 = 5;
-pub const MINOR: u32 = 0;
+pub const MINOR: u32 = 1;
 pub const LONGEST_FRAME: usize = 1 << 20;
 
 /// Has to come before everything that needs the route.
 pub const ROUTE_START: &str = "route.start";
 pub const ROUTE_CHECK: &str = "route.check";
+pub const SITES_VISIT: &str = "sites.visit";
 pub const LISTENER_OPEN: &str = "listener.open";
 pub const LISTENER_ATTACH_HOLDER: &str = "listener.attach_holder";
 pub const LISTENER_CLOSE: &str = "listener.close";
@@ -181,6 +183,12 @@ pub struct FoundKind {
     /// The place of the proxy, from zero.
     pub hop: usize,
     pub kind: Protocol,
+}
+
+/// `sites.visit`: which of these sites open. The answer has a `SiteAnswer` for each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SitesVisit {
+    pub sites: Vec<Host>,
 }
 
 /// `route.check`. The answer is a `CheckReport` without the place.

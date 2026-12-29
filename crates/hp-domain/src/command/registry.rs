@@ -40,7 +40,7 @@ use super::profiles::{
 };
 use super::routes::{
     PlacesBring, RouteCheck, RouteCreate, RouteDelete, RouteDistribute, RouteGet, RouteImport,
-    RouteLink, RouteList, RouteUpdate, VaultOpen, VaultReset,
+    RouteLink, RouteList, RouteUpdate, SitesCheck, VaultOpen, VaultReset,
 };
 use super::seals::{
     PasswordCheck, ProfileCreateSealed, ProfileLock, ProfilePassword, ProfileSeal, ProfileUnlock,
@@ -256,6 +256,7 @@ commands! {
     RouteImport(RouteImport),
     RouteCheck(RouteCheck),
     PlacesBring(PlacesBring),
+    SitesCheck(SitesCheck),
     RouteDistribute(RouteDistribute),
     RouteLink(RouteLink),
     SubscriptionList(SubscriptionList),

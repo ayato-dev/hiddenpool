@@ -25,6 +25,7 @@ pub enum Setting {
     Closing,
     VerboseLog,
     Direct,
+    Filters,
     Downloads,
     Bin,
     Copies,
@@ -70,6 +71,7 @@ impl SettingsStore {
             Setting::Sounds
             | Setting::Closing
             | Setting::Direct
+            | Setting::Filters
             | Setting::Downloads
             | Setting::Bin
             | Setting::Copies
@@ -130,6 +132,10 @@ impl SettingsStore {
             json!({ "launch.direct_policy": policy }),
             cx,
         );
+    }
+
+    pub fn set_past_filters(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change_db(Setting::Filters, json!({ "network.past_filters": on }), cx);
     }
 
     /// `None` downloads straight.

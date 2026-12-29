@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use futures::future::join_all;
 use hp_domain::Secret;
 use hp_domain::route::{DatagramCheck, FullWay, Hop, HopProblem, NetProblem};
 use hp_ipc::server::{Notices, Service, parse_params, serve, to_value};
@@ -15,7 +16,8 @@ use hp_ipc::worker::{
     LISTENER_ATTACH_HOLDER, LISTENER_CLOSE, LISTENER_NOT_FOUND, LISTENER_OPEN, LISTENER_SHUT,
     ListenerClose, ListenerOpen, ListenerOpened, ListenerShut, ListenerState, Listeners, MAJOR,
     MINOR, NOT_READY, PORT_UNAVAILABLE, PROTO, ROUTE_CHECK, ROUTE_FAILED, ROUTE_START, RouteCheck,
-    RouteStart, RouteStarted, SHUTDOWN, STATE_DUMP, STATS_TICK, UNAUTHORIZED, WorkerInit,
+    RouteStart, RouteStarted, SHUTDOWN, SITES_VISIT, STATE_DUMP, STATS_TICK, SitesVisit,
+    UNAUTHORIZED, WorkerInit,
 };
 use hp_ipc::{RpcError, RpcRequest};
 use hp_platform::net::listen_on_loopback;
@@ -30,7 +32,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::check::{Depth, Services, check, follow, glance};
+use crate::check::{Depth, Services, check, follow, glance, visit};
 use crate::here::Here;
 use crate::port::listen_beside;
 use crate::{
@@ -68,8 +70,7 @@ pub fn read_init(input: impl Read) -> io::Result<WorkerInit> {
 
 /// Works until the application says goodbye or nobody needs the route any more.
 pub async fn run(init: WorkerInit) -> WorkerExit {
-    let is_filtered = init.is_filtered;
-    let straight = Arc::new(move || Arc::new(Here::now(is_filtered)) as Arc<dyn Dialer>);
+    let straight = Arc::new(|is_filtered| Arc::new(Here::now(is_filtered)) as Arc<dyn Dialer>);
     run_with(init, straight, Services::default(), PATIENCE).await
 }
 
@@ -218,6 +219,7 @@ impl Service for Worker {
         match request.method.as_str() {
             ROUTE_START => self.start(parse_params(request.params)?).await,
             ROUTE_CHECK => self.check(parse_params(request.params)?).await,
+            SITES_VISIT => self.visit(parse_params(request.params)?).await,
             LISTENER_OPEN => self.open(parse_params(request.params)?).await,
             LISTENER_ATTACH_HOLDER => self.attach(parse_params(request.params)?),
             LISTENER_CLOSE => {
@@ -312,6 +314,13 @@ impl Worker {
     fn route(&self) -> Result<Arc<Route>, RpcError> {
         let route = self.route.get().map(Arc::clone);
         route.ok_or_else(|| RpcError::new(NOT_READY, "the route is not started"))
+    }
+
+    /// Looks which of these sites open, also past the filters of the provider.
+    async fn visit(&self, wanted: SitesVisit) -> Result<Value, RpcError> {
+        let route = self.route()?.past_filters();
+        let visits = wanted.sites.iter().map(|site| visit(&route, site));
+        to_value(&join_all(visits).await)
     }
 
     async fn check(&self, wanted: RouteCheck) -> Result<Value, RpcError> {

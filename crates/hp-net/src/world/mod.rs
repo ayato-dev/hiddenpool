@@ -739,7 +739,7 @@ pub fn straight(spy: &Spy) -> Arc<Route> {
 /// The same with the ways past the filters of a provider.
 pub fn straight_past(spy: &Spy, slips: Option<Arc<Slips>>) -> Arc<Route> {
     let spy = spy.clone();
-    let begin: Straight = Arc::new(move || Arc::new(spy.clone()));
+    let begin: Straight = Arc::new(move |_| Arc::new(spy.clone()));
     Arc::new(Route::straight(begin, slips))
 }
 
@@ -858,7 +858,7 @@ struct Movable {
 }
 
 /// A straight way for [`crate::worker::run_with`] that heeds [`carry_away`].
-pub fn movable() -> Arc<dyn Dialer> {
+pub fn movable(_: bool) -> Arc<dyn Dialer> {
     Arc::new(Movable {
         dialer: System,
         began_at: JOURNEYS.load(Ordering::Relaxed),

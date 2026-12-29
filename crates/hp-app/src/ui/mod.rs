@@ -41,6 +41,7 @@ mod shell;
 #[cfg(all(test, feature = "test-support"))]
 mod shell_tests;
 mod shortcuts;
+mod sites;
 mod sounds;
 #[cfg(feature = "test-support")]
 pub(crate) mod stage;

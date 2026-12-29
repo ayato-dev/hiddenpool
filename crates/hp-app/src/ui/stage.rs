@@ -87,6 +87,7 @@ pub enum Scene {
     ProxyQuestion,
     BareQuestion,
     ForeignQuestion,
+    SitesChecked,
     ProfilesLocked,
     ProfileLocked,
     PasswordUnlock,
@@ -190,6 +191,7 @@ impl Scene {
             Self::ProxyQuestion,
             Self::BareQuestion,
             Self::ForeignQuestion,
+            Self::SitesChecked,
             Self::ProfilesLocked,
             Self::ProfileLocked,
             Self::PasswordUnlock,
@@ -441,10 +443,8 @@ fn act(scene: Scene, window: &mut Window, cx: &mut App) {
         Scene::ComputerQuestion => {
             ask_about(smaller_computer(), window, cx);
         }
-        Scene::ProxyQuestion => {
-            let reason = NetProblem::ServerSilent;
-            ask_about(LaunchProblem::Proxy { hop: 0, reason }, window, cx);
-        }
+        Scene::SitesChecked => super::sites::pretend(window, cx),
+        Scene::ProxyQuestion => ask_about(silent_proxy(), window, cx),
         Scene::BareQuestion => {
             let (is_sure, place) = (false, Some(warsaw()));
             ask_about(LaunchProblem::Bare { is_sure, place }, window, cx);
@@ -769,6 +769,11 @@ fn passwords(scene: Scene, window: &mut Window, cx: &mut App) {
 }
 
 /// The question that keeps the first profile from opening.
+fn silent_proxy() -> LaunchProblem {
+    let reason = NetProblem::ServerSilent;
+    LaunchProblem::Proxy { hop: 0, reason }
+}
+
 fn ask_about(problem: LaunchProblem, window: &mut Window, cx: &mut App) {
     let profiles = Ui::global(cx).profiles.clone();
     profiles.update(cx, |profiles, cx| profiles.pretend_failed(problem, cx));

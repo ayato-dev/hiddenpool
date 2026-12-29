@@ -22,7 +22,7 @@ use hp_ui::{Icon, TextRole, TextStyled as _, ThemeMode, Tone, tokens};
 use super::core_link::send;
 use super::proxies::{self, pick};
 use super::settings_store::SettingsStore;
-use super::{Ui, engines, format, i18n};
+use super::{Ui, engines, format, i18n, sites};
 
 /// Changes a setting through the store.
 pub fn change(cx: &mut App, act: impl FnOnce(&mut SettingsStore, &mut Context<SettingsStore>)) {
@@ -125,6 +125,20 @@ pub fn bin_days(title: SharedString, cx: &App) -> Choices {
         choice(None, "settings.bin.never"),
     ];
     Choices::new("bin-days", title, choices)
+}
+
+/// Whether profiles without a proxy go past the filters of the provider.
+pub fn filters_row(title: SharedString, refusal: Option<Note>, cx: &App) -> AnyElement {
+    let hint = Note::Plain(i18n::text("settings.filters.hint", cx));
+    let is_on = SettingsStore::db(cx).network_past_filters;
+    let turn = |on, cx: &mut App| {
+        change(cx, |settings, cx| settings.set_past_filters(on, cx));
+    };
+    SettingRow::new(Icon::LockOpen, Tone::Rose, title.clone())
+        .note(refusal.or(Some(hint)))
+        .child(button("sites", "settings.filters.check", cx, sites::open))
+        .child(switch("past-filters", title, is_on, turn))
+        .into_any_element()
 }
 
 /// The proxy the program itself downloads through.
